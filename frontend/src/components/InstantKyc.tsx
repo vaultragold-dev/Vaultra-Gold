@@ -1,5 +1,5 @@
 /**
- * Instant KYC (Setu): 1) PAN check (3 sec)  2) Aadhaar via DigiLocker  3) Bank account via ₹1 UPI (refunded).
+ * Instant KYC (Cashfree): 1) PAN check (3 sec)  2) Aadhaar via DigiLocker  3) Bank account via ₹1 UPI (refunded).
  * PAN + matching name approves KYC automatically; the other two are needed for redemption when the store asks.
  */
 import * as Linking from "expo-linking";

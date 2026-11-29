@@ -462,13 +462,13 @@ class ShopPayment(Base):
 
 
 class KycCheck(Base):
-    """One automated KYC verification (Setu PAN / DigiLocker / Reverse Penny Drop) — also the billing ledger."""
+    """One automated KYC verification (Cashfree PAN / DigiLocker / Reverse Penny Drop) — also the billing ledger."""
     __tablename__ = "kyc_checks"
     id = Column(String, primary_key=True, default=gen_uuid)
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
     jeweller_id = Column(String, ForeignKey("jewellers.id"), nullable=False, index=True)
     kind = Column(String(20), nullable=False)  # pan, digilocker, bank
-    provider = Column(String(20), default="setu")
+    provider = Column(String(20), default="cashfree")
     mode = Column(String(12), default="sandbox")  # sandbox | production
     ref = Column(String(120), default="", index=True)  # provider request id
     status = Column(String(20), default="created")  # created, success, failed, expired

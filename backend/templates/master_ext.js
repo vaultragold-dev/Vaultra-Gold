@@ -85,34 +85,34 @@ function vMKyc() {
 }
 function kycSettingsCard() {
   const s = S.kycSet; if (!s) return '';
-  const c = s.config, pr = c.products || {};
+  const c = s.config;
   const sw2 = (id, on) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span></label>`;
   const inp = (id, v, ph, t = 'text') => `<input class="input" id="${id}" type="${t}" value="${esc(v ?? '')}" placeholder="${esc(ph)}">`;
   return `<div class="card pad section"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-      <h3 class="card-t" style="margin:0">Instant KYC — Setu <span class="badge ${c.mode === 'production' ? 'green' : 'amber'}">${c.mode === 'production' ? 'LIVE' : 'TEST / SANDBOX'}</span> ${c.configured ? '<span class="badge green">Keys added</span>' : '<span class="badge red">Keys missing</span>'}</h3>
+      <h3 class="card-t" style="margin:0">Instant KYC — Cashfree Secure ID <span class="badge ${c.mode === 'production' ? 'green' : 'amber'}">${c.mode === 'production' ? 'LIVE' : 'TEST / SANDBOX'}</span> ${c.configured ? '<span class="badge green">Keys added</span>' : '<span class="badge red">Keys missing</span>'}</h3>
       <div style="display:flex;gap:8px"><button class="btn sm" onclick="kycTest()">Test connection</button><button class="btn sm primary" onclick="kycSave()" id="kyc-save">Save KYC settings</button></div></div>
     <div class="grid g3" style="margin-top:12px">
       <div class="field"><label>Mode</label><select class="select" id="ks_mode"><option value="sandbox" ${c.mode !== 'production' ? 'selected' : ''}>Sandbox (test)</option><option value="production" ${c.mode === 'production' ? 'selected' : ''}>Production (live)</option></select></div>
-      <div class="field"><label>Client ID</label>${inp('ks_cid', c.client_id, 'from Setu Bridge → API credentials')}</div>
+      <div class="field"><label>Client ID</label>${inp('ks_cid', c.client_id, 'from Cashfree → Developers → API keys')}</div>
       <div class="field"><label>Client Secret ${c.client_secret_masked ? `<span class="sub">(saved ${esc(c.client_secret_masked)} — leave empty to keep)</span>` : ''}</label><input class="input" id="ks_sec" type="password" autocomplete="new-password" placeholder="Paste secret"></div>
-      <div class="field"><label>PAN product ID</label>${inp('ks_p_pan', pr.pan, 'product instance id')}</div>
-      <div class="field"><label>DigiLocker product ID</label>${inp('ks_p_dl', pr.digilocker, 'product instance id')}</div>
-      <div class="field"><label>Reverse Penny Drop product ID</label>${inp('ks_p_bank', pr.bank, 'product instance id')}</div>
     </div>
+    <div class="field" style="margin-top:12px"><label>Public key <span class="sub">(optional${c.public_key_set ? ' — saved, leave empty to keep' : ''})</span> ${c.public_key_set ? `<button class="btn sm" style="margin-left:8px" onclick="kycSave(true)">Remove key</button>` : ''}</label>
+      <textarea class="input" id="ks_pub" rows="3" style="height:auto;font-family:monospace;font-size:12px" placeholder="-----BEGIN PUBLIC KEY-----"></textarea>
+      <div class="sub">Cashfree blocks every call until this server is trusted. Either whitelist this server's IP in Cashfree → Developers → Two-Factor Authentication, or generate a Public Key there and paste the file here. "Test connection" shows the IP Cashfree sees.</div></div>
     <div class="ctl-row"><div><b>Instant KYC on</b><div class="sub">Customers see PAN / DigiLocker / Bank buttons in the app</div></div>${sw2('ks_on', c.enabled)}</div>
     <div class="ctl-row"><div><b>Auto-approve when PAN name matches</b><div class="sub">Mismatches go to the shop's KYC queue</div></div>${sw2('ks_auto', c.auto_approve)}</div>
     <div class="ctl-row"><div><b>Require Aadhaar (DigiLocker) before redemption</b><div class="sub">Turn on once DigiLocker is live</div></div>${sw2('ks_req_ad', c.require_aadhaar_redeem)}</div>
     <div class="ctl-row"><div><b>Require verified bank account before redemption</b><div class="sub">Turn on once Reverse Penny Drop is live</div></div>${sw2('ks_req_bank', c.require_bank_redeem)}</div>
-    <div class="sub" style="margin-top:8px">Setu callback URL: <code>${location.origin}/api/kyc/setu/callback</code> · Webhook URL: <code>${location.origin}/api/kyc/setu/webhook</code></div>
+    <div class="sub" style="margin-top:8px">Webhook URL for Cashfree → Developers → Webhooks: <code>${location.origin}/api/kyc/cashfree/webhook</code></div>
     ${(s.usage || []).length ? `<div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>Shop (this month)</th><th class="r">PAN</th><th class="r">Aadhaar</th><th class="r">Bank</th></tr></thead><tbody>
       ${s.usage.map((u) => `<tr><td><b>${esc(u.shop)}</b></td><td class="r num">${u.pan}</td><td class="r num">${u.digilocker}</td><td class="r num">${u.bank}</td></tr>`).join('')}</tbody></table></div>` : '<div class="sub" style="margin-top:10px">No instant KYC checks yet this month.</div>'}
   </div>`;
 }
-async function kycSave() {
+async function kycSave(removeKey) {
   const v = (id) => ($('#' + id)?.value || '').trim(); const on = (id) => !!$('#' + id)?.checked;
   const body = { enabled: on('ks_on'), mode: v('ks_mode'), client_id: v('ks_cid'), client_secret: v('ks_sec'), auto_approve: on('ks_auto'),
     require_aadhaar_redeem: on('ks_req_ad'), require_bank_redeem: on('ks_req_bank'),
-    products: { pan: v('ks_p_pan'), digilocker: v('ks_p_dl'), bank: v('ks_p_bank') } };
+    public_key: removeKey === true ? '' : v('ks_pub'), remove_public_key: removeKey === true };
   try { await api('/master/v3/kyc-settings', { method: 'PUT', body }); toast('KYC settings saved'); loadMKyc(); } catch (e) { toast(e.message, true); }
 }
 async function kycTest() { try { const r = await api('/master/v3/kyc-settings/test', { method: 'POST' }); toast(r.message, !r.ok); } catch (e) { toast(e.message, true); } }

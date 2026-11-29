@@ -14,8 +14,9 @@ from sqlalchemy import select, update, delete, func, and_, or_, desc, asc, text,
 from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
+from html import escape as html_escape
 import white_label as wl
-import kyc_setu as ks
+import kyc_cashfree as ks
 import store_signing as ss
 import bcrypt, jwt
 
@@ -30,8 +31,8 @@ from models import (
 )
 
 JWT_SECRET = os.environ['JWT_SECRET']
-SETU_CLIENT_ID = os.environ.get('SETU_CLIENT_ID', '')
-SETU_CLIENT_SECRET = os.environ.get('SETU_CLIENT_SECRET', '')
+CASHFREE_KYC_CLIENT_ID = os.environ.get('CASHFREE_KYC_CLIENT_ID', '')
+CASHFREE_KYC_CLIENT_SECRET = os.environ.get('CASHFREE_KYC_CLIENT_SECRET', '')
 
 app = FastAPI(title="Vaultra DigiGold API")
 api = APIRouter(prefix="/api")
@@ -1514,26 +1515,30 @@ async def kyc_submit(body: KycSubmit, customer: Customer = Depends(get_current_c
     return customer_dict(customer)
 
 
-# ─── Automated KYC (Setu: PAN · DigiLocker Aadhaar · Reverse Penny Drop bank) ──
+# ─── Automated KYC (Cashfree Secure ID: PAN · DigiLocker Aadhaar · Reverse Penny Drop bank) ──
 KYC_CFG = {
     "enabled": True,
-    "mode": (os.environ.get("SETU_KYC_MODE") or "sandbox").lower(),
-    "client_id": SETU_CLIENT_ID, "client_secret": SETU_CLIENT_SECRET,
-    "products": dict(ks.DEFAULT_PRODUCTS),
+    "mode": (os.environ.get("CASHFREE_KYC_MODE") or "sandbox").lower(),
+    "client_id": CASHFREE_KYC_CLIENT_ID, "client_secret": CASHFREE_KYC_CLIENT_SECRET,
+    # Optional PEM from Cashfree → Developers → Two-Factor Authentication. Without it the server IP must be whitelisted there.
+    "public_key": os.environ.get("CASHFREE_KYC_PUBLIC_KEY", "").replace("\\n", "\n"),
+    "pan_api": "auto",                # auto = PAN only unless the app sends name + DOB | lite = always name + DOB (PAN Lite)
     "auto_approve": True,             # PAN valid + name matches → KYC approved instantly
     "min_name_match": 0.6,
     "require_aadhaar_redeem": False,  # ask DigiLocker before physical redemption
     "require_bank_redeem": False,     # ask bank verification before redemption
 }
-KYC_KINDS = ("pan", "digilocker", "bank")
 
 
 async def load_kyc_cfg():
-    saved = await _setting("kyc_setu")
+    saved, keep = await _setting("kyc_cashfree"), set(KYC_CFG)
+    if not saved:
+        # first start after moving from Setu: keep the on/off choices, never the old provider's keys
+        saved, keep = await _setting("kyc_setu"), {"enabled", "auto_approve", "min_name_match", "require_aadhaar_redeem", "require_bank_redeem"}
     if saved:
         try:
             d = json.loads(saved)
-            KYC_CFG.update({k: v for k, v in d.items() if k in KYC_CFG and k != "charges"})
+            KYC_CFG.update({k: v for k, v in d.items() if k in keep})
         except ValueError:
             pass
 
@@ -1542,6 +1547,7 @@ def _kyc_public_cfg():
     c = dict(KYC_CFG)
     sec = c.pop("client_secret", "") or ""
     c["client_secret_masked"] = ("•" * 8 + sec[-4:]) if sec else ""
+    c["public_key_set"] = bool((c.pop("public_key", "") or "").strip())
     c["configured"] = bool(c.get("client_id") and sec)
     return c
 
@@ -1557,7 +1563,7 @@ def _profile_name(c) -> str:
 
 async def _kyc_record(db, customer, kind, ref="", status="created", result=None, return_url=""):
     chk = KycCheck(id=str(uuid.uuid4()), customer_id=customer.id, jeweller_id=customer.jeweller_id, kind=kind,
-                   mode=KYC_CFG["mode"], ref=ref or "", status=status, result=result or {}, return_url=return_url or "", charge=0.0)
+                   provider="cashfree", mode=KYC_CFG["mode"], ref=ref or "", status=status, result=result or {}, return_url=return_url or "", charge=0.0)
     db.add(chk)
     return chk
 
@@ -1587,7 +1593,7 @@ def _kyc_evaluate(customer):
         return
     if KYC_CFG["auto_approve"] and score >= float(KYC_CFG["min_name_match"]):
         customer.kyc_status = "approved"
-        data["reviewed_by"] = "Auto (Setu PAN verification)"
+        data["reviewed_by"] = "Auto (Cashfree PAN verification)"
         data["reviewed_at"] = now_iso()
         data["note"] = ""
         if not _profile_name(customer) and pan.get("name"):
@@ -1623,6 +1629,8 @@ def _kyc_guard():
 
 class KycPanBody(BaseModel):
     pan: str = Field(min_length=10, max_length=10)
+    name: str = Field(default="", max_length=120)  # optional, as printed on the PAN card
+    dob: str = Field(default="", max_length=20)    # optional, sent together with name
 
 
 @api.get("/kyc/status")
@@ -1643,16 +1651,24 @@ async def kyc_pan(body: KycPanBody, customer: Customer = Depends(get_current_cus
                                                       KycCheck.customer_id != customer.id, KycCheck.result["pan_hash"].as_string() == h))).first()
     if dup:
         raise HTTPException(409, "This PAN is already linked to another account at this store")
+    # PAN alone: Cashfree returns the registered name and _kyc_evaluate matches it. Name + DOB (optional): Cashfree confirms both.
+    name, dob = body.name.strip(), clean_dob(body.dob) if body.dob.strip() else ""
     try:
-        r = await ks.verify_pan(KYC_CFG, pan)
-    except ks.SetuError as e:
-        await _kyc_record(db, customer, "pan", status="failed", result={"error": str(e)[:200]})
+        r = await ks.verify_pan(KYC_CFG, pan, name, dob)
+    except ks.KycError as e:
+        await _kyc_record(db, customer, "pan", status="failed", result={"error": e.admin[:200]})
         await db.commit()
         raise HTTPException(e.status, str(e))
     if not r["valid"]:
         await _kyc_record(db, customer, "pan", status="failed", result={"error": r.get("message") or "invalid"})
         await db.commit()
         raise HTTPException(400, "PAN could not be verified. Please check the number and try again.")
+    if r["name_match"] is False or r["dob_match"] is False:
+        await _kyc_record(db, customer, "pan", status="failed", result={"error": "name or date of birth mismatch"})
+        await db.commit()
+        raise HTTPException(400, "The name or date of birth does not match this PAN. Enter them exactly as on your PAN card.")
+    if r["dob_match"] and not customer.dob:
+        customer.dob = dob
     info = {"verified": True, "name": r["name"], "pan_masked": ks.mask(pan), "aadhaar_linked": r["aadhaar_linked"], "at": now_iso()}
     await _kyc_record(db, customer, "pan", ref=r.get("trace", ""), status="success", result={**info, "pan_hash": h})
     _kyc_set(customer, "pan", info)
@@ -1667,17 +1683,31 @@ class KycStartBody(BaseModel):
 
 
 def _safe_return(u: str) -> str:
-    # app deep links (scheme://...) or our own https pages only
-    return u if re.match(r"^[a-z][a-z0-9+.-]*://", u or "") and not u.lower().startswith(("javascript:", "data:")) else ""
+    # app deep links (scheme://...) or our own https pages only; it is printed into our HTML pages, so no markup characters
+    u = u or ""
+    ok = re.match(r"^[a-z][a-z0-9+.-]*://", u) and not re.search(r"[\s<>\"'`\\]", u) and not u.lower().startswith(("javascript:", "data:", "vbscript:"))
+    return u if ok else ""
+
+
+def _js(v) -> str:
+    """JSON for use inside a <script> block."""
+    return json.dumps(v).replace("<", "\\u003c")
 
 
 async def _digilocker_finish(db, chk, customer):
     if chk.status == "success":
         return True
+    if chk.status == "failed":
+        return False
     st = await ks.digilocker_status(KYC_CFG, chk.ref)
-    if st not in ("authenticated", "success", "completed"):
+    if st in ("expired", "consent_denied"):
+        _kyc_mark(chk, "failed", {"status": st})
+        return False
+    if st != "authenticated":
         return False
     a = await ks.digilocker_aadhaar(KYC_CFG, chk.ref)
+    if a["pending"]:
+        return False
     info = {"verified": True, "name": a["name"], "dob": dob_display(a["dob"]), "gender": a["gender"], "aadhaar_last4": a["aadhaar_last4"],
             "city": a["city"], "state": a["state"], "pincode": a["pincode"], "at": now_iso()}
     _kyc_mark(chk, "success", info)
@@ -1692,8 +1722,8 @@ async def kyc_digilocker_start(body: KycStartBody, request: Request, customer: C
     chk = await _kyc_record(db, customer, "digilocker", return_url=_safe_return(body.return_url))
     await db.flush()
     try:
-        r = await ks.digilocker_start(KYC_CFG, f"{_public_base(request)}/api/kyc/setu/callback?kid={chk.id}")
-    except ks.SetuError as e:
+        r = await ks.digilocker_start(KYC_CFG, f"{_public_base(request)}/api/kyc/cashfree/callback?kid={chk.id}", vid=chk.id)
+    except ks.KycError as e:
         _kyc_mark(chk, "failed", {"error": str(e)[:200]})
         await db.commit()
         raise HTTPException(e.status, str(e))
@@ -1711,16 +1741,17 @@ async def kyc_digilocker_complete(kid: str, customer: Customer = Depends(get_cur
         raise HTTPException(404, "Verification not found")
     try:
         done = await _digilocker_finish(db, chk, customer)
-    except ks.SetuError as e:
+    except ks.KycError as e:
         raise HTTPException(e.status, str(e))
     await db.commit()
     await db.refresh(customer)
     return {"done": done, **_kyc_steps(customer)}
 
 
-@app.get("/api/kyc/setu/callback", response_class=HTMLResponse)
-async def kyc_setu_callback(kid: str = "", db: AsyncSession = Depends(get_db)):
+@app.get("/api/kyc/cashfree/callback", response_class=HTMLResponse)
+async def kyc_cashfree_callback(kid: str = "", verification_id: str = "", db: AsyncSession = Depends(get_db)):
     """Customer lands here after DigiLocker; we finish the check and send them back to the app."""
+    kid = (kid or verification_id).split("?")[0][:60]
     chk = (await db.execute(select(KycCheck).where(KycCheck.id == kid))).scalar_one_or_none() if kid else None
     ok = False
     if chk and chk.kind == "digilocker":
@@ -1728,33 +1759,35 @@ async def kyc_setu_callback(kid: str = "", db: AsyncSession = Depends(get_db)):
         try:
             ok = bool(customer) and await _digilocker_finish(db, chk, customer)
             await db.commit()
-        except ks.SetuError:
+        except ks.KycError:
             ok = False
-    back = (chk.return_url if chk else "") or ""
+    back = _safe_return((chk.return_url if chk else "") or "")
     target = f"{back}{'&' if '?' in back else '?'}kyc={'success' if ok else 'pending'}" if back else ""
     msg = "Aadhaar verified successfully ✓" if ok else "Verification not completed yet"
-    js = f"<script>setTimeout(function(){{location.href={json.dumps(target)}}},600)</script>" if target else ""
+    js = f"<script>setTimeout(function(){{location.href={_js(target)}}},600)</script>" if target else ""
     return HTMLResponse(f"""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>KYC</title></head>
 <body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;text-align:center;color:#1f2937">
 <div><div style="font-size:48px">{'✅' if ok else '⏳'}</div><h2>{msg}</h2><p>You can return to the app now.</p>
-{f'<a href="{target}" style="display:inline-block;margin-top:8px;padding:12px 22px;border-radius:999px;background:#111827;color:#fff;text-decoration:none">Back to app</a>' if target else ''}
+{f'<a href="{html_escape(target, quote=True)}" style="display:inline-block;margin-top:8px;padding:12px 22px;border-radius:999px;background:#111827;color:#fff;text-decoration:none">Back to app</a>' if target else ''}
 </div>{js}</body></html>""")
 
 
 @api.post("/kyc/bank/start")
-async def kyc_bank_start(body: KycStartBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+async def kyc_bank_start(body: KycStartBody, request: Request, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     _kyc_guard()
     chk = await _kyc_record(db, customer, "bank", return_url=_safe_return(body.return_url))
     await db.flush()
     try:
-        r = await ks.bank_rpd_start(KYC_CFG, chk.return_url, ref=chk.id)
-    except ks.SetuError as e:
-        _kyc_mark(chk, "failed", {"error": str(e)[:200]})
+        r = await ks.bank_rpd_start(KYC_CFG, vid=chk.id)
+    except ks.KycError as e:
+        _kyc_mark(chk, "failed", {"error": e.admin[:200]})
         await db.commit()
         raise HTTPException(e.status, str(e))
     chk.ref = r["id"]
+    chk.result = {"pay": r["pay"]}  # UPI links for our pay page; replaced by the masked result once paid
     await db.commit()
-    return {"kid": chk.id, "url": r["short_url"], "upi_link": r["upi_link"]}
+    # Cashfree returns UPI app links rather than a web page, so the app opens our own https page that lists them
+    return {"kid": chk.id, "url": r["hosted_url"] or f"{_public_base(request)}/api/kyc/cashfree/pay?kid={chk.id}", "upi_link": r["pay"]["upi_link"]}
 
 
 def _bank_apply(chk, customer, p):
@@ -1777,26 +1810,81 @@ async def kyc_bank_status(kid: str, customer: Customer = Depends(get_current_cus
             _bank_apply(chk, customer, await ks.bank_rpd_status(KYC_CFG, chk.ref))
             await db.commit()
             await db.refresh(customer)
-        except ks.SetuError:
+        except ks.KycError:
             pass
     return {"status": chk.status, **_kyc_steps(customer)}
 
 
-@app.post("/api/kyc/setu/webhook")
-async def kyc_setu_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    """Setu notifications (Reverse Penny Drop result). Always answers 200 so Setu does not retry forever."""
+async def _bank_refresh(db, chk):
+    """Ask Cashfree for the result of a ₹1 payment that is still open."""
+    if chk.status != "created" or not chk.ref:
+        return
+    customer = (await db.execute(select(Customer).where(Customer.id == chk.customer_id))).scalar_one_or_none()
+    if not customer:
+        return
+    try:
+        _bank_apply(chk, customer, await ks.bank_rpd_status(KYC_CFG, chk.ref))
+        await db.commit()
+    except ks.KycError:
+        pass
+
+
+@app.get("/api/kyc/cashfree/pay", response_class=HTMLResponse)
+async def kyc_cashfree_pay(kid: str = "", db: AsyncSession = Depends(get_db)):
+    """₹1 UPI page for bank verification (the links live for 10 minutes)."""
+    chk = (await db.execute(select(KycCheck).where(KycCheck.id == kid[:60], KycCheck.kind == "bank"))).scalar_one_or_none() if kid else None
+    pay = (chk.result or {}).get("pay") if chk and chk.status == "created" else None
+    if not pay:
+        done = bool(chk) and chk.status == "success"
+        return _pay_page("Bank verification", f"<h2>{'Bank account verified ✓' if done else 'This link has expired'}</h2>"
+                         f"<p>{'You can return to the app now.' if done else 'Go back to the app and start bank verification again.'}</p>")
+    apps = "".join(f'<a class="b" href="{html_escape(str(pay[k]), quote=True)}">{label}</a>' for k, label in
+                   (("gpay", "Google Pay"), ("phonepe", "PhonePe"), ("paytm", "Paytm"), ("bhim", "BHIM"), ("upi_link", "Any UPI app")) if pay.get(k))
+    qr = f'<img alt="UPI QR code" src="data:image/png;base64,{html_escape(str(pay["qr_code"]), quote=True)}" style="width:190px;height:190px;display:block;margin:12px auto 0">' if pay.get("qr_code") else ""
+    back_js, kid_js = _js(_safe_return(chk.return_url or "")), _js(chk.id)
+    hint = "<p>On a computer? Scan the QR code with any UPI app.</p>" if qr else ""
+    return _pay_page("Bank verification", f"""<style>.b{{display:block;background:#B8860B;color:#fff;border-radius:12px;padding:13px 18px;font-size:16px;font-weight:700;margin-top:10px;text-decoration:none}}</style>
+<h2>Verify your bank account</h2><div class="amt">₹1</div>
+<p id="m">Pay ₹1 from the bank account you want to link. It is refunded automatically.</p>
+{apps}{qr}{hint}
+<script>var back={back_js},t=setInterval(function(){{fetch('/api/kyc/cashfree/pay/status?kid='+encodeURIComponent({kid_js})).then(function(r){{return r.json()}}).then(function(d){{
+if(d.status&&d.status!=='created'){{clearInterval(t);document.getElementById('m').textContent=d.status==='success'?'Bank account verified ✓ You can return to the app now.':'Payment not completed. Go back to the app and try again.';
+if(back)setTimeout(function(){{location.href=back}},900)}}}}).catch(function(){{}})}},5000)</script>""")
+
+
+@app.get("/api/kyc/cashfree/pay/status")
+async def kyc_cashfree_pay_status(kid: str = "", db: AsyncSession = Depends(get_db)):
+    chk = (await db.execute(select(KycCheck).where(KycCheck.id == kid[:60], KycCheck.kind == "bank"))).scalar_one_or_none() if kid else None
+    if not chk:
+        raise HTTPException(404, "Verification not found")
+    await _bank_refresh(db, chk)
+    return {"status": chk.status}
+
+
+@app.post("/api/kyc/cashfree/webhook")
+async def kyc_cashfree_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    """Cashfree notifications (Reverse Penny Drop / DigiLocker). The payload is only a trigger: the result is always
+    re-read from Cashfree with our own keys, so a forged call cannot approve anything. Always answers 200."""
     try:
         payload = await request.json()
     except ValueError:
         return {"ok": False}
-    p = ks.parse_rpd(payload if isinstance(payload, dict) else {})
-    rid = p.get("id") or str((payload.get("data") or {}).get("requestId", "")) if isinstance(payload, dict) else ""
-    chk = (await db.execute(select(KycCheck).where(KycCheck.ref == rid, KycCheck.kind == "bank"))).scalar_one_or_none() if rid else None
+    payload = payload if isinstance(payload, dict) else {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    event, vid = str(payload.get("event_type") or ""), str(data.get("verification_id") or "")[:60]
+    kind = "bank" if event.startswith("RPD_") else "digilocker" if event.startswith("DIGILOCKER_") else ""
+    chk = (await db.execute(select(KycCheck).where(KycCheck.ref == vid, KycCheck.kind == kind))).scalar_one_or_none() if vid and kind else None
     if chk and chk.status == "created":
-        customer = (await db.execute(select(Customer).where(Customer.id == chk.customer_id))).scalar_one_or_none()
-        if customer:
-            _bank_apply(chk, customer, p)
-            await db.commit()
+        if kind == "bank":
+            await _bank_refresh(db, chk)
+        else:
+            customer = (await db.execute(select(Customer).where(Customer.id == chk.customer_id))).scalar_one_or_none()
+            try:
+                if customer:
+                    await _digilocker_finish(db, chk, customer)
+                    await db.commit()
+            except ks.KycError:
+                pass
     return {"ok": True}
 
 
@@ -1849,7 +1937,8 @@ class KycSettingsBody(BaseModel):
     mode: str = "sandbox"
     client_id: str = Field(default="", max_length=120)
     client_secret: str = Field(default="", max_length=200)  # empty = keep current
-    products: dict = {}
+    public_key: str = Field(default="", max_length=4000)    # PEM; empty = keep current
+    remove_public_key: bool = False
     auto_approve: bool = True
     min_name_match: float = Field(default=0.6, ge=0.2, le=1.0)
     require_aadhaar_redeem: bool = False
@@ -1860,17 +1949,18 @@ class KycSettingsBody(BaseModel):
 async def mp_kyc_settings_put(body: KycSettingsBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     if body.mode not in ("sandbox", "production"):
         raise HTTPException(400, "Mode must be sandbox or production")
+    pem = body.public_key.strip()
+    if pem and "BEGIN PUBLIC KEY" not in pem:
+        raise HTTPException(400, "Paste the whole public key file (it starts with -----BEGIN PUBLIC KEY-----)")
     KYC_CFG.update({"enabled": body.enabled, "mode": body.mode, "auto_approve": body.auto_approve, "min_name_match": body.min_name_match,
                     "require_aadhaar_redeem": body.require_aadhaar_redeem, "require_bank_redeem": body.require_bank_redeem})
     if body.client_id.strip():
         KYC_CFG["client_id"] = body.client_id.strip()
     if body.client_secret.strip():
         KYC_CFG["client_secret"] = body.client_secret.strip()
-    for k in KYC_KINDS:
-        v = str((body.products or {}).get(k, "")).strip()
-        if v:
-            KYC_CFG["products"][k] = v
-    await _setting("kyc_setu", json.dumps(KYC_CFG))
+    if pem or body.remove_public_key:
+        KYC_CFG["public_key"] = "" if body.remove_public_key else pem
+    await _setting("kyc_cashfree", json.dumps(KYC_CFG))
     await audit(db, "master", admin, "kyc.settings", "platform", {"mode": body.mode, "enabled": body.enabled}, None)
     await db.commit()
     return {"ok": True, "config": _kyc_public_cfg()}
@@ -1878,12 +1968,12 @@ async def mp_kyc_settings_put(body: KycSettingsBody, admin: MasterAdmin = Depend
 
 @api.post("/master/v3/kyc-settings/test")
 async def mp_kyc_settings_test(admin: MasterAdmin = Depends(get_master_admin)):
-    """Checks the Setu keys with a PAN lookup (sandbox test PAN)."""
+    """Checks the Cashfree keys and the IP whitelist / public key without spending a verification."""
     try:
-        r = await ks.verify_pan(KYC_CFG, "ABCDE1234A")
-        return {"ok": True, "message": f"Connected to Setu ({KYC_CFG['mode']}) — PAN API answered{': ' + r['name'] if r.get('name') else ''}"}
-    except ks.SetuError as e:
-        return {"ok": False, "message": str(e)}
+        await ks.ping(KYC_CFG)
+        return {"ok": True, "message": f"Connected to Cashfree Secure ID ({KYC_CFG['mode']}) — keys accepted"}
+    except ks.KycError as e:
+        return {"ok": False, "message": e.admin}
 
 
 # ─── Vault ────────────────────────────────────────────────────────────────────
