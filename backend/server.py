@@ -5324,6 +5324,22 @@ async def ms_signing_play(jid: str, file: UploadFile = File(...), admin: MasterA
     return {"ok": True, "message": f"Play upload key saved for {email}"}
 
 
+def _find_new_run(headers, gh_repo, since):
+    """Newest build-branded-app run created after `since` (the dispatch moment), else None."""
+    r = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/workflows/build-branded-app.yml/runs?event=workflow_dispatch&per_page=10",
+                      headers=headers, timeout=15)
+    if r.status_code != 200:
+        return None
+    for run in r.json().get("workflow_runs") or []:
+        try:
+            created = datetime.fromisoformat((run.get("created_at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created >= since - timedelta(seconds=20):
+            return run.get("id")
+    return None
+
+
 @api.post("/master/app-studio/{jid}/build")
 async def ms_trigger_build(jid: str, body: AppBuildTrigger, request: Request, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
@@ -5354,18 +5370,19 @@ async def ms_trigger_build(jid: str, body: AppBuildTrigger, request: Request, ad
         "credentials_key": str(j.store_creds_key or ""),
         "submit": "true" if body.submit else "false",
     }
+    dispatched_at = datetime.now(timezone.utc)
+
     def _dispatch_and_find():
         url = f"https://api.github.com/repos/{gh_repo}/actions/workflows/build-branded-app.yml/dispatches"
         r = _requests.post(url, headers=headers, json={"ref": gh_ref, "inputs": inputs}, timeout=20)
         if r.status_code not in (200, 201, 204):
             return r.status_code, r.text, None
-        time.sleep(2.5)
-        runs_r = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/workflows/build-branded-app.yml/runs?per_page=5", headers=headers, timeout=15)
         run_id = None
-        if runs_r.status_code == 200:
-            runs = runs_r.json().get("workflow_runs") or []
-            if runs:
-                run_id = runs[0].get("id")
+        for _ in range(4):  # GitHub needs a moment to create the run - never pick an older run by mistake
+            time.sleep(1.5)
+            run_id = _find_new_run(headers, gh_repo, dispatched_at)
+            if run_id:
+                break
         return r.status_code, "", run_id
 
     code, err_txt, run_id = await run_in_threadpool(_dispatch_and_find)
@@ -5382,6 +5399,7 @@ async def ms_trigger_build(jid: str, body: AppBuildTrigger, request: Request, ad
         "submit": body.submit,
         "credentials_key": inputs["credentials_key"],
         "started_at": now_iso(),
+        "dispatched_at": dispatched_at.isoformat(),
     }
     await _setting(f"app_build:{j.id}", json.dumps(meta))
     await audit(db, "master", admin, "app.build_trigger", j.business_name, meta, j.id)
@@ -5422,50 +5440,85 @@ async def ms_build_status(jid: str, admin: MasterAdmin = Depends(get_master_admi
     run_id = meta.get("run_id")
     headers = _gh_headers()
     gh_repo = _gh_repo()
+    if not run_id and meta.get("dispatched_at"):
+        since = datetime.fromisoformat(meta["dispatched_at"])
+        if datetime.now(timezone.utc) - since < timedelta(minutes=20):
+            run_id = await run_in_threadpool(_find_new_run, headers, gh_repo, since)
+            if run_id:
+                meta["run_id"] = run_id
+                await _setting(f"app_build:{jid}", json.dumps(meta))
 
     bundle = j.bundle_id or wl.default_bundle_id(j.business_name)
 
     def _fetch_status():
-        nonlocal run_id
-        arts = {}
-        for suffix in ("-android-builds", "-ios-build", "-store-kit"):
-            ar = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/artifacts?name={bundle}{suffix}&per_page=3", headers=headers, timeout=15)
-            if ar.status_code == 200:
-                for a in ar.json().get("artifacts", []):
-                    if not a.get("expired") and a.get("name") == f"{bundle}{suffix}":
-                        arts[a.get("name")] = {"id": a.get("id"), "size": a.get("size_in_bytes", 0)}
-                        break
+        """Live run status with every job's steps. While a run is active only 2 GitHub calls are made per poll
+        (run + jobs) so the panel can poll every 3 seconds without hitting GitHub's rate limit."""
+        def _artifacts(rid):
+            arts = {}
+            if rid:
+                ar = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/runs/{rid}/artifacts", headers=headers, timeout=15)
+                if ar.status_code == 200:
+                    for a in ar.json().get("artifacts", []):
+                        if not a.get("expired") and (a.get("name") or "").startswith(bundle):
+                            arts[a.get("name")] = {"id": a.get("id"), "size": a.get("size_in_bytes", 0)}
+            for suffix in ("-android-builds", "-ios-build", "-store-kit"):
+                if f"{bundle}{suffix}" in arts:
+                    continue
+                ar = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/artifacts?name={bundle}{suffix}&per_page=3", headers=headers, timeout=15)
+                if ar.status_code == 200:
+                    for a in ar.json().get("artifacts", []):
+                        if not a.get("expired") and a.get("name") == f"{bundle}{suffix}":
+                            arts[a.get("name")] = {"id": a.get("id"), "size": a.get("size_in_bytes", 0)}
+                            break
+            return arts
+
         if not run_id:
-            return {"status": "idle", "conclusion": None, "jobs": [], "artifacts": arts}
+            return {"status": "idle", "conclusion": None, "jobs": [], "artifacts": _artifacts(None)}
         run_r = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/runs/{run_id}", headers=headers, timeout=15)
         if run_r.status_code != 200:
-            return {"status": "idle", "conclusion": None, "jobs": [], "artifacts": arts}
+            return {"status": "idle", "conclusion": None, "jobs": [], "artifacts": _artifacts(None)}
         run_data = run_r.json()
-        jobs_r = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/runs/{run_id}/jobs", headers=headers, timeout=15)
-        jobs = []
+        jobs, failed_job = [], None
+        jobs_r = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/runs/{run_id}/jobs?per_page=20", headers=headers, timeout=15)
         if jobs_r.status_code == 200:
             for jb in jobs_r.json().get("jobs", []):
-                jobs.append({
-                    "name": jb.get("name"),
-                    "status": jb.get("status"),
-                    "conclusion": jb.get("conclusion"),
-                })
-        arts_r = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/runs/{run_id}/artifacts", headers=headers, timeout=15)
-        if arts_r.status_code == 200:
-            for a in arts_r.json().get("artifacts", []):
-                if not a.get("expired") and (a.get("name") or "").startswith(bundle):
-                    arts[a.get("name")] = {"id": a.get("id"), "size": a.get("size_in_bytes", 0)}
+                steps = [{"name": sp.get("name"), "status": sp.get("status"), "conclusion": sp.get("conclusion"),
+                          "started_at": sp.get("started_at"), "completed_at": sp.get("completed_at")}
+                         for sp in (jb.get("steps") or [])]
+                jobs.append({"id": jb.get("id"), "name": jb.get("name"), "status": jb.get("status"),
+                             "conclusion": jb.get("conclusion"), "started_at": jb.get("started_at"),
+                             "completed_at": jb.get("completed_at"), "steps": steps})
+                if jb.get("conclusion") == "failure" and not failed_job:
+                    failed_job = jb
+        done = run_data.get("status") == "completed"
+        error = ""
+        if failed_job:
+            an = _requests.get(f"https://api.github.com/repos/{gh_repo}/check-runs/{failed_job.get('id')}/annotations", headers=headers, timeout=15)
+            if an.status_code == 200:
+                msgs = [a.get("message", "") for a in an.json() if a.get("annotation_level") == "failure"]
+                msgs = [m for m in msgs if m and not m.startswith("Process completed with exit code")] or msgs
+                error = (msgs[0] if msgs else "")[:600]
         return {
             "run_id": run_id,
             "status": run_data.get("status"),
             "conclusion": run_data.get("conclusion"),
+            "created_at": run_data.get("created_at"),
+            "run_started_at": run_data.get("run_started_at"),
             "updated_at": run_data.get("updated_at"),
+            "html_url": run_data.get("html_url"),
             "jobs": jobs,
-            "artifacts": arts,
+            "error": error,
+            "artifacts": _artifacts(run_id) if done else {},
         }
 
     st = await run_in_threadpool(_fetch_status)
+    st["platform"], st["build_number"], st["started_at"] = meta.get("platform"), meta.get("build_number"), meta.get("started_at")
     arts = st.get("artifacts") or {}
+    if st.get("status") in ("queued", "in_progress", "waiting", "requested", "pending"):
+        prev = meta.get("downloads") or {}
+        st["downloads"] = prev
+        st["bundle_id"] = bundle
+        return st
     has_android = f"{bundle}-android-builds" in arts
     has_ios = f"{bundle}-ios-build" in arts
     has_kit = f"{bundle}-store-kit" in arts
@@ -5478,6 +5531,9 @@ async def ms_build_status(jid: str, admin: MasterAdmin = Depends(get_master_admi
         "ipa": has_ios,
         "kit": True,
     }
+    if st.get("status") == "completed" and meta.get("downloads") != st["downloads"]:
+        meta["downloads"] = st["downloads"]
+        await _setting(f"app_build:{jid}", json.dumps(meta))
     st["bundle_id"] = bundle
     return st
 

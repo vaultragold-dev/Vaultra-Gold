@@ -9,7 +9,7 @@ async function openShopAdmin(jid) {
 }
 
 /* Master console: App Studio — white-label app per jeweller */
-S.studio = null; S.studioSel = ''; S.draft = null; S.buildState = {}; S.buildTimer = null; S.studioSubmit = false;
+S.studio = null; S.studioSel = ''; S.draft = null; S.buildState = {}; S.buildLocal = {}; S.buildShowAssembly = {}; S.buildMaxPct = {}; S.buildTimer = null; S.buildClockTimer = null; S.buildTypeTimer = null; S.studioSubmit = false;
 const loadStudio = () => safe(async () => {
   S.studio = await api('/master/app-studio');
   if (!S.studio.apps.some((a) => a.id === S.studioSel)) S.studioSel = S.studio.apps[0]?.id || '';
@@ -45,47 +45,708 @@ function pickDraft() {
   } : null;
 }
 
-function studioSelect(id) { S.studioSel = id; pickDraft(); render(); checkBuildStatus(id); loadSigning(id); }
-function dset(k, v, rerender) { S.draft[k] = v; if (rerender) render(); else { const pv = $('#studio-preview'); if (pv) pv.innerHTML = phone(); } }
+function studioSelect(id) {
+  if (S.buildTimer) { clearTimeout(S.buildTimer); S.buildTimer = null; }
+  if (S.buildTypeTimer) { clearInterval(S.buildTypeTimer); S.buildTypeTimer = null; }
+  S.studioSel = id;
+  pickDraft();
+  render();
+  checkBuildStatus(id);
+  loadSigning(id);
+}
+function dset(k, v, rerender) {
+  S.draft[k] = v;
+  if (rerender) render();
+  else {
+    const pv = $('#studio-preview');
+    if (pv && !isBuildPhoneActive(S.studioSel)) pv.innerHTML = phone();
+  }
+}
+
+function fmtElapsed(ms) {
+  const sec = Math.max(0, Math.floor((ms || 0) / 1000));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+}
+
+function platFriendlyLabel(p) {
+  if (p === 'android_apk') return 'Android .APK';
+  if (p === 'android_bundle') return 'Play Store .AAB';
+  if (p === 'ios') return 'iOS .IPA';
+  if (p === 'all') return 'Android + iOS';
+  return 'Mobile App';
+}
+
+function computeBuildProgress(id) {
+  const cur = (S.studio?.apps || []).find((x) => x.id === id) || {};
+  const st = (S.buildState && S.buildState[id]) || { status: 'idle', jobs: [], downloads: {} };
+  const loc = (S.buildLocal && S.buildLocal[id]) || null;
+
+  const ghStatus = st.status || 'idle';
+  const ghConcl = st.conclusion || null;
+  const ghRunning = ghStatus === 'queued' || ghStatus === 'in_progress' || ghStatus === 'waiting' || ghStatus === 'requested';
+  const ghDoneOk = ghStatus === 'completed' && ghConcl === 'success';
+  const ghCancelled = ghStatus === 'completed' && ghConcl === 'cancelled';
+  const ghFail = ghStatus === 'completed' && !ghDoneOk && !ghCancelled;
+
+  const locActive = !!(loc && (loc.phase === 'saving' || loc.phase === 'dispatching'));
+  const locSaving = !!(loc && loc.phase === 'saving');
+  const locDispatch = !!(loc && loc.phase === 'dispatching');
+  const locErr = !!(loc && loc.phase === 'error' && loc.error);
+
+  const isRunning = locActive || ghRunning;
+  const isDoneOk = !isRunning && !locErr && ghDoneOk;
+  const isCancelled = !isRunning && !locErr && ghCancelled;
+  const isDoneFail = !isRunning && (locErr || ghFail);
+
+  const platform = (loc && loc.platform) || st.platform || 'android_apk';
+  const platLabel = platFriendlyLabel(platform);
+  const buildNumber = Number((loc && loc.buildNo) || st.build_number || (isRunning ? Number(cur.app_build_number || 0) + 1 : cur.app_build_number || 0));
+
+  const jobs = Array.isArray(st.jobs) ? st.jobs : [];
+  const stepText = (step) => String(step?.name || '');
+  const findJob = (rx) => jobs.find((j) => rx.test(String(j.name || '')));
+  const assetsJob = findJob(/generate branded|assets/i) || jobs[0] || null;
+  const androidJob = findJob(/build android/i) || null;
+  const iosJob = findJob(/build ios/i) || null;
+
+  let activeJob = null;
+  let activeStep = null;
+  let failJob = null;
+  let failStep = null;
+  const allSteps = [];
+  for (const j of jobs) {
+    const js = Array.isArray(j.steps) ? j.steps : [];
+    for (const s of js) allSteps.push({ job: j, step: s });
+    if (j.status === 'in_progress' && !activeJob) {
+      activeJob = j;
+      activeStep = js.find((s) => s.status === 'in_progress') || js.slice().reverse().find((s) => s.status === 'completed') || null;
+    }
+    if (j.conclusion === 'failure' && !failJob) {
+      failJob = j;
+      failStep = js.find((s) => s.conclusion === 'failure') || null;
+    }
+  }
+
+  const anyStepStarted = (rx) => allSteps.some(({ step }) => rx.test(stepText(step)) && (step.status === 'in_progress' || step.status === 'completed'));
+
+  let phonePhase = 1;
+  let stageLabel = 'Ready to Build';
+  let pct = 0;
+
+  if (isDoneOk) {
+    phonePhase = 8;
+    stageLabel = 'Installed on Phone';
+    pct = 100;
+  } else if (locSaving) {
+    phonePhase = 1;
+    stageLabel = 'App Identity & Package';
+    pct = 8;
+  } else if (locDispatch) {
+    phonePhase = 2;
+    stageLabel = 'Brand Logo & Luxury Theme';
+    pct = 14;
+  } else if (ghRunning) {
+    if (anyStepStarted(/Upload Ready-to-Install|Upload iOS Build|Upload to Google Play|Upload to TestFlight/i)) {
+      phonePhase = 8; stageLabel = 'Packaging Store Binary';
+    } else if (anyStepStarted(/Build Android APK|Verify release signature|Archive \(automatic|Export signed \.ipa/i)) {
+      phonePhase = 7; stageLabel = 'Compiling & Signing Binary';
+    } else if (anyStepStarted(/Configure release signing|Resolve Apple signing/i)) {
+      phonePhase = 6; stageLabel = 'Release Keystore Signing';
+    } else if (anyStepStarted(/Expo Prebuild|Install CocoaPods/i)) {
+      phonePhase = 5; stageLabel = 'Instant Buy & Catalogue UI';
+    } else if (anyStepStarted(/Install Frontend|Setup Gradle|Accept Android SDK|Set up Node|Set up JDK/i)) {
+      phonePhase = 4; stageLabel = 'Karat Rates & Actions UI';
+    } else if (anyStepStarted(/Generate tenant\.config|Download Branded Assets|Upload Branded App Kit/i) || (assetsJob && assetsJob.conclusion === 'success')) {
+      phonePhase = 3; stageLabel = 'Injecting Live Gold Rates';
+    } else if (jobs.length) {
+      phonePhase = 2; stageLabel = 'Brand Logo & Luxury Theme';
+    } else {
+      phonePhase = 2; stageLabel = 'Waiting for Cloud Runner';
+    }
+    const expectedSteps = platform === 'all' ? 31 : platform === 'ios' ? 18 : 19;
+    let doneCnt = 0;
+    let actCnt = 0;
+    for (const { step } of allSteps) {
+      if (step.status === 'completed') doneCnt += 1;
+      else if (step.status === 'in_progress') actCnt += 1;
+    }
+    const rawPct = Math.round(18 + ((doneCnt + actCnt * 0.5) / expectedSteps) * 78);
+    const prevMax = Number((S.buildMaxPct && S.buildMaxPct[id]) || 16);
+    pct = Math.max(prevMax, Math.min(96, rawPct));
+    if (S.buildMaxPct) S.buildMaxPct[id] = pct;
+  } else if (isDoneFail) {
+    phonePhase = Number((loc && loc.lastPhase) || 3);
+    stageLabel = 'Build Stopped';
+    pct = Math.max(12, Number((S.buildMaxPct && S.buildMaxPct[id]) || 35));
+  } else if (isCancelled) {
+    phonePhase = 1;
+    stageLabel = 'Build Cancelled';
+    pct = Number((S.buildMaxPct && S.buildMaxPct[id]) || 20);
+  }
+
+  if (loc && isRunning) loc.lastPhase = phonePhase;
+
+  // Ordered pipeline timeline for the left console
+  const saveState = locSaving ? 'act' : (locErr && loc.failedAt === 'save') ? 'fail' : (loc?.saveOk || ghRunning || isDoneOk || ghFail || ghCancelled) ? 'done' : 'pend';
+  const dispatchState = locDispatch ? 'act' : (locErr && loc.failedAt === 'dispatch') ? 'fail' : (loc?.dispatchOk || ghRunning || isDoneOk || ghFail || ghCancelled) ? 'done' : 'pend';
+
+  const jobState = (job, prevDone, pendingRun) => {
+    if (!job) return pendingRun ? (ghStatus === 'queued' ? 'act' : 'pend') : 'pend';
+    if (job.conclusion === 'success') return 'done';
+    if (job.conclusion === 'failure' || job.conclusion === 'timed_out') return 'fail';
+    if (job.conclusion === 'cancelled') return 'fail';
+    if (job.status === 'in_progress') return 'act';
+    if (job.status === 'queued' && prevDone) return 'act';
+    return 'pend';
+  };
+
+  const mapSubsteps = (job, allowList) => {
+    if (!job || !Array.isArray(job.steps)) return [];
+    const filtered = allowList
+      ? job.steps.filter((s) => allowList.test(stepText(s)))
+      : job.steps.filter((s) => !/^Set up job$|^Complete job$|^Post /i.test(stepText(s)));
+    return filtered.slice(0, 6).map((s) => ({
+      name: stepText(s),
+      state: s.conclusion === 'success' ? 'done' : (s.conclusion === 'failure' || s.conclusion === 'cancelled') ? 'fail' : s.status === 'in_progress' ? 'act' : 'pend',
+    }));
+  };
+
+  const assetsState = jobState(assetsJob, dispatchState === 'done', ghRunning);
+  const steps = [
+    {
+      title: '1. Save App Details & Branding',
+      state: saveState,
+      tag: saveState === 'done' ? 'saved ✓' : saveState === 'act' ? 'saving…' : saveState === 'fail' ? 'error' : 'pending',
+    },
+    {
+      title: '2. Release Keystore & Cloud Dispatch',
+      state: dispatchState,
+      tag: st.run_id && dispatchState === 'done' ? `Run #${st.run_id}` : dispatchState === 'done' ? 'dispatched ✓' : dispatchState === 'act' ? 'checking…' : dispatchState === 'fail' ? 'error' : 'pending',
+    },
+    {
+      title: '3. Generate Branded Assets & Config',
+      state: assetsState,
+      tag: assetsJob ? (assetsJob.conclusion || assetsJob.status || 'queued') : (ghRunning ? 'queued…' : 'waiting'),
+      substeps: (assetsState === 'act' || assetsState === 'fail') ? mapSubsteps(assetsJob, /Checkout|Guard|Generate tenant|Upload Branded/i) : [],
+    },
+  ];
+
+  if (platform !== 'ios') {
+    const aState = jobState(androidJob, assetsState === 'done', false);
+    const curAndroidStep = androidJob && (androidJob.steps || []).find((s) => s.status === 'in_progress');
+    steps.push({
+      title: `4. Compile & Sign Android (${platform === 'android_bundle' ? '.AAB' : '.APK'})`,
+      state: aState,
+      tag: curAndroidStep ? curAndroidStep.name.slice(0, 26) : (androidJob ? (androidJob.conclusion || androidJob.status || 'queued') : (assetsState === 'done' && ghRunning ? 'starting…' : 'waiting')),
+      substeps: (aState === 'act' || aState === 'fail') ? mapSubsteps(androidJob, /Expo Prebuild|Configure release|Build Android|Verify release|Upload Ready|Upload to Google/i) : [],
+    });
+  }
+  if (platform === 'ios' || platform === 'all') {
+    const iState = jobState(iosJob, assetsState === 'done', false);
+    const curIosStep = iosJob && (iosJob.steps || []).find((s) => s.status === 'in_progress');
+    steps.push({
+      title: `${platform === 'all' ? '5' : '4'}. Compile & Sign iOS (.IPA)`,
+      state: iState,
+      tag: curIosStep ? curIosStep.name.slice(0, 26) : (iosJob ? (iosJob.conclusion || iosJob.status || 'queued') : (assetsState === 'done' && ghRunning ? 'starting…' : 'waiting')),
+      substeps: (iState === 'act' || iState === 'fail') ? mapSubsteps(iosJob, /Xcode|Resolve Apple|Expo Prebuild|CocoaPods|Archive|Export signed|Upload iOS|TestFlight/i) : [],
+    });
+  }
+  steps.push({
+    title: `${platform === 'all' ? '6' : '5'}. Ready for Download`,
+    state: isDoneOk ? 'done' : isDoneFail ? 'fail' : 'pend',
+    tag: isDoneOk ? `${platLabel} ✓` : isDoneFail ? 'stopped' : 'pending',
+  });
+
+  // Live API / Runner Response line
+  let responseText = 'Ready — click any build button below to start live cloud build';
+  let responseTone = 'idle';
+  if (locErr) {
+    responseText = `Error: ${loc.error}`;
+    responseTone = 'err';
+  } else if (locSaving) {
+    responseText = `PUT /master/app-studio/${id} -> Saving name, colors & bundle ID...`;
+    responseTone = 'run';
+  } else if (locDispatch) {
+    responseText = `POST /master/app-studio/${id}/build -> Auto-checking Android keystore & starting GitHub Actions...`;
+    responseTone = 'run';
+  } else if (isRunning) {
+    responseTone = 'run';
+    if (activeJob && activeStep) {
+      responseText = `${activeJob.name} -> ${activeStep.name} (${activeStep.status.replace('_', ' ')})`;
+    } else if (assetsJob && assetsJob.status === 'in_progress') {
+      responseText = `${assetsJob.name} -> Running...`;
+    } else if (loc && loc.apiResponse) {
+      responseText = `${loc.apiResponse}${st.run_id ? ` · Run #${st.run_id}` : ''}`;
+    } else {
+      responseText = `GitHub Actions ${st.run_id ? `Run #${st.run_id} ` : ''}(${ghStatus.replace('_', ' ')}) — streaming steps every 3s`;
+    }
+  } else if (isDoneOk) {
+    responseTone = 'ok';
+    responseText = `Build #${buildNumber || 1} (${platLabel}) succeeded — ready for download below!`;
+  } else if (isDoneFail) {
+    responseTone = 'err';
+    const where = failJob && failStep ? `${failJob.name} -> ${failStep.name}` : failJob ? failJob.name : 'Cloud runner';
+    responseText = st.error ? `${where}: ${st.error}` : `Build stopped at ${where}`;
+  } else if (isCancelled) {
+    responseTone = 'err';
+    responseText = 'Cloud build was cancelled';
+  }
+
+  let startedMs = Date.now();
+  if (loc && loc.clickedAt && (locActive || ghRunning || (Date.now() - loc.clickedAt) < 1800000)) {
+    startedMs = loc.clickedAt;
+  } else if (st.started_at || st.run_started_at || st.created_at) {
+    const parsed = Date.parse(st.started_at || st.run_started_at || st.created_at);
+    if (!Number.isNaN(parsed)) startedMs = parsed;
+  }
+
+  let elapsedEndMs = Date.now();
+  if (!isRunning && (st.updated_at || st.jobs?.[st.jobs.length - 1]?.completed_at)) {
+    const endParsed = Date.parse(st.updated_at || st.jobs[st.jobs.length - 1].completed_at);
+    if (!Number.isNaN(endParsed) && endParsed >= startedMs) elapsedEndMs = endParsed;
+  }
+
+  return {
+    st, loc, platform, platLabel, buildNumber,
+    isRunning, ghRunning, isDoneOk, isDoneFail, isCancelled,
+    pct, phonePhase, stageLabel, steps,
+    responseText, responseTone,
+    errorText: (locErr && loc.error) || (isDoneFail && st.error) || '',
+    startedMs, elapsedMs: Math.max(0, elapsedEndMs - startedMs),
+  };
+}
+
+function isBuildPhoneActive(id) {
+  if (!id || S.studioSel !== id || !S.draft) return false;
+  if (S.buildShowAssembly && S.buildShowAssembly[id] === false) return false;
+  const info = computeBuildProgress(id);
+  if (info.isRunning) return true;
+  if (S.studioStep === 5 && S.buildShowAssembly && S.buildShowAssembly[id] && (info.isDoneOk || info.isDoneFail || info.isCancelled)) return true;
+  return false;
+}
+
+function ensureBuildClock(id) {
+  const info = id ? computeBuildProgress(id) : null;
+  if (!info || !info.isRunning) {
+    if (S.buildClockTimer) { clearInterval(S.buildClockTimer); S.buildClockTimer = null; }
+    return;
+  }
+  if (S.buildClockTimer) return;
+  S.buildClockTimer = setInterval(() => {
+    const el = document.getElementById('lb-elapsed');
+    if (!el || !el.dataset.start) {
+      if (S.buildClockTimer) { clearInterval(S.buildClockTimer); S.buildClockTimer = null; }
+      return;
+    }
+    el.textContent = fmtElapsed(Date.now() - Number(el.dataset.start));
+  }, 1000);
+}
+
+function exitBuildAssembly(id) {
+  if (S.buildShowAssembly && id) S.buildShowAssembly[id] = false;
+  if (S.buildTypeTimer) { clearInterval(S.buildTypeTimer); S.buildTypeTimer = null; }
+  S.phonePreviewTab = 'home';
+  const pv = $('#studio-preview');
+  if (pv) pv.innerHTML = phone();
+  document.querySelectorAll('.pv-tab-btn').forEach((b) => {
+    b.className = (b.dataset.tab === 'home' ? 'btn primary' : 'btn ghost') + ' pv-tab-btn';
+  });
+}
+
+function triggerNameTypingIfNeeded(pv, fullName, phase) {
+  const nameEl = pv ? pv.querySelector('#pa-typed-name') : null;
+  const caretEl = pv ? pv.querySelector('#pa-caret') : null;
+  if (!nameEl) return;
+  if (S.buildTypeTimer) { clearInterval(S.buildTypeTimer); S.buildTypeTimer = null; }
+  const target = String(fullName || 'Jeweller App');
+  if (phase >= 2) {
+    nameEl.textContent = target;
+    if (caretEl) caretEl.style.display = 'none';
+    return;
+  }
+  let idx = 0;
+  nameEl.textContent = '';
+  if (caretEl) caretEl.style.display = 'inline-block';
+  S.buildTypeTimer = setInterval(() => {
+    const cur = document.querySelector('#studio-preview #pa-typed-name');
+    if (!cur) { clearInterval(S.buildTypeTimer); S.buildTypeTimer = null; return; }
+    idx += 1;
+    cur.textContent = target.slice(0, idx);
+    if (idx >= target.length) {
+      clearInterval(S.buildTypeTimer);
+      S.buildTypeTimer = null;
+      const c2 = document.querySelector('#studio-preview #pa-caret');
+      if (c2) c2.style.display = 'none';
+    }
+  }, 55);
+}
+
+function renderBuildPhoneShell(id, info) {
+  const d = S.draft || {};
+  const cur = (S.studio?.apps || []).find((x) => x.id === id) || {};
+  const th = getPhoneTheme(d, S.studio?.presets);
+  const k = cur.karats || S.studio?.karats || {};
+  const nodata = S.studio?.price?.has_live === false;
+  const fmt2 = (v) => nodata || !v ? '—' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmt0 = (v) => nodata || !v ? '—' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: 0 });
+  const goldBuy = k['24K'] || S.studio?.price?.buy || 12458.90;
+  const silverBuy = cur.silver_buy || S.studio?.price?.silver?.buy || 152.40;
+  const gPrice = fmt0(goldBuy);
+  const sPrice = fmt2(silverBuy);
+  const k24 = fmt2(k['24K'] || goldBuy);
+  const k22 = fmt2(k['22K'] || (goldBuy * 22 / 24));
+  const k18 = fmt2(k['18K'] || (goldBuy * 18 / 24));
+  const name = d.app_name || 'Your app';
+  const ver = esc(d.app_version || '1.0.0');
+  const buildNo = Number(info.buildNumber || 1);
+  const credKey = (d.store_creds_key || cur.store_creds_key || '').trim();
+  const ph = info.phonePhase;
+  const onCls = (minPh) => ph >= minPh ? 'on' : '';
+  const logoMark = d.logo_url
+    ? `<img src="${esc(d.logo_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:8px">`
+    : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;border-radius:8px">${esc(initials(name || 'G'))}</div>`;
+  const iconContent = d.logo_url
+    ? `<img src="${esc(d.logo_url)}" style="width:100%;height:100%;object-fit:cover">`
+    : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;font-size:20px;font-weight:800;display:flex;align-items:center;justify-content:center">${esc(initials(name || 'G'))}</div>`;
+
+  return `<div class="phone pa-shell" data-build-phone="1" data-tenant="${esc(id)}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+    <div class="pa-wire ${ph >= 2 ? 'off' : ''}" id="pa-wire"><div class="pa-grid"></div></div>
+    <div class="pa-scan" id="pa-scan" style="${info.isRunning && ph < 8 ? '' : 'display:none'}"></div>
+
+    <!-- Dynamic Island -->
+    <div style="position:absolute;top:6px;left:50%;transform:translateX(-50%);width:74px;height:18px;background:#000;border-radius:20px;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:0 7px">
+      <div style="width:7px;height:7px;border-radius:50%;background:#09090b"></div>
+      <div style="width:5px;height:5px;border-radius:50%;background:#1e1b4b;opacity:0.7"></div>
+    </div>
+
+    <!-- Status Bar -->
+    <div style="display:flex;justify-content:space-between;align-items:center;color:rgba(255,255,255,0.92);font-size:9px;font-weight:700;padding:8px 14px 4px;z-index:15;position:relative">
+      <span>9:41</span>
+      <div style="display:flex;align-items:center;gap:4px">
+        <span style="font-size:8px">5G</span>
+        <span style="display:inline-block;width:15px;height:8px;border:1px solid rgba(255,255,255,0.8);border-radius:2.5px;padding:1px">
+          <span style="display:block;height:100%;width:85%;background:#10B981;border-radius:1px"></span>
+        </span>
+      </div>
+    </div>
+
+    <!-- Stage Indicator Pill -->
+    <div class="pa-stage-bar">
+      <span>⚡ <span id="pa-step-no">${ph}/8</span> · <span id="pa-stage-lbl">${esc(info.stageLabel)}</span></span>
+      <span id="pa-pct-lbl">${info.pct}%</span>
+    </div>
+
+    <!-- Body -->
+    <div style="flex:1;overflow:hidden;padding:24px 0 54px;display:flex;flex-direction:column;gap:5px;position:relative;z-index:5">
+
+      <!-- Phase 1 & 2: Header Identity & Logo -->
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 10px">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <div class="pa-pc ${onCls(2)}" data-min-phase="2" style="width:26px;height:26px;border-radius:9px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;flex-shrink:0">☰</div>
+          <div class="pa-pc ${onCls(2)}" data-min-phase="2" style="width:26px;height:26px;border-radius:9px;box-shadow:0 2px 6px rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.25);overflow:hidden;flex-shrink:0">${logoMark}</div>
+          <div class="pa-pc ${onCls(1)}" data-min-phase="1" style="display:flex;flex-direction:column;line-height:1.15;min-width:0">
+            <b style="font-size:11px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:118px"><span id="pa-typed-name">${ph >= 2 ? esc(name) : ''}</span><span class="pa-caret" id="pa-caret" style="${ph >= 2 ? 'display:none' : ''}"></span></b>
+            <span style="font-size:6.5px;color:${th.primary};font-weight:700;letter-spacing:0.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:124px">${esc(d.bundle_id || 'com.vaultra.app')} · v${ver}</span>
+          </div>
+        </div>
+        <div class="pa-pc ${onCls(2)}" data-min-phase="2" style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+          <div style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);border-radius:16px;padding:2.5px 6px;font-size:7.5px;color:#fff;font-weight:700">0.00g</div>
+        </div>
+      </div>
+
+      <!-- Phase 3: Live Ticker + Gold/Silver Cards -->
+      <div class="pa-pc ${onCls(3)}" data-min-phase="3">
+        <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.18);border-radius:20px;padding:3px 9px;margin:2px 10px 4px;display:flex;align-items:center;justify-content:space-between;font-size:7px;color:#fff">
+          <div style="display:flex;align-items:center;gap:3px">
+            <span style="width:5px;height:5px;border-radius:50%;background:#10B981;box-shadow:0 0 6px #10B981"></span>
+            <span style="font-weight:800">LIVE TICKER</span>
+          </div>
+          <span>Gold ₹${gPrice} · Silver ₹${sPrice}</span>
+        </div>
+        <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.20);border-radius:20px;padding:8px;margin:3px 10px;box-shadow:0 4px 14px rgba(0,0,0,0.16)">
+          <div style="display:flex;gap:6px">
+            <div style="flex:1;background:rgba(0,0,0,0.24);border:1px solid rgba(255,255,255,0.18);border-radius:13px;padding:7px">
+              <div style="display:flex;justify-content:space-between;font-size:7px;color:#fff;font-weight:800"><span>GOLD 24K</span><span style="color:#10B981">▲0.8%</span></div>
+              <div style="font-size:12px;font-weight:900;color:#fff;margin:4px 0 5px">₹${gPrice}<span style="font-size:7px;opacity:0.75">/g</span></div>
+              <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;border-radius:10px;text-align:center;font-size:7.5px;font-weight:800;padding:3.5px 5px">Buy Gold →</div>
+            </div>
+            <div style="flex:1;background:rgba(0,0,0,0.24);border:1px solid rgba(255,255,255,0.18);border-radius:13px;padding:7px">
+              <div style="display:flex;justify-content:space-between;font-size:7px;color:#cbd5e1;font-weight:800"><span>SILVER 999</span><span style="color:#10B981">▲1.2%</span></div>
+              <div style="font-size:12px;font-weight:900;color:#fff;margin:4px 0 5px">₹${sPrice}<span style="font-size:7px;opacity:0.75">/g</span></div>
+              <div style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.25);border-radius:10px;text-align:center;font-size:7.5px;font-weight:800;padding:3.5px 5px">Buy Silver →</div>
+            </div>
+          </div>
+
+          <!-- Phase 4 inside glass card: Quick Actions -->
+          <div class="pa-pc ${onCls(4)}" data-min-phase="4" style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:7px">
+            <div style="background:rgba(212,175,55,0.18);border:1px solid rgba(212,175,55,0.5);border-radius:11px;padding:5px 2px;text-align:center;color:#fff"><div style="font-size:11px;line-height:1">🪙</div><div style="font-size:7px;font-weight:800;margin-top:2px">Buy</div></div>
+            <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.22);border-radius:11px;padding:5px 2px;text-align:center;color:#fff"><div style="font-size:11px;line-height:1">🔄</div><div style="font-size:7px;font-weight:700;margin-top:2px">SIP</div></div>
+            <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.22);border-radius:11px;padding:5px 2px;text-align:center;color:#fff"><div style="font-size:11px;line-height:1">🏛️</div><div style="font-size:7px;font-weight:700;margin-top:2px">Vault</div></div>
+            <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.22);border-radius:11px;padding:5px 2px;text-align:center;color:#fff"><div style="font-size:11px;line-height:1">🏪</div><div style="font-size:7px;font-weight:700;margin-top:2px">Store</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Phase 4: Festive Banner & Karat Rates -->
+      <div class="pa-pc ${onCls(4)}" data-min-phase="4">
+        <div style="background:linear-gradient(135deg,rgba(255,255,255,0.13) 0%,rgba(255,255,255,0.05) 100%);border:1px solid rgba(255,255,255,0.24);border-radius:14px;padding:7px 9px;margin:2px 10px;display:flex;align-items:center;justify-content:space-between;color:#fff">
+          <div><div style="font-size:6.5px;color:${th.primary};font-weight:800">FESTIVE OFFER</div><div style="font-size:9px;font-weight:800">0% Making on Gold Coins</div></div>
+          <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;border-radius:7px;font-size:7.5px;font-weight:800;padding:3.5px 7px">Explore →</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.18);border-radius:14px;padding:7px 9px;margin:2px 10px;font-size:7.5px;color:#fff">
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px"><span style="font-weight:800;color:${th.primary}">LIVE KARAT RATES</span><span style="font-size:6.5px;color:#10B981;font-weight:700">● HALLMARKED</span></div>
+          <div style="display:flex;justify-content:space-between;padding:1.5px 0;border-bottom:1px solid rgba(255,255,255,0.08)"><span>Gold 24K (999.0)</span><b>₹${k24}/g</b></div>
+          <div style="display:flex;justify-content:space-between;padding:1.5px 0;border-bottom:1px solid rgba(255,255,255,0.08)"><span>Gold 22K (916)</span><b>₹${k22}/g</b></div>
+          <div style="display:flex;justify-content:space-between;padding:1.5px 0"><span>Gold 18K (750)</span><b>₹${k18}/g</b></div>
+        </div>
+      </div>
+
+      <!-- Phase 5: Instant Buy & Categories -->
+      <div class="pa-pc ${onCls(5)}" data-min-phase="5" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.22);border-radius:15px;padding:8px 9px;margin:2px 10px;color:#fff">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+          <span style="font-size:9px;font-weight:800">Instant Buy 24K Gold</span>
+          <span style="font-size:6.5px;color:${th.primary}">🔒 5-Min Lock</span>
+        </div>
+        <div style="display:flex;gap:3.5px;margin-bottom:5px">
+          <div style="flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.2);border-radius:7px;padding:2.5px 0;text-align:center;font-size:7px">₹500</div>
+          <div style="flex:1;background:rgba(212,175,55,0.22);border:1px solid ${th.primary};border-radius:7px;padding:2.5px 0;text-align:center;font-size:7px;font-weight:800">₹1,000</div>
+          <div style="flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.2);border-radius:7px;padding:2.5px 0;text-align:center;font-size:7px">₹2,000</div>
+          <div style="flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.2);border-radius:7px;padding:2.5px 0;text-align:center;font-size:7px">₹5,000</div>
+        </div>
+        <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;border-radius:10px;padding:5px;text-align:center;font-size:8px;font-weight:800">Proceed to Buy →</div>
+      </div>
+    </div>
+
+    <!-- Phase 6: Security Signing Badge + Glass Dock -->
+    <div class="pa-seal pa-pc ${onCls(6)}" data-min-phase="6">
+      <span>🔐 ${info.platform === 'ios' ? 'App Store Signed' : 'Release Keystore Signed'}</span>
+      <span style="font-family:monospace;font-size:7.5px;color:#A7F3D0">${esc(credKey || 'AUTO-KEY')}</span>
+    </div>
+    <div class="pa-pc ${onCls(6)}" data-min-phase="6" style="position:absolute;bottom:6px;left:8px;right:8px;height:40px;background:rgba(255,255,255,0.12);backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,0.28);border-radius:24px;display:flex;align-items:center;justify-content:space-around;padding:0 3px;z-index:25">
+      <div style="display:flex;flex-direction:column;align-items:center;color:#fff"><span style="font-size:11px">🏠</span><span style="font-size:6px;font-weight:800;color:${th.primary}">Home</span></div>
+      <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">🏛️</span><span style="font-size:6px">Vault</span></div>
+      <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">💎</span><span style="font-size:6px">Jewels</span></div>
+      <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">🔄</span><span style="font-size:6px">SIP</span></div>
+      <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">👤</span><span style="font-size:6px">Profile</span></div>
+    </div>
+
+    <!-- Phase 7: Compiling Bar -->
+    <div class="pa-compile" id="pa-compile-bar" style="${ph === 7 && info.isRunning ? '' : 'display:none'}">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:8.5px;font-weight:700">
+        <span>⚙ Compiling ${esc(info.platLabel)}…</span>
+        <span style="color:#F2D27A" id="pa-comp-pct">${info.pct}%</span>
+      </div>
+      <div style="height:4px;background:rgba(255,255,255,0.14);border-radius:99px;overflow:hidden">
+        <div id="pa-comp-fill" style="height:100%;width:${info.pct}%;background:linear-gradient(90deg,#B8892B,#F2D27A);border-radius:99px;transition:width .5s ease"></div>
+      </div>
+    </div>
+
+    <!-- Failure / Stopped Overlay Footer -->
+    <div class="pa-compile" id="pa-fail-bar" style="border-color:rgba(239,68,68,.6);${(info.isDoneFail || info.isCancelled) ? '' : 'display:none'}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:8.5px;font-weight:700;color:#FCA5A5">
+        <span>⚠ ${esc(info.isCancelled ? 'Build cancelled' : 'Build stopped')}</span>
+        <button type="button" onclick="exitBuildAssembly('${esc(id)}')" style="border:0;background:rgba(255,255,255,.15);color:#fff;border-radius:6px;padding:2px 7px;font-size:8px;cursor:pointer">View App UI</button>
+      </div>
+    </div>
+
+    <!-- Phase 8: Installed Home Screen Celebration -->
+    <div class="pa-install-screen ${ph >= 8 ? 'on' : ''}" id="pa-install-screen">
+      <div style="text-align:center;color:#fff;margin-top:6px">
+        <div style="display:inline-flex;align-items:center;gap:4px;background:rgba(16,185,129,.22);border:1px solid rgba(16,185,129,.55);color:#A7F3D0;font-size:8.5px;font-weight:800;padding:3px 9px;border-radius:99px">
+          ${info.isDoneOk ? '✓ INSTALLED ON PHONE' : '📦 PACKAGING BINARY…'}
+        </div>
+        <div style="font-size:9px;color:rgba(255,255,255,.8);margin-top:5px">${esc(name)} · v${ver} (#${buildNo})</div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px 6px;text-align:center">
+        <div style="display:flex;flex-direction:column;align-items:center">
+          <div style="width:42px;height:42px;border-radius:12px;background:#F8CB46;display:flex;align-items:center;justify-content:center"><span style="font-size:9px;font-weight:900;color:#0C831F">blinkit</span></div>
+          <span style="font-size:8.5px;color:#fff;margin-top:4px">Blinkit</span>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:center">
+          <div style="width:42px;height:42px;border-radius:12px;background:#25D366;display:flex;align-items:center;justify-content:center;font-size:15px">💬</div>
+          <span style="font-size:8.5px;color:#fff;margin-top:4px">WhatsApp</span>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:center">
+          <div style="width:42px;height:42px;border-radius:12px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:15px">📁</div>
+          <span style="font-size:8.5px;color:#fff;margin-top:4px">Files</span>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:center">
+          <div class="pa-ripple pa-app-pop" style="width:44px;height:44px;border-radius:13px;overflow:hidden;box-shadow:0 6px 16px rgba(0,0,0,.45);border:2px solid #F2D27A">
+            ${iconContent}
+          </div>
+          <span style="font-size:8.5px;color:#fff;font-weight:800;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52px">${esc(name)}</span>
+        </div>
+      </div>
+
+      <div style="text-align:center">
+        <button type="button" onclick="exitBuildAssembly('${esc(id)}')" style="background:#fff;color:#16140F;border:0;border-radius:99px;padding:6px 14px;font-size:10px;font-weight:700;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.25)">Open App UI Preview →</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function updateBuildPhoneClasses(pv, id, info) {
+  const ph = info.phonePhase;
+  const wire = pv.querySelector('#pa-wire');
+  if (wire) wire.classList.toggle('off', ph >= 2);
+  const scan = pv.querySelector('#pa-scan');
+  if (scan) scan.style.display = (info.isRunning && ph < 8) ? '' : 'none';
+  const stepEl = pv.querySelector('#pa-step-no');
+  if (stepEl) stepEl.textContent = `${ph}/8`;
+  const lblEl = pv.querySelector('#pa-stage-lbl');
+  if (lblEl) lblEl.textContent = info.stageLabel;
+  const pctEl = pv.querySelector('#pa-pct-lbl');
+  if (pctEl) pctEl.textContent = `${info.pct}%`;
+
+  pv.querySelectorAll('.pa-pc[data-min-phase]').forEach((el) => {
+    const req = Number(el.dataset.minPhase || 1);
+    el.classList.toggle('on', ph >= req);
+  });
+
+  // Finish typing safely without truncating if Phase 2 arrived quickly
+  if (ph >= 2 && !S.buildTypeTimer) {
+    const nameEl = pv.querySelector('#pa-typed-name');
+    const caretEl = pv.querySelector('#pa-caret');
+    if (nameEl && S.draft) nameEl.textContent = S.draft.app_name || 'Your app';
+    if (caretEl) caretEl.style.display = 'none';
+  }
+
+  const compBar = pv.querySelector('#pa-compile-bar');
+  if (compBar) {
+    compBar.style.display = (ph === 7 && info.isRunning) ? '' : 'none';
+    const cp = pv.querySelector('#pa-comp-pct'); if (cp) cp.textContent = `${info.pct}%`;
+    const cf = pv.querySelector('#pa-comp-fill'); if (cf) cf.style.width = `${info.pct}%`;
+  }
+  const failBar = pv.querySelector('#pa-fail-bar');
+  if (failBar) failBar.style.display = (info.isDoneFail || info.isCancelled) ? '' : 'none';
+  const inst = pv.querySelector('#pa-install-screen');
+  if (inst) {
+    inst.classList.toggle('on', ph >= 8);
+    // Keep top pill accurate on celebration screen
+    const pill = inst.querySelector('div div');
+    if (pill) pill.textContent = info.isDoneOk ? '✓ INSTALLED ON PHONE' : '📦 PACKAGING BINARY…';
+  }
+}
+
+function syncStudioPhone(id) {
+  const pv = $('#studio-preview');
+  if (!pv || S.studioSel !== id) return;
+  const info = computeBuildProgress(id);
+  const useAsm = isBuildPhoneActive(id);
+  if (!useAsm) {
+    if (pv.querySelector('[data-build-phone]')) pv.innerHTML = phone();
+    return;
+  }
+  const curEl = pv.querySelector('[data-build-phone]');
+  if (!curEl || curEl.getAttribute('data-tenant') !== String(id)) {
+    pv.innerHTML = renderBuildPhoneShell(id, info);
+    triggerNameTypingIfNeeded(pv, S.draft?.app_name || 'Your app', info.phonePhase);
+    return;
+  }
+  updateBuildPhoneClasses(pv, id, info);
+}
 
 async function checkBuildStatus(id) {
   if (!id) return;
   try {
+    const prevInfo = computeBuildProgress(id);
     const st = await api(`/master/app-studio/${id}/build-status`);
     S.buildState[id] = st;
+    if (st && st.status === 'completed') {
+      if (st.build_number) {
+        const cur = (S.studio?.apps || []).find((x) => x.id === id);
+        if (cur) cur.app_build_number = Math.max(Number(cur.app_build_number || 0), Number(st.build_number));
+      }
+      if (S.buildLocal[id] && S.buildLocal[id].phase !== 'error') {
+        S.buildLocal[id].phase = 'completed';
+      }
+      if (prevInfo.isRunning) loadSigning(id);
+    } else if (st && (st.status === 'queued' || st.status === 'in_progress')) {
+      if (!S.buildShowAssembly) S.buildShowAssembly = {};
+      if (S.buildShowAssembly[id] === undefined) S.buildShowAssembly[id] = true;
+      if (S.buildLocal[id] && S.buildLocal[id].phase !== 'error') {
+        S.buildLocal[id].saveOk = true;
+        S.buildLocal[id].dispatchOk = true;
+        S.buildLocal[id].phase = st.status;
+      }
+    }
     const box = $('#studio-build-box');
     if (box && S.studioSel === id) box.innerHTML = renderBuildCenter(id);
+    if (S.studioSel === id) {
+      syncStudioPhone(id);
+      ensureBuildClock(id);
+    }
     if (S.buildTimer) { clearTimeout(S.buildTimer); S.buildTimer = null; }
-    if (st && (st.status === 'queued' || st.status === 'in_progress')) {
-      S.buildTimer = setTimeout(() => checkBuildStatus(id), 5000);
+    const stillVisible = typeof document !== 'undefined' && document.body && document.body.contains(document.querySelector('.studio'));
+    if (stillVisible && st && (st.status === 'queued' || st.status === 'in_progress' || st.status === 'waiting' || st.status === 'requested')) {
+      S.buildTimer = setTimeout(() => checkBuildStatus(id), 3000);
     }
   } catch (_) {}
 }
 
 function renderBuildCenter(id) {
-  const st = S.buildState[id] || { status: 'idle', jobs: [], downloads: {} };
+  const cur = (S.studio?.apps || []).find((x) => x.id === id) || {};
+  const info = computeBuildProgress(id);
+  const st = info.st;
   const dl = st.downloads || {};
-  const isRunning = st.status === 'queued' || st.status === 'in_progress';
+  const isRunning = info.isRunning;
+
   const statusBadgeHtml = isRunning
-    ? `<span class="badge gold">⏳ Building in Cloud (${st.status.replace('_', ' ')})… Auto-refreshing every 5s</span>`
-    : st.conclusion === 'success'
-    ? `<span class="badge green">✓ Build Ready for Direct Download</span>`
-    : st.conclusion === 'failure'
-    ? `<span class="badge red">⚠ Last build stopped — select an option below to rebuild</span>`
-    : st.conclusion === 'cancelled'
-    ? `<span class="badge amber">⏹ Build was cancelled</span>`
-    : (dl.apk || dl.ipa)
+    ? `<span class="badge gold">⚡ Building ${esc(info.platLabel)} (${info.pct}%) · Live every 3s</span>`
+    : info.isDoneOk
+    ? `<span class="badge green">✓ Build #${info.buildNumber || 1} Ready for Direct Download</span>`
+    : info.isDoneFail
+    ? `<span class="badge red">⚠ Build stopped — see details below</span>`
+    : info.isCancelled
+    ? `<span class="badge amber">⏹ Build cancelled</span>`
+    : (dl.apk || dl.aab || dl.ipa)
     ? `<span class="badge green">✓ Build Ready for Direct Download</span>`
     : `<span class="badge">Ready to Build</span>`;
 
-  const jobsHtml = (st.jobs && st.jobs.length)
-    ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">${st.jobs.map((j) => {
-        const icon = j.conclusion === 'success' ? '✅' : j.conclusion === 'failure' ? '❌' : j.status === 'in_progress' ? '⏳' : '🕒';
-        return `<div style="flex:1;min-width:180px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;font-size:12px"><b>${icon} ${esc(j.name)}</b><div class="sub">${esc(j.conclusion || j.status || 'queued')}</div></div>`;
-      }).join('')}</div>`
-    : '';
+  const toneCls = isRunning ? 'run' : info.isDoneOk ? 'ok' : info.isDoneFail ? 'err' : '';
+  const dotCls = info.responseTone === 'ok' ? 'ok' : info.responseTone === 'err' ? 'err' : '';
+  const stepIcon = (s) => s === 'done' ? '<span style="color:#15803D">✓</span>' : s === 'fail' ? '<span style="color:#B42318">✕</span>' : s === 'act' ? '<span class="lb-spin" style="width:12px;height:12px"></span>' : '<span style="opacity:.45">○</span>';
 
-  const cur = (S.studio?.apps || []).find((x) => x.id === id) || {};
+  const monitorHtml = `<div class="lb-panel ${toneCls}">
+    <div class="lb-head">
+      <div class="lb-stat">
+        ${isRunning ? '<span class="lb-spin"></span>' : info.isDoneOk ? '<span style="font-size:15px">✅</span>' : info.isDoneFail ? '<span style="font-size:15px">⚠️</span>' : '<span style="font-size:15px">🚀</span>'}
+        <div>
+          <b style="font-size:13px">${isRunning ? `Live Cloud Build #${info.buildNumber} · ${esc(info.platLabel)}` : info.isDoneOk ? `Build #${info.buildNumber || 1} Complete` : info.isDoneFail ? 'Cloud Build Stopped' : 'Live Cloud Build Console'}</b>
+          <div class="sub">${isRunning ? `Preview phase ${info.phonePhase}/8: ${esc(info.stageLabel)}` : st.run_id ? `GitHub Run #${st.run_id}` : 'Real-time HTTP & GitHub Actions step monitor'}</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        ${st.html_url ? `<a href="${esc(st.html_url)}" target="_blank" class="btn sm" style="height:26px;font-size:11px;padding:0 9px;text-decoration:none">Logs ↗</a>` : ''}
+        ${(isRunning || st.run_id) ? `<span class="lb-clock" id="lb-elapsed" data-start="${isRunning ? info.startedMs : ''}">${fmtElapsed(info.elapsedMs)}</span>` : ''}
+      </div>
+    </div>
+
+    ${(isRunning || info.pct > 0) ? `<div class="lb-bar-row">
+      <div class="lb-bar-track"><div class="lb-bar-fill" style="width:${info.pct}%"></div></div>
+      <span class="lb-pct">${info.pct}%</span>
+    </div>` : ''}
+
+    <div class="lb-resp">
+      <span class="lb-resp-dot ${dotCls}"></span>
+      <span class="lb-resp-txt" title="${esc(info.responseText)}">${esc(info.responseText)}</span>
+    </div>
+
+    ${(isRunning || info.loc || (st.jobs && st.jobs.length) || info.isDoneFail) ? `<div class="lb-steps">
+      ${info.steps.map((s) => `<div class="lb-step ${s.state}">
+        <div class="lb-step-l"><span class="lb-step-ic">${stepIcon(s.state)}</span><span>${esc(s.title)}</span></div>
+        <span class="lb-step-tag">${esc(s.tag)}</span>
+      </div>${s.substeps && s.substeps.length ? `<div class="lb-substeps">${s.substeps.map((ss) => `<div class="lb-substep">${stepIcon(ss.state)} <span>${esc(ss.name)}</span></div>`).join('')}</div>` : ''}`).join('')}
+    </div>` : ''}
+
+    ${info.errorText ? `<div class="lb-errbox"><b>Failure details:</b> ${esc(info.errorText)}</div>` : ''}
+  </div>`;
+
   const credKey = (S.draft && S.studio && S.studioSel === id ? S.draft.store_creds_key : cur.store_creds_key) || '';
   const lastNo = Number(cur.app_build_number || 0);
   const submitOn = !!S.studioSubmit;
@@ -97,13 +758,13 @@ function renderBuildCenter(id) {
     <div style="font-size:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:8px">
       🔐 Signing &amp; store account: <b>${credKey ? esc(credKey) + ' (jeweller\'s own Play / App Store account)' : 'Vaultra default secrets'}</b> ·
       backend <b>${esc(((cur.config || {}).apiBaseUrl) || '')}</b>${/^https:\/\//i.test(((cur.config || {}).apiBaseUrl) || '') ? '' : ' <span class="badge red">must be https:// for store builds</span>'}
-      <div class="sub" style="margin-top:4px">Apple (4.2.6 / 4.3) and Google reject many re-skinned apps from one account — each jeweller's app goes to the jeweller's own developer account. Signing keys are handled in <b>Store Signing &amp; Accounts</b> above: the Android keystore is created automatically, the Apple account is connected once.</div>
+      <div class="sub" style="margin-top:4px">Apple (4.2.6 / 4.3) and Google reject many re-skinned apps from one account — each jeweller's app goes to the jeweller's own developer account. Signing keys are handled in <b>Store Signing &amp; Accounts</b> above: the Android keystore is created automatically, the Apple account is connected once. Live rates, markups, banners and store details update instantly without rebuilding the store app.</div>
     </div>
     <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:6px;cursor:pointer">
       <input type="checkbox" id="studio-submit" ${submitOn ? 'checked' : ''} onchange="S.studioSubmit=this.checked" ${isRunning ? 'disabled' : ''}>
       <span><b>Upload to store after build</b> — .AAB → Google Play internal testing track, .IPA → TestFlight (needs PLAY_SERVICE_ACCOUNT_JSON / App Store Connect API key secrets; the app entry must already exist in Play Console)</span>
     </label>
-    ${jobsHtml}
+    ${monitorHtml}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="btn gold" onclick="studioBuild('${id}','android_apk')" id="studio-build-apk" ${isRunning ? 'disabled' : ''}>
         ⚡ Fast Build Android .APK (~4 min)
@@ -140,8 +801,16 @@ const SECTION_LABEL = { prices: 'Live prices', karats: '24K · 22K · 18K', sip:
 S.phonePreviewTab = S.phonePreviewTab || 'home';
 function setPhoneTab(tab) {
   S.phonePreviewTab = tab;
+  if (S.studioSel) {
+    if (!S.buildShowAssembly) S.buildShowAssembly = {};
+    S.buildShowAssembly[S.studioSel] = (tab === 'build');
+  }
   const pv = $('#studio-preview');
   if (pv) pv.innerHTML = phone();
+  if (tab === 'build' && S.studioSel) {
+    syncStudioPhone(S.studioSel);
+    ensureBuildClock(S.studioSel);
+  }
   document.querySelectorAll('.pv-tab-btn').forEach(b => {
     b.className = (b.dataset.tab === tab ? 'btn primary' : 'btn ghost') + ' pv-tab-btn';
   });
@@ -207,6 +876,11 @@ function getPhoneTheme(d, presets) {
 }
 
 function phone(small) {
+  if (!small && typeof isBuildPhoneActive === 'function' && isBuildPhoneActive(S.studioSel)) {
+    const info = computeBuildProgress(S.studioSel);
+    setTimeout(() => ensureBuildClock(S.studioSel), 0);
+    return renderBuildPhoneShell(S.studioSel, info);
+  }
   const d = S.draft;
   const P = Object.assign({}, S.studio.presets[d.theme_preset]);
   if (d.primary_color) P.primaryColor = d.primary_color;
@@ -569,7 +1243,11 @@ S.studioStep = S.studioStep || 1;
 function setStudioStep(step) {
   S.studioStep = step;
   render();
-  if (step === 5 && S.studioSel) loadSigning(S.studioSel);
+  if (step === 5 && S.studioSel) {
+    checkBuildStatus(S.studioSel);
+    loadSigning(S.studioSel);
+    ensureBuildClock(S.studioSel);
+  }
 }
 async function studioSaveAndNext(nextStep) {
   const b = document.getElementById('studio-save'); if (b) b.disabled = true;
@@ -960,12 +1638,13 @@ function vStudio() {
       <div class="studio-grid">
         <div style="min-width:0">${stepContent}</div>
         <div class="studio-preview-col">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-            <div class="sub" style="font-weight:700;margin:0">📱 Live Preview</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;width:100%;max-width:280px">
+            <div class="sub" style="font-weight:700;margin:0">📱 ${isBuildPhoneActive(a.id) ? 'Live Build' : 'Live Preview'}</div>
             <div style="display:flex;gap:3px">
-              <button class="btn ${(S.phonePreviewTab || 'home') === 'home' ? 'primary' : 'ghost'} pv-tab-btn" data-tab="home" onclick="setPhoneTab('home')" style="font-size:10.5px;padding:3px 8px">Home</button>
-              <button class="btn ${S.phonePreviewTab === 'icon' ? 'primary' : 'ghost'} pv-tab-btn" data-tab="icon" onclick="setPhoneTab('icon')" style="font-size:10.5px;padding:3px 8px">App Icon</button>
-              <button class="btn ${S.phonePreviewTab === 'splash' ? 'primary' : 'ghost'} pv-tab-btn" data-tab="splash" onclick="setPhoneTab('splash')" style="font-size:10.5px;padding:3px 8px">Splash</button>
+              ${computeBuildProgress(a.id).isRunning ? `<button class="btn ${isBuildPhoneActive(a.id) ? 'primary' : 'ghost'} pv-tab-btn" data-tab="build" onclick="setPhoneTab('build')" style="font-size:10.5px;padding:3px 7px">⚡ Build</button>` : ''}
+              <button class="btn ${!isBuildPhoneActive(a.id) && (S.phonePreviewTab || 'home') === 'home' ? 'primary' : 'ghost'} pv-tab-btn" data-tab="home" onclick="setPhoneTab('home')" style="font-size:10.5px;padding:3px 8px">Home</button>
+              <button class="btn ${!isBuildPhoneActive(a.id) && S.phonePreviewTab === 'icon' ? 'primary' : 'ghost'} pv-tab-btn" data-tab="icon" onclick="setPhoneTab('icon')" style="font-size:10.5px;padding:3px 8px">App Icon</button>
+              <button class="btn ${!isBuildPhoneActive(a.id) && S.phonePreviewTab === 'splash' ? 'primary' : 'ghost'} pv-tab-btn" data-tab="splash" onclick="setPhoneTab('splash')" style="font-size:10.5px;padding:3px 8px">Splash</button>
             </div>
           </div>
           <div id="studio-preview">${phone()}</div>
@@ -1059,24 +1738,99 @@ async function studioStatus(id, status) {
 }
 
 async function studioBuild(id, platform) {
+  const plat = platform || 'android_apk';
+  const cur = (S.studio?.apps || []).find((x) => x.id === id) || {};
+  const prevBuildState = S.buildState[id];
+  if (S.buildTimer) { clearTimeout(S.buildTimer); S.buildTimer = null; }
+  if (S.buildClockTimer) { clearInterval(S.buildClockTimer); S.buildClockTimer = null; }
+  if (S.buildTypeTimer) { clearInterval(S.buildTypeTimer); S.buildTypeTimer = null; }
+
+  S.buildMaxPct[id] = 8;
+  S.buildShowAssembly[id] = true;
+  S.phonePreviewTab = 'build';
+  S.buildLocal[id] = {
+    phase: 'saving',
+    platform: plat,
+    clickedAt: Date.now(),
+    buildNo: Number(cur.app_build_number || 0) + 1,
+    saveOk: false,
+    dispatchOk: false,
+    apiResponse: '',
+    error: '',
+    failedAt: '',
+    lastPhase: 1,
+  };
+  S.buildState[id] = {
+    status: 'queued',
+    conclusion: null,
+    platform: plat,
+    build_number: S.buildLocal[id].buildNo,
+    started_at: new Date().toISOString(),
+    jobs: [],
+    downloads: (prevBuildState && prevBuildState.downloads) || {},
+    error: '',
+  };
+
+  const paintNow = () => {
+    const box = $('#studio-build-box');
+    if (box && S.studioSel === id) box.innerHTML = renderBuildCenter(id);
+    if (S.studioSel === id) {
+      syncStudioPhone(id);
+      ensureBuildClock(id);
+    }
+  };
+  paintNow();
+
+  let stage = 'save';
   try {
     const saved = await api('/master/app-studio/' + id, { method: 'PUT', body: S.draft });
     S.studio.apps = S.studio.apps.map((x) => x.id === saved.id ? saved : x);
-    const submit = !!S.studioSubmit && platform !== 'android_apk';
-    if (!!S.studioSubmit && platform === 'android_apk') toast('Test APKs are never uploaded to a store — building without upload');
-    const res = await api(`/master/app-studio/${id}/build`, { method: 'POST', body: { platform: platform || 'android_apk', submit } });
+    if (S.buildLocal[id]) {
+      S.buildLocal[id].saveOk = true;
+      S.buildLocal[id].phase = 'dispatching';
+    }
+    S.buildMaxPct[id] = 14;
+    paintNow();
+
+    stage = 'dispatch';
+    const submit = !!S.studioSubmit && plat !== 'android_apk';
+    if (!!S.studioSubmit && plat === 'android_apk') toast('Test APKs are never uploaded to a store — building without upload');
+    const res = await api(`/master/app-studio/${id}/build`, { method: 'POST', body: { platform: plat, submit } });
     if (res.row) S.studio.apps = S.studio.apps.map((x) => x.id === res.row.id ? res.row : x);
-    toast(res.message || 'Cloud build started! Progress will update automatically.');
+    if (S.buildLocal[id]) {
+      S.buildLocal[id].dispatchOk = true;
+      S.buildLocal[id].phase = 'queued';
+      S.buildLocal[id].apiResponse = res.message || `Cloud build #${S.buildLocal[id].buildNo} started`;
+    }
+    S.buildMaxPct[id] = 18;
+    if (res.run_id && S.buildState[id]) S.buildState[id].run_id = res.run_id;
+    toast(res.message || 'Cloud build started! Progress updates every 3s.');
     await checkBuildStatus(id);
-    render();
     loadSigning(id);
-  } catch (e) { toast(e.message, true); loadSigning(id); }
+  } catch (e) {
+    const msg = e.message || 'Cloud build failed';
+    if (S.buildLocal[id]) {
+      S.buildLocal[id].phase = 'error';
+      S.buildLocal[id].failedAt = stage;
+      S.buildLocal[id].error = msg;
+    }
+    S.buildState[id] = Object.assign({}, prevBuildState || {}, {
+      status: 'completed',
+      conclusion: 'failure',
+      error: msg,
+      downloads: (prevBuildState && prevBuildState.downloads) || {},
+    });
+    paintNow();
+    toast(msg, true);
+    loadSigning(id);
+  }
 }
 
 async function studioCancelBuild(id) {
   if (!confirm('Cancel the currently running cloud build?')) return;
   try {
     await api(`/master/app-studio/${id}/cancel`, { method: 'POST' });
+    if (S.buildLocal[id]) S.buildLocal[id].phase = 'cancelled';
     toast('Build cancelled.');
     await checkBuildStatus(id);
   } catch (e) { toast(e.message, true); }
