@@ -1,4 +1,5 @@
 import { useRouter } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
 import { Coins, Download, Lock, Store, TrendingUp, Vault as VaultIcon, Wallet } from "lucide-react-native";
 import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
@@ -6,7 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { Glass, LiquidGlass } from "@/src/components/Glass";
-import { api } from "@/src/api";
+import { api, API_BASE } from "@/src/api";
 import { ScreenHeader } from "@/src/components/Header";
 import { GoalsSection } from "@/src/components/Goals";
 import { RedeemSheet } from "@/src/components/Product";
@@ -241,6 +242,15 @@ function InvoiceSheet({ t, onClose }: { t: any; onClose: () => void }) {
       await Share.share({ message: text, title: t.invoice_no });
     } catch {}
   };
+  // Purchases have a PDF tax invoice issued by the store; other entries fall back to the text summary.
+  const openPdf = async () => {
+    if (!t?.invoice_url) return share();
+    try {
+      await WebBrowser.openBrowserAsync(API_BASE.replace(/\/api$/, "") + t.invoice_url);
+    } catch {
+      share();
+    }
+  };
   return (
     <Sheet visible={!!t} onClose={onClose} title="Tax Invoice" testID="invoice-sheet">
       {t ? (
@@ -260,7 +270,7 @@ function InvoiceSheet({ t, onClose }: { t: any; onClose: () => void }) {
           <Row label="GST (3%)" value={inr(t.gst)} />
           <Row label={t.type === "redemption" ? "Making charges" : "Total"} value={inr(t.total)} bold />
           {t.note ? <Text style={[styles.emptySub, { marginTop: 8 }]}>{t.note}</Text> : null}
-          <Button title="Download / Share Invoice" icon={<Download size={18} color={colors.onBrandPrimary} />} onPress={share} style={{ marginTop: 16 }} testID="invoice-share-button" />
+          <Button title={t.invoice_url ? "Download Invoice (PDF)" : "Download / Share Invoice"} icon={<Download size={18} color={colors.onBrandPrimary} />} onPress={openPdf} style={{ marginTop: 16 }} testID="invoice-share-button" />
         </View>
       ) : null}
     </Sheet>

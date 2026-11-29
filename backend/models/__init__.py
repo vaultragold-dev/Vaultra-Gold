@@ -461,6 +461,23 @@ class ShopPayment(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
+class Announcement(Base):
+    """A message sent from a panel: to customers' in-app inbox (audience=customers) or to shop panels (audience=shops)."""
+    __tablename__ = "announcements"
+    id = Column(String, primary_key=True, default=gen_uuid)
+    audience = Column(String(12), nullable=False)  # customers | shops
+    sender = Column(String(10), nullable=False)  # master | shop
+    sender_name = Column(String(200), default="")
+    jeweller_id = Column(String, nullable=True, index=True)  # the sending shop, or the one shop a master message is for (null = all shops)
+    customer_id = Column(String, nullable=True)  # set when a shop wrote to one customer
+    target_name = Column(String(200), default="")
+    title = Column(String(200), nullable=False)
+    message = Column(Text, default="")
+    recipients = Column(Integer, default=0)
+    read_by = Column(JSON, default=dict)  # shop updates: {jeweller_id: time it was marked read}
+    created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class KycCheck(Base):
     """One automated KYC verification (Cashfree PAN / DigiLocker / Reverse Penny Drop) — also the billing ledger."""
     __tablename__ = "kyc_checks"

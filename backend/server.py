@@ -10,13 +10,14 @@ from pydantic import BaseModel, Field
 from typing import Optional, List
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, update, delete, func, and_, or_, desc, asc, text, case
+from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, asc, text, case
 from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
 from html import escape as html_escape
 import white_label as wl
 import kyc_cashfree as ks
+import invoicing as inv
 import store_signing as ss
 import bcrypt, jwt
 
@@ -27,7 +28,7 @@ from database import get_db, init_db, AsyncSessionLocal
 from models import (
     Jeweller, Customer, OtpChallenge, Transaction, Order, PoolAccumulator,
     PoolContribution, BifurcationInvoice, Product, Pickup, SIP, Alert, Goal,
-    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck
+    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck, Announcement
 )
 
 JWT_SECRET = os.environ['JWT_SECRET']
@@ -696,6 +697,7 @@ def txn_dict(t: Transaction):
         "gst": r2(t.gst), "total": r2(t.total), "method": t.method,
         "status": t.status, "note": t.note, "extra": t.extra or {},
         "created_at": t.created_at.isoformat() if t.created_at else "",
+        "invoice_url": _invoice_link(t),
     }
 
 
@@ -2187,7 +2189,7 @@ async def _fulfil_order(db: AsyncSession, order_id: str, method: str, payment_id
 
     txn_type = f"buy{'_silver' if metal == 'silver' else ''}"
     txn = Transaction(
-        id=str(uuid.uuid4()), invoice_no=invoice_no(), customer_id=customer.id,
+        id=str(uuid.uuid4()), invoice_no=await shop_invoice_no(db, customer.jeweller_id), customer_id=customer.id,
         jeweller_id=customer.jeweller_id, type=txn_type, metal=metal,
         grams=order.grams, rate=order.rate, amount=order.amount,
         gst=order.gst, total=order.total, method=body.method,
@@ -2206,6 +2208,7 @@ async def _fulfil_order(db: AsyncSession, order_id: str, method: str, payment_id
     await db.commit()
     await db.refresh(customer)
     mt5_cover(metal, order.grams)
+    _spawn(_invoice_email_later(txn.id))
     return {"status": "paid", "transaction": txn_dict(txn), "user": customer_dict(customer)}
 
 
@@ -2653,7 +2656,7 @@ async def _sip_debit(db, sip, customer, advance=True):
         customer.gold_grams = r4((customer.gold_grams or 0) + grams)
         customer.invested = r2((customer.invested or 0) + sip.amount - gst)  # same basis as one-time buys (ex-GST)
     txn = Transaction(
-        id=str(uuid.uuid4()), invoice_no=invoice_no(), customer_id=customer.id,
+        id=str(uuid.uuid4()), invoice_no=await shop_invoice_no(db, customer.jeweller_id), customer_id=customer.id,
         jeweller_id=customer.jeweller_id, type="sip", metal=metal, grams=grams, rate=rate,
         amount=r2(sip.amount - gst), gst=gst, total=r2(sip.amount), method="upi_autopay",
         status="completed", note=f"{sip.frequency.title()} SIP instalment",
@@ -2672,6 +2675,7 @@ async def _sip_debit(db, sip, customer, advance=True):
     await db.flush()
     if metal == "gold":
         await add_to_pool(db, txn, customer)
+    _spawn(_invoice_email_later(txn.id))  # the caller commits; the mailer waits for that
     return txn, metal, grams
 
 
@@ -3491,6 +3495,7 @@ async def master_delete_jeweller(jeweller_id: str, body: ShopDelete, admin: Mast
         "DELETE FROM quotes WHERE jeweller_id = :jid", "DELETE FROM otp_challenges WHERE jeweller_id = :jid",
         "DELETE FROM products WHERE jeweller_id = :jid", "DELETE FROM banners WHERE jeweller_id = :jid",
         "DELETE FROM faqs WHERE jeweller_id = :jid", "DELETE FROM shop_payments WHERE jeweller_id = :jid",
+        "DELETE FROM announcements WHERE jeweller_id = :jid",
         "DELETE FROM app_settings WHERE key LIKE '%' || :jid || '%'",
         "DELETE FROM jewellers WHERE id = :jid",
     ):
@@ -3871,7 +3876,9 @@ async def jp_bill(txn_id: str, jeweller: Jeweller = Depends(get_current_jeweller
         charges = r2(pk.making_charges) if pk else 0
     return {
         "shop": {"name": jeweller.business_name, "address": jeweller.address, "city": jeweller.city,
-                 "phone": jeweller.phone, "gstin": getattr(jeweller, "gstin", "") or ""},
+                 "phone": jeweller.phone, "gstin": (await _json_setting(f"inv:{jeweller.id}")).get("gstin", "")},
+        "invoice": {"available": t.type in INVOICE_TYPES, "url": _invoice_link(t), "email": extra.get("invoice_email"),
+                    "mail_ready": bool(await _mail_cfg(jeweller.id))},
         "customer": {"name": _cname(c), "phone": c.phone, "email": c.email, "wallet_id": c.wallet_id,
                      "kyc_status": c.kyc_status},
         "order": _order_row(t, c) | {"item": extra.get("item") or ("24K Digital Gold" if _txn_metal(t) == "gold" else "999 Digital Silver"),
@@ -4997,6 +5004,491 @@ async def mp_dues_pay_delete(pid: str, admin: MasterAdmin = Depends(get_master_a
 @api.get("/jeweller/v3/dues")
 async def jp_dues(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
     return await _dues_detail(db, jeweller.id)
+
+
+# ═══════════════════ INVOICES, E-MAIL & MESSAGES ═══════════════════════════════
+# Tax invoices are issued by the shop: its legal name, address and GSTIN, its own number series, and its own mailbox as
+# the sender. Per-shop records live in app_settings: "inv:<jeweller_id>" (invoice details), "mail:<jeweller_id>" (SMTP
+# login, password encrypted) and "invseq:<jeweller_id>:<financial year>" (last serial number used).
+ALLOW_LOCAL_SMTP = os.environ.get("ALLOW_LOCAL_SMTP", "0") == "1"  # tests only: lets the mail server be on this machine
+INVOICE_TYPES = ("buy", "buy_silver", "sip")
+MSG_DAILY_LIMIT = 20  # messages a shop may send to its customers in 24 hours
+_BG_TASKS: set = set()
+
+
+def _spawn(coro):
+    t = asyncio.create_task(coro)
+    _BG_TASKS.add(t)  # keep a reference so the task is not garbage-collected mid-flight
+    t.add_done_callback(_BG_TASKS.discard)
+
+
+async def _json_setting(key: str) -> dict:
+    raw = await _setting(key)
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def _inv_sig(txn_id: str) -> str:
+    return hmac.new(JWT_SECRET.encode(), ("inv:" + txn_id).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _invoice_link(t) -> str:
+    """Signed link to the invoice PDF, safe to open in a browser without a login."""
+    return f"/api/invoice/{t.id}.pdf?sig={_inv_sig(t.id)}" if t.type in INVOICE_TYPES and t.status == "completed" else ""
+
+
+def _inv_details(j, raw: dict) -> dict:
+    """What a shop prints on its invoices: the details it saved, falling back to its profile."""
+    gstin = raw.get("gstin", "")
+    return {
+        "legal_name": raw.get("legal_name") or j.business_name,
+        "address": raw.get("address") or ", ".join(x for x in (j.address, j.city, j.state, j.pincode) if x),
+        "gstin": gstin, "pan": raw.get("pan", ""),
+        "state": raw.get("state") or inv.gst_state(gstin) or j.state or "",
+        "phone": raw.get("phone") or j.phone or "", "email": raw.get("email") or j.support_email or "",
+        "prefix": raw.get("prefix", ""), "hsn_gold": raw.get("hsn_gold") or "7108", "hsn_silver": raw.get("hsn_silver") or "7106",
+        "terms": raw.get("terms", ""), "signatory": raw.get("signatory") or "Authorised Signatory",
+    }
+
+
+async def shop_invoice_no(db, jid: str) -> str:
+    """Next number in the shop's own series, e.g. MVZ/26-27/00042. Runs inside the purchase's transaction, so a number is
+    used only if the purchase is saved. Shops that have not chosen a prefix keep the old reference style."""
+    prefix = (await _json_setting(f"inv:{jid}")).get("prefix")
+    if not prefix:
+        return invoice_no()
+    fy = inv.fy_label(now_utc())
+    n = (await db.execute(text(
+        "INSERT INTO app_settings(key, value) VALUES (:k, '1') "
+        "ON CONFLICT (key) DO UPDATE SET value = (CAST(app_settings.value AS INTEGER) + 1)::text RETURNING value"), {"k": f"invseq:{jid}:{fy}"})).scalar_one()
+    return f"{prefix}/{fy}/{int(n):05d}"
+
+
+async def _invoice_doc(t, c, j) -> dict:
+    det = _inv_details(j, await _json_setting(f"inv:{j.id}"))
+    metal, extra = _txn_metal(t), (t.extra or {})
+    auto = (c.kyc_data or {}).get("auto") or {}
+    ad = auto.get("aadhaar") or {}
+    buyer_state = (ad.get("state") or "").strip()
+    same_state = not buyer_state or not det["state"] or buyer_state.lower() == det["state"].strip().lower()
+    gst = r2(t.gst or 0)
+    half = r2(gst / 2)
+    taxes = ([("CGST", half), ("SGST", r2(gst - half))] if same_state else [("IGST", gst)]) if gst else []
+    item = extra.get("item") or ("Silver 999 (digital)" if metal == "silver" else "Gold 24K 99.9% (digital)")
+    return {
+        "title": "Tax Invoice" if det["gstin"] else "Invoice",
+        "invoice_no": t.invoice_no, "date": t.created_at or now_utc(), "status": t.status,
+        "place_of_supply": buyer_state or det["state"],
+        "seller": {"name": det["legal_name"], "address": det["address"], "gstin": det["gstin"], "pan": det["pan"],
+                   "phone": phone_display(det["phone"]) if det["phone"] else "", "email": det["email"]},
+        "buyer": {"name": _cname(c), "phone": c.phone, "email": c.email or "", "customer_id": c.wallet_id,
+                  "address": ", ".join(str(x) for x in (ad.get("city"), ad.get("state"), ad.get("pincode")) if x),
+                  "pan": (auto.get("pan") or {}).get("pan_masked", "")},
+        "items": [{"desc": item + (" - SIP instalment" if t.type == "sip" else ""), "hsn": det["hsn_silver" if metal == "silver" else "hsn_gold"],
+                   "qty": t.grams or 0, "rate": t.rate or 0, "amount": t.amount or 0}],
+        "taxable": r2(t.amount or 0), "taxes": taxes, "total": r2(t.total or 0),
+        "paid_via": (t.method or "").replace("_", " ").upper(), "payment_ref": extra.get("payment_id") or extra.get("mandate") or "",
+        "terms": det["terms"], "signatory": det["signatory"],
+    }
+
+
+def phone_display(p: str) -> str:
+    d = re.sub(r"\D", "", p or "")
+    return f"+91 {d[-10:]}" if len(d) >= 10 else (p or "")
+
+
+async def _invoice_row(db, txn_id: str, jid: Optional[str] = None, cid: Optional[str] = None):
+    q = select(Transaction, Customer, Jeweller).join(Customer, Customer.id == Transaction.customer_id).join(
+        Jeweller, Jeweller.id == Transaction.jeweller_id).where(Transaction.id == txn_id)
+    if jid:
+        q = q.where(Transaction.jeweller_id == jid)
+    if cid:
+        q = q.where(Transaction.customer_id == cid)
+    row = (await db.execute(q)).first()
+    if not row:
+        raise HTTPException(404, "Invoice not found")
+    if row[0].type not in INVOICE_TYPES:
+        raise HTTPException(400, "Invoices are issued for purchases only")
+    return row
+
+
+async def _invoice_pdf(t, c, j) -> bytes:
+    return await asyncio.to_thread(inv.build_invoice_pdf, await _invoice_doc(t, c, j))
+
+
+def _pdf_response(t, pdf: bytes) -> Response:
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", t.invoice_no or "invoice")
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="Invoice-{name}.pdf"', "Cache-Control": "private, no-store"})
+
+
+@api.get("/invoice/{txn_id}.pdf")
+async def invoice_public_pdf(txn_id: str, sig: str = "", db: AsyncSession = Depends(get_db)):
+    """Opened from the customer app and from the invoice e-mail; the signature is the permission."""
+    if not hmac.compare_digest(sig, _inv_sig(txn_id)):
+        raise HTTPException(403, "Invalid invoice link")
+    t, c, j = await _invoice_row(db, txn_id)
+    return _pdf_response(t, await _invoice_pdf(t, c, j))
+
+
+@api.get("/jeweller/v3/orders/{txn_id}/invoice.pdf")
+async def jp_invoice_pdf(txn_id: str, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    t, c, j = await _invoice_row(db, txn_id, jid=jeweller.id)
+    return _pdf_response(t, await _invoice_pdf(t, c, j))
+
+
+@api.get("/master/v3/orders/{txn_id}/invoice.pdf")
+async def mp_invoice_pdf(txn_id: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    t, c, j = await _invoice_row(db, txn_id)
+    return _pdf_response(t, await _invoice_pdf(t, c, j))
+
+
+# ── the shop's own mailbox ──
+async def _mail_cfg(jid: str) -> Optional[dict]:
+    """Decrypted, enabled SMTP login of a shop, or None."""
+    r = await _json_setting(f"mail:{jid}")
+    pw = _dec(r.get("password_enc", ""))
+    if not r.get("enabled") or not r.get("host") or not pw:
+        return None
+    return {"host": r["host"], "port": int(r.get("port") or 587), "security": r.get("security") or "starttls", "username": r.get("username", ""),
+            "password": pw, "from_email": r.get("from_email") or r.get("username", ""), "from_name": r.get("from_name", ""),
+            "reply_to": r.get("reply_to", ""), "auto_invoice": bool(r.get("auto_invoice", True))}
+
+
+def _mail_public(r: dict, j) -> dict:
+    return {"connected": bool(r.get("host") and r.get("password_enc")), "enabled": bool(r.get("enabled")), "preset": r.get("preset") or "gmail",
+            "host": r.get("host", ""), "port": int(r.get("port") or 587), "security": r.get("security") or "starttls",
+            "username": r.get("username", ""), "password_saved": bool(r.get("password_enc")),
+            "from_email": r.get("from_email", ""), "from_name": r.get("from_name") or j.business_name, "reply_to": r.get("reply_to", ""),
+            "auto_invoice": bool(r.get("auto_invoice", True)), "verified_at": r.get("verified_at")}
+
+
+@api.get("/jeweller/v3/invoicing")
+async def jp_invoicing(jeweller: Jeweller = Depends(get_current_jeweller)):
+    raw = await _json_setting(f"inv:{jeweller.id}")
+    det = _inv_details(jeweller, raw)
+    fy = inv.fy_label(now_utc())
+    last = await _setting(f"invseq:{jeweller.id}:{fy}")
+    return {"details": det, "saved": bool(raw), "email": _mail_public(await _json_setting(f"mail:{jeweller.id}"), jeweller),
+            "presets": inv.SMTP_PRESETS, "states": sorted(set(inv.GST_STATES.values())),
+            "next_number": f"{det['prefix']}/{fy}/{int(last or 0) + 1:05d}" if det["prefix"] else ""}
+
+
+class InvoiceDetailsBody(BaseModel):
+    legal_name: str = Field(min_length=2, max_length=200)
+    address: str = Field(min_length=5, max_length=400)
+    gstin: str = Field(default="", max_length=15)
+    pan: str = Field(default="", max_length=10)
+    state: str = Field(default="", max_length=60)
+    phone: str = Field(default="", max_length=15)
+    email: str = Field(default="", max_length=200)
+    prefix: str = Field(default="", max_length=4)
+    hsn_gold: str = Field(default="7108", max_length=8)
+    hsn_silver: str = Field(default="7106", max_length=8)
+    terms: str = Field(default="", max_length=600)
+    signatory: str = Field(default="", max_length=80)
+
+
+@api.put("/jeweller/v3/invoicing/details")
+async def jp_invoicing_details(body: InvoiceDetailsBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    gstin, pan, prefix = body.gstin.strip().upper(), body.pan.strip().upper(), body.prefix.strip().upper()
+    if gstin and not inv.GSTIN_RE.match(gstin):
+        raise HTTPException(400, "GSTIN must be 15 characters, e.g. 27ABCDE1234F1Z5")
+    if gstin and not inv.gst_state(gstin):
+        raise HTTPException(400, "The first two digits of the GSTIN are not a valid state code")
+    if pan and not re.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]", pan):
+        raise HTTPException(400, "Enter a valid PAN (e.g. ABCDE1234F)")
+    if gstin and pan and gstin[2:12] != pan:
+        raise HTTPException(400, "The PAN does not match the PAN inside the GSTIN")
+    if prefix and not re.fullmatch(r"[A-Z0-9]{2,4}", prefix):
+        raise HTTPException(400, "Invoice prefix must be 2 to 4 letters or digits, e.g. MVZ")
+    for label, hsn in (("gold", body.hsn_gold), ("silver", body.hsn_silver)):
+        if not re.fullmatch(r"\d{4,8}", hsn.strip()):
+            raise HTTPException(400, f"HSN code for {label} must be 4 to 8 digits")
+    email = body.email.strip()
+    if email and not inv.EMAIL_RE.match(email):
+        raise HTTPException(400, "Enter a valid e-mail address")
+    rec = {"legal_name": body.legal_name.strip(), "address": body.address.strip(), "gstin": gstin, "pan": pan,
+           "state": inv.gst_state(gstin) or body.state.strip(), "phone": norm_phone(body.phone) if body.phone.strip() else "", "email": email,
+           "prefix": prefix, "hsn_gold": body.hsn_gold.strip(), "hsn_silver": body.hsn_silver.strip(),
+           "terms": body.terms.strip(), "signatory": body.signatory.strip()}
+    await _setting(f"inv:{jeweller.id}", json.dumps(rec))
+    await audit(db, "jeweller", jeweller, "invoice.details_saved", jeweller.id, {"gstin": bool(gstin), "prefix": prefix}, jeweller.id)
+    await db.commit()
+    return await jp_invoicing(jeweller)
+
+
+class MailSettingsBody(BaseModel):
+    preset: str = "gmail"
+    host: str = Field(default="", max_length=253)
+    port: int = 587
+    security: str = "starttls"
+    username: str = Field(default="", max_length=200)
+    password: str = Field(default="", max_length=300)  # empty = keep the saved one
+    from_email: str = Field(default="", max_length=200)
+    from_name: str = Field(default="", max_length=120)
+    reply_to: str = Field(default="", max_length=200)
+    enabled: bool = True
+    auto_invoice: bool = True
+
+
+@api.put("/jeweller/v3/invoicing/email")
+async def jp_invoicing_email(body: MailSettingsBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    cur = await _json_setting(f"mail:{jeweller.id}")
+    preset = inv.SMTP_PRESETS.get(body.preset)
+    if not preset:
+        raise HTTPException(400, "Choose your e-mail provider")
+    host, port, security = (body.host.strip().lower(), body.port, body.security) if body.preset == "custom" else (preset["host"], preset["port"], preset["security"])
+    if security not in ("ssl", "starttls") and not (ALLOW_LOCAL_SMTP and security == "none"):
+        raise HTTPException(400, "Security must be SSL or STARTTLS")
+    username = body.username.strip()
+    from_email, reply_to = body.from_email.strip() or username, body.reply_to.strip()
+    for label, v in (("Username (your e-mail address)", username), ("From address", from_email)):
+        if not inv.EMAIL_RE.match(v):
+            raise HTTPException(400, f"{label} must be a valid e-mail address")
+    if reply_to and not inv.EMAIL_RE.match(reply_to):
+        raise HTTPException(400, "Reply-to must be a valid e-mail address")
+    password = body.password.strip() or _dec(cur.get("password_enc", ""))
+    if not password:
+        raise HTTPException(400, "Enter the app password of this mailbox")
+    try:
+        await asyncio.to_thread(inv.check_smtp_target, host, port, ALLOW_LOCAL_SMTP)
+    except inv.MailError as e:
+        raise HTTPException(400, str(e))
+    changed = any(cur.get(k) != v for k, v in (("host", host), ("port", port), ("username", username), ("from_email", from_email))) or bool(body.password.strip())
+    rec = {"preset": body.preset, "host": host, "port": port, "security": security, "username": username, "password_enc": _enc(password),
+           "from_email": from_email, "from_name": body.from_name.strip()[:120], "reply_to": reply_to,
+           "enabled": bool(body.enabled), "auto_invoice": bool(body.auto_invoice), "verified_at": None if changed else cur.get("verified_at")}
+    await _setting(f"mail:{jeweller.id}", json.dumps(rec))
+    await audit(db, "jeweller", jeweller, "mail.config_saved", jeweller.id, {"host": host, "enabled": rec["enabled"]}, jeweller.id)
+    await db.commit()
+    return _mail_public(rec, jeweller)
+
+
+class MailTestBody(BaseModel):
+    to: str = Field(min_length=5, max_length=200)
+
+
+_MAIL_TEST_AT: dict = {}  # jeweller id -> time of the last test mail
+
+
+@api.post("/jeweller/v3/invoicing/email/test")
+async def jp_invoicing_email_test(body: MailTestBody, jeweller: Jeweller = Depends(get_current_jeweller)):
+    raw = await _json_setting(f"mail:{jeweller.id}")
+    pw = _dec(raw.get("password_enc", ""))
+    if not raw.get("host") or not pw:
+        raise HTTPException(400, "Save your e-mail settings first")
+    if time.time() - _MAIL_TEST_AT.get(jeweller.id, 0) < 15:
+        raise HTTPException(429, "Please wait a few seconds before sending another test")
+    _MAIL_TEST_AT[jeweller.id] = time.time()
+    cfg = {**raw, "password": pw, "from_name": raw.get("from_name") or jeweller.business_name}
+    try:
+        await asyncio.to_thread(inv.send_mail, cfg, body.to.strip(), f"Test e-mail from {jeweller.business_name}",
+                                f"This is a test e-mail from {jeweller.business_name}.\n\nIf you can read it, invoices will be sent to your customers from this address.", "", (), ALLOW_LOCAL_SMTP)
+    except inv.MailError as e:
+        raise HTTPException(400, str(e))
+    raw["verified_at"] = now_iso()
+    await _setting(f"mail:{jeweller.id}", json.dumps(raw))
+    return {"ok": True, "message": f"Test e-mail sent to {body.to.strip()}. Check the inbox (and the spam folder).", "email": _mail_public(raw, jeweller)}
+
+
+async def _send_invoice_email(txn_id: str, to: str = "", manual: bool = False) -> dict:
+    """E-mails the invoice PDF from the shop's mailbox and records the outcome on the transaction."""
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(select(Transaction, Customer, Jeweller).join(Customer, Customer.id == Transaction.customer_id).join(
+            Jeweller, Jeweller.id == Transaction.jeweller_id).where(Transaction.id == txn_id))).first()
+        if not row:
+            return {"status": "missing"}
+        t, c, j = row
+        cfg = await _mail_cfg(j.id)
+        if not cfg:
+            return {"status": "not_configured", "error": "Connect your e-mail in Invoices & E-mail first"}
+        if not manual and not cfg["auto_invoice"]:
+            return {"status": "off"}
+        to = (to or c.email or "").strip()
+        out = {"to": to, "at": now_iso()}
+        if not to:
+            out |= {"status": "skipped", "error": "The customer has no e-mail address"}
+        else:
+            doc = await _invoice_doc(t, c, j)
+            shop, total = doc["seller"]["name"], inv._inr(doc["total"])
+            when = doc["date"].astimezone(inv.IST).strftime("%d %b %Y")
+            what = f"{float(t.grams or 0):.4f} g of {_txn_metal(t)} at ₹{inv._inr(t.rate or 0)} per gram"
+            text_body = (f"Dear {doc['buyer']['name']},\n\nThank you for your purchase of {what}.\n"
+                         f"Your {doc['title'].lower()} {t.invoice_no} dated {when} for ₹{total} is attached to this e-mail.\n\n"
+                         f"Regards,\n{shop}" + (f"\n{doc['seller']['phone']}" if doc["seller"]["phone"] else ""))
+            html_body = (f"<div style=\"font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#1f2937;line-height:1.55\">"
+                         f"<p>Dear {html_escape(doc['buyer']['name'])},</p><p>Thank you for your purchase of {html_escape(what)}.</p>"
+                         f"<p>Your {html_escape(doc['title'].lower())} <b>{html_escape(t.invoice_no)}</b> dated {when} for <b>₹{total}</b> is attached to this e-mail.</p>"
+                         f"<p>Regards,<br><b>{html_escape(shop)}</b>" + (f"<br>{html_escape(doc['seller']['phone'])}" if doc["seller"]["phone"] else "") + "</p></div>")
+            try:
+                pdf = await asyncio.to_thread(inv.build_invoice_pdf, doc)
+                name = "Invoice-" + re.sub(r"[^A-Za-z0-9_-]+", "-", t.invoice_no or "invoice") + ".pdf"
+                await asyncio.to_thread(inv.send_mail, cfg | {"from_name": cfg["from_name"] or shop}, to, f"{doc['title']} {t.invoice_no} from {shop}",
+                                        text_body, html_body, ((name, pdf, "pdf"),), ALLOW_LOCAL_SMTP)
+                out["status"] = "sent"
+            except inv.MailError as e:
+                out |= {"status": "failed", "error": str(e)[:300]}
+        extra = dict(t.extra or {})
+        extra["invoice_email"] = out
+        t.extra = extra
+        await db.commit()
+        return out
+
+
+async def _invoice_email_later(txn_id: str):
+    """Queued while the purchase is still being saved, so wait for the commit before reading it back."""
+    for delay in (2, 6, 20):
+        await asyncio.sleep(delay)
+        try:
+            if (await _send_invoice_email(txn_id))["status"] != "missing":
+                return
+        except Exception as e:
+            logger.warning(f"Invoice e-mail for {txn_id} failed: {type(e).__name__}: {str(e)[:200]}")
+            return
+
+
+class InvoiceEmailBody(BaseModel):
+    to: str = Field(default="", max_length=200)  # empty = the customer's own e-mail address
+
+
+@api.post("/jeweller/v3/orders/{txn_id}/invoice/email")
+async def jp_invoice_email(txn_id: str, body: InvoiceEmailBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    await _invoice_row(db, txn_id, jid=jeweller.id)
+    if body.to.strip() and not inv.EMAIL_RE.match(body.to.strip()):
+        raise HTTPException(400, "Enter a valid e-mail address")
+    r = await _send_invoice_email(txn_id, body.to.strip(), manual=True)
+    if r["status"] != "sent":
+        raise HTTPException(400, r.get("error") or "The invoice could not be e-mailed")
+    return {"ok": True, "message": f"Invoice e-mailed to {r['to']}", "invoice_email": r}
+
+
+# ── messages: shop / master → customers' in-app inbox, master → shop panels ──
+class MessageBody(BaseModel):
+    title: str = Field(min_length=3, max_length=120)
+    message: str = Field(min_length=3, max_length=1000)
+    customer_id: str = Field(default="", max_length=60)   # shop: one customer; empty = all its customers
+    audience: str = "customers"                           # master: customers | shops
+    jeweller_id: str = Field(default="", max_length=60)   # master: one shop; empty = all shops
+
+
+async def _notify_customers(db, where: list, title: str, message: str) -> int:
+    ids = (await db.execute(select(Customer.id).where(Customer.status == "active", *where))).scalars().all()
+    for i in range(0, len(ids), 1000):
+        await db.execute(insert(Notification), [{"id": str(uuid.uuid4()), "customer_id": cid, "title": title, "message": message,
+                                                 "type": "message", "read": False, "created_at": now_utc()} for cid in ids[i:i + 1000]])
+    return len(ids)
+
+
+def _ann_dict(a, me: str = "", names: Optional[dict] = None) -> dict:
+    read_by = a.read_by or {}
+    d = {"id": a.id, "audience": a.audience, "sender": a.sender, "sender_name": a.sender_name or "", "jeweller_id": a.jeweller_id,
+         "target": a.target_name or "", "title": a.title, "message": a.message, "recipients": a.recipients or 0,
+         "created_at": a.created_at.isoformat() if a.created_at else ""}
+    if me:
+        d["read"] = me in read_by
+    if names is not None:
+        d["read_by"] = [{"shop": names.get(k, k), "at": v} for k, v in read_by.items()]
+    return d
+
+
+@api.post("/jeweller/v3/messages")
+async def jp_message_send(body: MessageBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    title, message = body.title.strip(), body.message.strip()
+    sent_today = (await db.execute(select(func.count()).select_from(Announcement).where(
+        Announcement.sender == "shop", Announcement.jeweller_id == jeweller.id, Announcement.created_at >= now_utc() - timedelta(hours=24)))).scalar() or 0
+    if sent_today >= MSG_DAILY_LIMIT:
+        raise HTTPException(429, f"You can send up to {MSG_DAILY_LIMIT} messages in 24 hours. Please try again later.")
+    where, target = [Customer.jeweller_id == jeweller.id], ""
+    if body.customer_id:
+        c = (await db.execute(select(Customer).where(Customer.id == body.customer_id, Customer.jeweller_id == jeweller.id))).scalar_one_or_none()
+        if not c:
+            raise HTTPException(404, "Customer not found")
+        where.append(Customer.id == c.id)
+        target = f"{_cname(c)} ({c.phone})"
+    n = await _notify_customers(db, where, title, message)
+    if not n:
+        raise HTTPException(400, "There are no active customers to send this to yet")
+    a = Announcement(id=str(uuid.uuid4()), audience="customers", sender="shop", sender_name=jeweller.business_name, jeweller_id=jeweller.id,
+                     customer_id=body.customer_id or None, target_name=target, title=title, message=message, recipients=n)
+    db.add(a)
+    await audit(db, "jeweller", jeweller, "message.sent", target or "all customers", {"title": title, "recipients": n}, jeweller.id)
+    await db.commit()
+    return _ann_dict(a)
+
+
+def _shop_updates_q(jeweller):
+    return select(Announcement).where(Announcement.audience == "shops", or_(Announcement.jeweller_id == jeweller.id, Announcement.jeweller_id.is_(None)),
+                                      Announcement.created_at >= jeweller.created_at)
+
+
+@api.get("/jeweller/v3/messages")
+async def jp_messages(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    sent = (await db.execute(select(Announcement).where(Announcement.audience == "customers", Announcement.jeweller_id == jeweller.id)
+                             .order_by(desc(Announcement.created_at)).limit(100))).scalars().all()
+    updates = (await db.execute(_shop_updates_q(jeweller).order_by(desc(Announcement.created_at)).limit(100))).scalars().all()
+    since = now_utc() - timedelta(hours=24)
+    return {"sent": [_ann_dict(a) for a in sent], "updates": [_ann_dict(a, me=jeweller.id) for a in updates],
+            "unread": sum(1 for a in updates if jeweller.id not in (a.read_by or {})),
+            "daily_limit": MSG_DAILY_LIMIT, "sent_today": sum(1 for a in sent if a.sender == "shop" and a.created_at and a.created_at >= since)}
+
+
+@api.post("/jeweller/v3/updates/{aid}/read")
+async def jp_update_read(aid: str, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    a = (await db.execute(_shop_updates_q(jeweller).where(Announcement.id == aid).with_for_update())).scalar_one_or_none()
+    if not a:
+        raise HTTPException(404, "Update not found")
+    if jeweller.id not in (a.read_by or {}):
+        a.read_by = {**(a.read_by or {}), jeweller.id: now_iso()}
+        await db.commit()
+    return {"ok": True}
+
+
+@api.post("/master/v3/messages")
+async def mp_message_send(body: MessageBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    if body.audience not in ("customers", "shops"):
+        raise HTTPException(400, "Send to customers or to shops")
+    title, message = body.title.strip(), body.message.strip()
+    j = None
+    if body.jeweller_id:
+        j = (await db.execute(select(Jeweller).where(Jeweller.id == body.jeweller_id))).scalar_one_or_none()
+        if not j:
+            raise HTTPException(404, "Shop not found")
+    if body.audience == "customers":
+        n = await _notify_customers(db, [Customer.jeweller_id == j.id] if j else [], title, message)
+        if not n:
+            raise HTTPException(400, "There are no active customers to send this to yet")
+    else:
+        n = 1 if j else ((await db.execute(select(func.count()).select_from(Jeweller).where(Jeweller.status == "active"))).scalar() or 0)
+    a = Announcement(id=str(uuid.uuid4()), audience=body.audience, sender="master", sender_name=getattr(admin, "name", "") or getattr(admin, "username", "") or "Master",
+                     jeweller_id=j.id if j else None, target_name=j.business_name if j else "", title=title, message=message, recipients=n)
+    db.add(a)
+    await audit(db, "master", admin, "message.sent", f"{body.audience}: {j.business_name if j else 'all shops'}", {"title": title, "recipients": n}, j.id if j else None)
+    await db.commit()
+    return _ann_dict(a, names={})
+
+
+@api.get("/master/v3/messages")
+async def mp_messages(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(Announcement).order_by(desc(Announcement.created_at)).limit(200))).scalars().all()
+    names = {j.id: j.business_name for j in (await db.execute(select(Jeweller))).scalars().all()}
+    return {"messages": [_ann_dict(a, names=names) | {"shop": names.get(a.jeweller_id, "") if a.jeweller_id else ""} for a in rows],
+            "shops": [{"id": k, "name": v} for k, v in sorted(names.items(), key=lambda kv: kv[1].lower())]}
+
+
+@api.post("/master/v3/messages/{aid}/withdraw")
+async def mp_message_withdraw(aid: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    a = (await db.execute(select(Announcement).where(Announcement.id == aid))).scalar_one_or_none()
+    if not a:
+        raise HTTPException(404, "Message not found")
+    if a.audience != "shops":
+        raise HTTPException(400, "Messages to customers are already in their inbox and cannot be withdrawn")
+    await db.delete(a)
+    await audit(db, "master", admin, "message.withdrawn", a.title, {}, a.jeweller_id)
+    await db.commit()
+    return {"ok": True}
 
 
 # ═══════════════════ APP STUDIO (white-label apps) ══════════════════════════════

@@ -21,7 +21,7 @@ const S = { tab: localStorage.getItem('mp_tab') || 'overview', me: JSON.parse(lo
 const NAV = [
   ['Platform', [['overview', 'Overview', 'dashboard'], ['jewellers', 'Shops', 'store'], ['studio', 'App Studio', 'image'], ['pricing', 'Pricing', 'commission'], ['rates', 'Market & Feed', 'rate'], ['catalogue', 'Catalogue', 'catalogue']]],
   ['Business', [['orders', 'Orders', 'orders'], ['customers', 'Customers', 'customers'], ['kyc', 'KYC', 'kyc'], ['transactions', 'Transactions', 'invoice'], ['settlement', 'Settlement', 'wallet'], ['dues', 'Shop Dues', 'invoice']]],
-  ['Engagement', [['sips', 'SIP', 'refresh'], ['referrals', 'Referrals', 'referral'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target']]],
+  ['Engagement', [['sips', 'SIP', 'refresh'], ['referrals', 'Referrals', 'referral'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target'], ['messages', 'Messages', 'bell']]],
   ['Treasury', [['mt5', 'MT5 Bookings', 'rate'], ['pool', 'Gold Pool', 'pool'], ['invoices', 'Invoices', 'invoice'], ['security', 'Security & Controls', 'shield'], ['otp', 'OTP Service', 'kyc'], ['audit', 'Audit Log', 'log']]],
 ];
 const TITLES = Object.fromEntries(NAV.flatMap(([, i]) => i.map(([k, l]) => [k, l])));
@@ -344,7 +344,7 @@ function vMotp() {
 
 const VIEWS = { dues: vDues, overview: vOverview, jewellers: vJewellers, studio: vStudio, security: vSecurity, rates: vRates, pool: vPool, invoices: vInvoices, transactions: vTransactions, customers: vCustomers, pricing: vPricing, catalogue: vMCatalogue, content: vMContent, orders: vMOrders, kyc: vMKyc, settlement: vSettlement, sips: vMSips, referrals: vMRefs, gifts: vMGifts, redemptions: vMRed, goals: vMGoals, audit: vAudit, mt5: vMt5 };
 const LOAD = { dues: loadDues, overview: loadOv, jewellers: loadJ, studio: loadStudio, security: loadCtl, rates: loadRate, pool: loadPool, invoices: loadInv, transactions: loadTx, customers: loadC, pricing: loadPricing, catalogue: loadMCat, content: loadMContent, orders: loadMOrders, kyc: loadMKyc, settlement: loadSettle, sips: loadMSips, referrals: loadMRefs, gifts: loadMGifts, redemptions: loadMRed, goals: loadMGoals, audit: loadAudit, mt5: loadMt5 };
-VIEWS.otp = vMotp; LOAD.otp = loadMotp;
+VIEWS.otp = vMotp; LOAD.otp = loadMotp; VIEWS.messages = vMMsg; LOAD.messages = loadMMsg;
 function boot() { if (!VIEWS[S.tab]) S.tab = 'overview'; render(); LOAD[S.tab](); if (S.tab !== 'jewellers') api('/master/jewellers').then((j) => { S.jewellers = j; }).catch(() => {}); }
 function feedAlert(p) {
   const f = p?.feed || S.feed;

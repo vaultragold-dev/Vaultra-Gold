@@ -471,3 +471,125 @@ function duesDetail(d, master) {
   ensurePicker();
   setInterval(ensurePicker, 500);
 })();
+
+/* ── Messages (shop): write to customers' app inbox, read updates sent to this shop ── */
+async function loadMsgs() {
+  try { const [m, c] = await Promise.all([api('/jeweller/v3/messages'), S.msgCust || api('/jeweller/customers?search=')]); S.msgs = m; S.msgCust = c; } catch (e) { toast(e.message, true); }
+  if (S.tab === 'messages') return render();
+  // on other tabs only refresh the "new updates" count in the menu, without redrawing a form someone may be typing in
+  const btn = $('.nav button[data-tab="messages"]'); if (!btn) return;
+  btn.querySelector('.count')?.remove();
+  if (S.msgs?.unread) btn.insertAdjacentHTML('beforeend', `<span class="count">${S.msgs.unread}</span>`);
+}
+function vMsgs() {
+  const head = `<div class="page-head"><div><h2>Messages</h2><p>Write to your customers' app inbox and read updates sent to your shop.</p></div></div>`;
+  const m = S.msgs; if (!m) return head + loading;
+  const custs = (S.msgCust || []).filter((c) => c.status !== 'deleted');
+  const left = m.daily_limit - m.sent_today;
+  return head + `<div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start">
+    <div class="card"><div class="card-h"><h3>Send a message</h3><span class="badge plain">${left} of ${m.daily_limit} left today</span></div>
+      <div style="padding:20px;display:flex;flex-direction:column;gap:14px">
+        <div class="field"><label>Send to</label><select class="select" id="msg_to"><option value="">All my customers</option>${custs.map((c) => `<option value="${esc(c.id)}">${esc(c.name || 'Customer')} · ${phoneFmt(c.phone)}</option>`).join('')}</select></div>
+        <div class="field"><label>Title</label><input class="input" id="msg_title" maxlength="120" placeholder="e.g. Diwali offer"></div>
+        <div class="field"><label>Message</label><textarea class="input" id="msg_body" rows="4" maxlength="1000" placeholder="This appears in the customer's app under Notifications."></textarea></div>
+        <div><button class="btn primary" id="msg-send" onclick="msgSend()">Send message</button></div>
+      </div></div>
+    <div class="card"><div class="card-h"><h3>Updates for your shop</h3>${m.unread ? `<span class="badge amber">${m.unread} new</span>` : '<span class="badge plain">All read</span>'}</div>
+      <div style="padding:8px 20px 16px">${m.updates.length ? m.updates.map((u) => `<div style="padding:12px 0;border-bottom:1px solid var(--line2)" data-update="${esc(u.id)}">
+          <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><b>${u.read ? '' : '<span class="badge amber" style="margin-right:6px">New</span>'}${esc(u.title)}</b><span class="sub" style="white-space:nowrap">${dt(u.created_at)}</span></div>
+          <div class="sub" style="margin-top:4px;white-space:pre-wrap;color:var(--ink2)">${esc(u.message)}</div>
+          ${u.read ? '' : `<button class="btn sm" style="margin-top:8px" onclick="msgRead('${esc(u.id)}')">Mark as read</button>`}</div>`).join('') : '<div class="empty"><b>No updates yet</b>Announcements for your shop will appear here.</div>'}</div></div>
+  </div>
+  <div class="card section"><div class="card-h"><h3>Sent to customers</h3><span class="badge plain">${m.sent.length}</span></div><div class="table-wrap"><table><thead><tr><th>When</th><th>Sent to</th><th>Message</th><th class="r">Customers</th></tr></thead><tbody>
+    ${m.sent.length ? m.sent.map((x) => `<tr><td style="white-space:nowrap">${dt(x.created_at)}</td><td>${esc(x.target || 'All customers')}</td><td><b>${esc(x.title)}</b><div class="sub" style="white-space:pre-wrap">${esc(x.message)}</div></td><td class="r num">${x.recipients}</td></tr>`).join('') : emptyRow(4, 'Nothing sent yet')}</tbody></table></div></div>`;
+}
+async function msgSend() {
+  const title = $('#msg_title').value.trim(), message = $('#msg_body').value.trim(), to = $('#msg_to').value;
+  if (title.length < 3 || message.length < 3) return toast('Write a title and a message', true);
+  if (!to && !confirm('Send this message to ALL your customers?')) return;
+  const b = $('#msg-send'); b.disabled = true;
+  try { const r = await api('/jeweller/v3/messages', { method: 'POST', body: { title, message, customer_id: to } }); toast(`Sent to ${r.recipients} customer${r.recipients === 1 ? '' : 's'}`); loadMsgs(); }
+  catch (e) { toast(e.message, true); b.disabled = false; }
+}
+async function msgRead(id) { try { await api(`/jeweller/v3/updates/${id}/read`, { method: 'POST' }); loadMsgs(); } catch (e) { toast(e.message, true); } }
+
+/* ── Invoices & E-mail (shop): invoice details in the shop's name + the shop's own mailbox ── */
+async function loadInvoicing() { try { S.inv = await api('/jeweller/v3/invoicing'); } catch (e) { toast(e.message, true); } if (S.tab === 'invoicing') render(); }
+function vInvoicing() {
+  const head = `<div class="page-head"><div><h2>Invoices & E-mail</h2><p>Invoices carry your business name and GSTIN, and are e-mailed to customers from your own e-mail address.</p></div></div>`;
+  const v = S.inv; if (!v) return head + loading;
+  const d = v.details, m = v.email, p = v.presets[m.preset] || v.presets.gmail, custom = m.preset === 'custom';
+  const inp = (id, val, ph = '', extra = '') => `<input class="input" id="${id}" value="${esc(val ?? '')}" placeholder="${esc(ph)}" ${extra}>`;
+  const sw = (id, on) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span></label>`;
+  return head + `<div class="card pad section"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <h3 class="card-t" style="margin:0">1. Invoice details ${d.gstin ? '<span class="badge green">GSTIN added</span>' : '<span class="badge amber">GSTIN missing</span>'}</h3>
+      <button class="btn sm primary" id="iv-save" onclick="invSave()">Save invoice details</button></div>
+    <div class="grid g3" style="margin-top:12px">
+      <div class="field"><label>Legal business name</label>${inp('iv_legal', d.legal_name, 'As on your GST certificate', 'maxlength="200"')}</div>
+      <div class="field"><label>GSTIN</label>${inp('iv_gstin', d.gstin, '27ABCDE1234F1Z5', 'maxlength="15" style="text-transform:uppercase"')}</div>
+      <div class="field"><label>PAN</label>${inp('iv_pan', d.pan, 'ABCDE1234F', 'maxlength="10" style="text-transform:uppercase"')}</div>
+      <div class="field" style="grid-column:span 2"><label>Address on invoice</label>${inp('iv_addr', d.address, 'Shop no., street, city, state, pincode', 'maxlength="400"')}</div>
+      <div class="field"><label>State <span class="sub">(taken from GSTIN when added)</span></label>${inp('iv_state', d.state, 'e.g. Maharashtra', 'maxlength="60"')}</div>
+      <div class="field"><label>Contact number on invoice</label>${inp('iv_phone', d.phone, '10-digit number', 'maxlength="10" data-fmt="phone"')}</div>
+      <div class="field"><label>E-mail on invoice</label>${inp('iv_mail', d.email, 'accounts@yourshop.com', 'type="email" maxlength="200"')}</div>
+      <div class="field"><label>Invoice number prefix</label>${inp('iv_prefix', d.prefix, '2-4 letters, e.g. MVZ', 'maxlength="4" style="text-transform:uppercase"')}
+        <div class="hint">${v.next_number ? `Next invoice: <b>${esc(v.next_number)}</b>` : 'Add a prefix to number invoices in your own series (PREFIX/year/00001).'}</div></div>
+      <div class="field"><label>HSN code — gold</label>${inp('iv_hsn_g', d.hsn_gold, '7108', 'maxlength="8"')}</div>
+      <div class="field"><label>HSN code — silver</label>${inp('iv_hsn_s', d.hsn_silver, '7106', 'maxlength="8"')}</div>
+      <div class="field"><label>Signature line</label>${inp('iv_sign', d.signatory, 'Authorised Signatory', 'maxlength="80"')}</div>
+      <div class="field" style="grid-column:1/-1"><label>Terms printed at the bottom <span class="sub">(optional)</span></label><textarea class="input" id="iv_terms" rows="2" maxlength="600" placeholder="e.g. Gold is held in your digital vault and can be redeemed at our store.">${esc(d.terms)}</textarea></div>
+    </div></div>
+  <div class="card pad section"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <h3 class="card-t" style="margin:0">2. Your e-mail ${m.connected ? (m.verified_at ? '<span class="badge green">Connected & tested</span>' : '<span class="badge amber">Saved — send a test</span>') : '<span class="badge red">Not connected</span>'}</h3>
+      <button class="btn sm primary" id="em-save" onclick="mailSave()">Save e-mail settings</button></div>
+    <div class="grid g3" style="margin-top:12px">
+      <div class="field"><label>E-mail provider</label><select class="select" id="em_preset" onchange="mailPreset(this.value)">${Object.entries(v.presets).map(([k, x]) => `<option value="${k}" ${k === m.preset ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></div>
+      <div class="field"><label>Your e-mail address</label>${inp('em_user', m.username, 'billing@yourshop.com', 'type="email" maxlength="200" autocomplete="off"')}</div>
+      <div class="field"><label>App password ${m.password_saved ? '<span class="sub">(saved — leave empty to keep)</span>' : ''}</label><input class="input" id="em_pass" type="password" autocomplete="new-password" placeholder="Paste the app password"></div>
+      ${custom ? `<div class="field"><label>Mail server (SMTP)</label>${inp('em_host', m.host, 'smtp.yourprovider.com', 'maxlength="253"')}</div>
+      <div class="field"><label>Port</label><select class="select" id="em_port"><option value="587" ${m.port !== 465 ? 'selected' : ''}>587 (STARTTLS)</option><option value="465" ${m.port === 465 ? 'selected' : ''}>465 (SSL)</option></select></div><div></div>` : ''}
+      <div class="field"><label>Sender name customers see</label>${inp('em_from', m.from_name, 'Your shop name', 'maxlength="120"')}</div>
+      <div class="field"><label>Replies go to <span class="sub">(optional)</span></label>${inp('em_reply', m.reply_to, 'care@yourshop.com', 'type="email" maxlength="200"')}</div>
+    </div>
+    <div class="sub" style="margin-top:10px;padding:10px 12px;border:1px solid var(--line2);border-radius:9px"><b>How to get the app password:</b> ${esc(p.help)}</div>
+    <div class="ctl-row" style="margin-top:12px"><div><b>E-mail is on</b><div class="sub">Turn off to stop all e-mails from this panel</div></div>${sw('em_on', m.enabled)}</div>
+    <div class="ctl-row"><div><b>E-mail the invoice automatically after every purchase</b><div class="sub">Sent to the customer's e-mail address with the PDF attached. Customers without an e-mail address can still open the invoice in the app.</div></div>${sw('em_auto', m.auto_invoice)}</div>
+    <div class="ctl-row"><div><b>Send a test e-mail</b><div class="sub">Save first, then send a test to yourself to confirm it works.</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end"><input class="input" id="em_test" type="email" placeholder="you@yourshop.com" value="${esc(m.username)}" style="max-width:240px"><button class="btn" id="em-test" onclick="mailTest()" ${m.connected ? '' : 'disabled'}>Send test</button></div></div>
+  </div>`;
+}
+const ivVal = (id) => ($('#' + id)?.value || '').trim();
+async function invSave() {
+  const body = { legal_name: ivVal('iv_legal'), address: ivVal('iv_addr'), gstin: ivVal('iv_gstin').toUpperCase(), pan: ivVal('iv_pan').toUpperCase(), state: ivVal('iv_state'),
+    phone: ivVal('iv_phone'), email: ivVal('iv_mail'), prefix: ivVal('iv_prefix').toUpperCase(), hsn_gold: ivVal('iv_hsn_g'), hsn_silver: ivVal('iv_hsn_s'), terms: ivVal('iv_terms'), signatory: ivVal('iv_sign') };
+  const b = $('#iv-save'); b.disabled = true;
+  try { S.inv = await api('/jeweller/v3/invoicing/details', { method: 'PUT', body }); toast('Invoice details saved'); render(); } catch (e) { toast(e.message, true); b.disabled = false; }
+}
+function mailBody() {
+  return { preset: ivVal('em_preset'), host: ivVal('em_host'), port: Number(ivVal('em_port') || 587), security: ivVal('em_port') === '465' ? 'ssl' : 'starttls',
+    username: ivVal('em_user'), password: $('#em_pass')?.value || '', from_name: ivVal('em_from'), reply_to: ivVal('em_reply'), enabled: !!$('#em_on')?.checked, auto_invoice: !!$('#em_auto')?.checked };
+}
+function mailPreset(k) { const b = mailBody(); Object.assign(S.inv.email, { preset: k, username: b.username, from_name: b.from_name, reply_to: b.reply_to, enabled: b.enabled, auto_invoice: b.auto_invoice }); render(); }
+async function mailSave() {
+  const b = $('#em-save'); b.disabled = true;
+  try { S.inv.email = await api('/jeweller/v3/invoicing/email', { method: 'PUT', body: mailBody() }); toast('E-mail settings saved. Now send a test.'); render(); } catch (e) { toast(e.message, true); b.disabled = false; }
+}
+async function mailTest() {
+  const to = ivVal('em_test'); if (!isEmail(to)) return toast('Enter the e-mail address to send the test to', true);
+  const b = $('#em-test'); b.disabled = true; b.textContent = 'Sending…';
+  try { const r = await api('/jeweller/v3/invoicing/email/test', { method: 'POST', body: { to } }); S.inv.email = r.email; toast(r.message); render(); } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = 'Send test'; }
+}
+/* invoice actions inside the bill pop-up */
+function billInvoiceBar(id, b) {
+  const iv = b.invoice; if (!iv || !iv.available) return '';
+  const e = iv.email;
+  const state = !e ? (iv.mail_ready ? 'Not e-mailed yet' : 'E-mail is not connected (Invoices & E-mail)') : e.status === 'sent' ? `E-mailed to ${esc(e.to)} · ${dt(e.at)}` : `Not e-mailed: ${esc(e.error || e.status)}`;
+  return `<div class="bill-sec" data-testid="bill-invoice"><h4>Invoice</h4><div class="sub" id="bill-mail-state" style="margin-bottom:8px">${state}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn sm" href="${esc(iv.url)}" target="_blank" rel="noopener">${icon('invoice')} Open PDF invoice</a>
+    <button class="btn sm" onclick="billEmail('${esc(id)}','${esc(b.customer.email || '')}')" ${iv.mail_ready ? '' : 'disabled title="Connect your e-mail in Invoices & E-mail first"'}>E-mail to customer</button></div></div>`;
+}
+async function billEmail(id, current) {
+  const to = prompt('Send the invoice to this e-mail address:', current || ''); if (to === null) return;
+  if (!isEmail(to)) return toast('Enter a valid e-mail address', true);
+  try { const r = await api(`/jeweller/v3/orders/${id}/invoice/email`, { method: 'POST', body: { to: to.trim() } }); toast(r.message); const el = $('#bill-mail-state'); if (el) el.textContent = `E-mailed to ${r.invoice_email.to} · ${dt(r.invoice_email.at)}`; } catch (e) { toast(e.message, true); }
+}

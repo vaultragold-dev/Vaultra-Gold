@@ -276,3 +276,35 @@ async function duesPay(jid) {
   } catch (e) { toast(e.message, true); $('#dp-save').disabled = false; }
 }
 async function duesDelPay(pid) { if (!confirm('Remove this payment entry?')) return; try { await api('/master/v3/dues/payments/' + pid, { method: 'DELETE' }); toast('Payment removed'); await loadDues(); if (S.duesOpen) openDues(S.duesOpen); } catch (e) { toast(e.message, true); } }
+
+/* ── Messages (master): to customers' app inbox, or as an update inside shop panels ── */
+const loadMMsg = () => safe(async () => { S.mmsg = await api('/master/v3/messages'); }, 'messages');
+function vMMsg() {
+  const head = ph('Messages', 'Write to customers\' app inbox, or post an update that shop owners see in their panel.');
+  const d = S.mmsg; if (!d) return head + loading;
+  const to = (x) => x.audience === 'shops' ? (x.shop ? `Shop: ${esc(x.shop)}` : 'All shops') : (x.sender === 'shop' ? `${esc(x.sender_name)} → ${esc(x.target || 'its customers')}` : `Customers of ${esc(x.shop || 'all shops')}`);
+  return head + `<div class="card"><div class="card-h"><h3>New message</h3></div><div style="padding:20px" class="grid g3">
+      <div class="field"><label>Send to</label><select class="select" id="mm_aud"><option value="shops">Shop owners (update in the shop panel)</option><option value="customers">Customers (app inbox)</option></select></div>
+      <div class="field"><label>Shop</label><select class="select" id="mm_shop"><option value="">All shops</option>${d.shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Title</label><input class="input" id="mm_title" maxlength="120" placeholder="e.g. New feature: invoices"></div>
+      <div class="field" style="grid-column:1/-1"><label>Message</label><textarea class="input" id="mm_body" rows="3" maxlength="1000"></textarea></div>
+      <div><button class="btn primary" id="mm-send" onclick="mMsgSend()">Send</button></div>
+    </div></div>
+  <div class="card section"><div class="card-h"><h3>Sent messages</h3><span class="badge plain">${d.messages.length}</span></div><div class="table-wrap"><table><thead><tr><th>When</th><th>From</th><th>To</th><th>Message</th><th class="r">Reach</th><th>Read by</th><th></th></tr></thead><tbody>
+    ${d.messages.length ? d.messages.map((x) => `<tr><td style="white-space:nowrap">${dt(x.created_at)}</td><td>${x.sender === 'master' ? '<span class="badge plain">Master</span>' : '<span class="badge plain">Shop</span>'}</td><td>${to(x)}</td>
+      <td><b>${esc(x.title)}</b><div class="sub" style="white-space:pre-wrap">${esc(x.message)}</div></td><td class="r num">${x.recipients}</td>
+      <td>${x.audience === 'shops' ? ((x.read_by || []).length ? x.read_by.map((r) => `<div class="sub">✓ ${esc(r.shop)}</div>`).join('') : '<span class="sub">Nobody yet</span>') : '<span class="sub">—</span>'}</td>
+      <td class="r">${x.audience === 'shops' ? `<button class="btn sm danger" onclick="mMsgWithdraw('${esc(x.id)}')">Withdraw</button>` : ''}</td></tr>`).join('') : emptyRow(7, 'Nothing sent yet')}</tbody></table></div></div>`;
+}
+async function mMsgSend() {
+  const body = { audience: $('#mm_aud').value, jeweller_id: $('#mm_shop').value, title: $('#mm_title').value.trim(), message: $('#mm_body').value.trim() };
+  if (body.title.length < 3 || body.message.length < 3) return toast('Write a title and a message', true);
+  const who = body.audience === 'shops' ? (body.jeweller_id ? 'this shop' : 'ALL shops') : (body.jeweller_id ? 'ALL customers of this shop' : 'ALL customers of ALL shops');
+  if (!confirm(`Send this message to ${who}?`)) return;
+  const b = $('#mm-send'); b.disabled = true;
+  try { const r = await api('/master/v3/messages', { method: 'POST', body }); toast(`Sent to ${r.recipients} ${body.audience === 'shops' ? 'shop' : 'customer'}${r.recipients === 1 ? '' : 's'}`); loadMMsg(); } catch (e) { toast(e.message, true); b.disabled = false; }
+}
+async function mMsgWithdraw(id) {
+  if (!confirm('Remove this update from the shop panels?')) return;
+  try { await api(`/master/v3/messages/${id}/withdraw`, { method: 'POST' }); toast('Update withdrawn'); loadMMsg(); } catch (e) { toast(e.message, true); }
+}

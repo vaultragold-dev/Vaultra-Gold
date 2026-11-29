@@ -21,8 +21,8 @@ const S = {
 };
 const NAV = [
   ['Overview', [['dashboard', 'Dashboard', 'dashboard'], ['commission', 'Commission', 'commission'], ['orders', 'Orders', 'orders'], ['holdings', 'Wallet & Holdings', 'wallet'], ['sips', 'SIP', 'refresh'], ['dues', 'Payments to Master', 'invoice']]],
-  ['Customers', [['customers', 'Customers', 'customers'], ['kyc', 'KYC', 'kyc'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target']]],
-  ['Store', [['catalogue', 'Catalogue', 'catalogue'], ['content', 'App Content', 'image'], ['referral', 'Referral', 'referral'], ['store', 'Store Locator', 'store'], ['payments', 'Payments & API', 'shield'], ['otp', 'OTP & SMS', 'kyc'], ['settings', 'Settings', 'settings']]],
+  ['Customers', [['customers', 'Customers', 'customers'], ['kyc', 'KYC', 'kyc'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target'], ['messages', 'Messages', 'bell']]],
+  ['Store', [['catalogue', 'Catalogue', 'catalogue'], ['content', 'App Content', 'image'], ['referral', 'Referral', 'referral'], ['store', 'Store Locator', 'store'], ['payments', 'Payments & API', 'shield'], ['invoicing', 'Invoices & E-mail', 'mail'], ['otp', 'OTP & SMS', 'kyc'], ['settings', 'Settings', 'settings']]],
 ];
 const TITLES = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([k, l]) => [k, l])));
 
@@ -60,7 +60,7 @@ function logout() { localStorage.removeItem('jeweller_token'); S.me = null; rend
 /* ── shell ────────────────────────────── */
 function shell(content) {
   const j = S.me || {};
-  const badge = { kyc: S.dash?.pending?.kyc, redemptions: S.dash?.pending?.pickups };
+  const badge = { kyc: S.dash?.pending?.kyc, redemptions: S.dash?.pending?.pickups, messages: S.msgs?.unread };
   return `<div class="app">
     <aside class="side" id="side">
       <div class="brand"><div class="logo"><div class="mark">${j.logo_url ? `<img src="${esc(j.logo_url)}">` : esc(initials(j.business_name).slice(0, 1))}</div>
@@ -283,6 +283,7 @@ async function viewBill(id) {
         <div class="bill-sec"><h4>Amount</h4><div class="kv"><span>${isR ? 'Metal value' : 'Metal amount'}</span><b class="num">${inr(o.amount)}</b></div><div class="kv"><span>${isR ? 'Making charges' : 'Charges'}</span><b class="num">${inr(o.charges)}</b></div><div class="kv"><span>GST</span><b class="num">${inr(isR ? 0 : o.gst)}</b></div></div>
         <div class="bill-total"><span>${isR ? 'Paid at store' : 'Total paid'}</span><span class="num">${inr(isR ? o.charges : o.total)}</span></div>
       </div></div>
+      <div style="padding:0 24px 4px">${billInvoiceBar(id, b)}</div>
       <div class="modal-f"><button class="btn" onclick="printBill()">${icon('print')} Print</button><button class="btn primary" onclick="closeModal()">Done</button></div>`);
   } catch (e) { toast(e.message, true); }
 }
@@ -637,12 +638,14 @@ function vOtp() {
 const VIEWS = { dues: () => `<div class="page-head"><div><h2>Payments to Master</h2><p>You pay Master the metal value + GST of every customer purchase and keep your commission. Master enters each payment when received.</p></div></div>` + (S.mydues ? duesDetail(S.mydues, false) : loading), dashboard: vDashboard, commission: () => { syncComm(); return vCommission(); }, orders: vOrders, holdings: vHoldings, customers: vCustomers, kyc: vKyc, redemptions: vRedemptions, catalogue: vCatalogue2, content: vContent, sips: vSips, goals: vGoals, gifts: vGifts, referral: vReferral, store: vStore, settings: vSettings };
 const LOAD = { dues: async () => { try { S.mydues = await api('/jeweller/v3/dues'); } catch (e) { toast(e.message, true); } if (S.tab === 'dues') render(); }, dashboard: () => { loadDash(); api('/jeweller/v3/dues').then((d) => { S.mydues = d; if (S.tab === 'dashboard') render(); }).catch(() => {}); }, commission: loadDash, orders: loadOrders, holdings: loadHold, customers: loadCustomers, kyc: loadKyc, redemptions: loadPickups, catalogue: loadCat, content: loadContent, sips: loadSips, goals: loadGoals, gifts: loadGifts, referral: loadRefs, store: loadSettings, settings: loadSettings };
 VIEWS.payments = vPayments; LOAD.payments = loadPayments; VIEWS.otp = vOtp; LOAD.otp = loadOtp;
+VIEWS.messages = vMsgs; LOAD.messages = loadMsgs; VIEWS.invoicing = vInvoicing; LOAD.invoicing = loadInvoicing;
 
 async function boot() {
   try { if (!S.me) S.me = await api('/jeweller/me'); } catch (e) { localStorage.removeItem('jeweller_token'); render(); return; }
   document.title = `${S.me.business_name} · Shop Panel`;
   if (!VIEWS[S.tab]) S.tab = 'dashboard';
   render(); LOAD[S.tab]?.(); if (S.tab !== 'dashboard') loadDash();
+  if (S.tab !== 'messages') loadMsgs();  // shows the count of new updates in the menu
 }
 let lastShopGold = null;
 let lastShopSilver = null;
