@@ -78,6 +78,47 @@ SILVER_PRICE = {"base": 92.50, "open": 92.50, "prev": 92.50, "anchor": 92.50, "u
 RATE_FEED = {"source": "simulated", "last_live_at": None,
              "error": ("" if MT5_RATES_URL else METAAPI_INVALID) or ("" if (MT5_RATES_URL or METAAPI_TOKEN) else "Live rate feed not configured")}
 
+# Frozen-feed guard. The MT5 script keeps answering with the last tick when its terminal loses the broker, so "the feed
+# answered" is not proof the rate is current. During market hours gold and silver tick every few seconds; if neither has
+# moved for MT5_FROZEN_SECONDS the feed is treated as offline (last price shown, new buys and SIPs paused) until it moves.
+MT5_FROZEN_SECONDS = int(os.environ.get("MT5_FROZEN_SECONDS") or 180)
+MARKET_TZ = timezone(timedelta(hours=5, minutes=30))  # IST
+MARKET_OPEN, MARKET_CLOSE = (9, 0), (23, 30)          # MCX, Monday to Friday
+RATE_MOVE = {"at": None, "sig": None, "frozen": False}  # when gold or silver last changed
+
+
+def market_session_start(now: Optional[datetime] = None) -> Optional[datetime]:
+    """Start of today's session if the market should be trading right now, else None (nights, weekends)."""
+    n = (now or now_utc()).astimezone(MARKET_TZ)
+    if n.weekday() >= 5:
+        return None
+    start = n.replace(hour=MARKET_OPEN[0], minute=MARKET_OPEN[1], second=0, microsecond=0)
+    end = n.replace(hour=MARKET_CLOSE[0], minute=MARKET_CLOSE[1], second=0, microsecond=0)
+    return start if start <= n <= end else None
+
+
+def rates_frozen(now: Optional[datetime] = None) -> bool:
+    if not CONTROLS["global"].get("freeze_guard", True) or not RATE_MOVE["at"]:
+        return False
+    now = now or now_utc()
+    start = market_session_start(now)
+    # counted from the later of the last move and today's opening bell, so the first minutes of a session are not "frozen"
+    return bool(start) and (now - max(RATE_MOVE["at"], start)).total_seconds() > MT5_FROZEN_SECONDS
+
+
+def _mark_live():
+    """Call after the feed delivered prices (or a heartbeat): the feed stays live only while prices really move."""
+    sig = (PRICE["base"], SILVER_PRICE["base"])
+    if sig != RATE_MOVE["sig"] or not RATE_MOVE["at"]:
+        RATE_MOVE.update(at=now_utc(), sig=sig)
+    RATE_MOVE["frozen"] = rates_frozen()
+    if RATE_MOVE["frozen"]:
+        mins = int((now_utc() - RATE_MOVE["at"]).total_seconds() // 60)
+        RATE_FEED.update(source="offline", error=f"Rates have not moved for {mins} min during market hours. Check that the MT5 terminal on the rate server is connected to the broker.")
+    else:
+        RATE_FEED.update(source="mt5", last_live_at=now_utc(), error="")
+
+
 DEFAULT_MARGIN = {"gold_buy": 0.0, "gold_sell": 3.0, "silver_buy": 0.0, "silver_sell": 3.0}
 MARGINS: dict = {}  # jeweller_id -> margin dict (percent)
 
@@ -207,11 +248,13 @@ def price_payload(jid: Optional[str] = None):
 def require_live_rates():
     """Never charge customers at a frozen/stale rate while the live feed is down."""
     if RATE_FEED["source"] == "offline":
+        if RATE_MOVE["frozen"]:
+            raise HTTPException(503, "Live rates are not updating right now, so buying is paused. Please try again in a few minutes.")
         raise HTTPException(503, "Live rates are temporarily unavailable. Please try again in a few minutes.")
 
 
 # ─── Platform controls (Master → Security & Controls) ─────────────────────────
-CONTROLS = {"global": {"rates": True, "booking": True, "min_investment": 500.0, "max_investment": 500000.0, "daily_limit": 500000.0}, "shops": {}}
+CONTROLS = {"global": {"rates": True, "booking": True, "freeze_guard": True, "min_investment": 500.0, "max_investment": 500000.0, "daily_limit": 500000.0}, "shops": {}}
 
 
 def controls_for(jid):
@@ -424,8 +467,8 @@ async def _mt5_stream(client):
         try:
             async for line in r.aiter_lines():
                 if line.startswith(":"):  # heartbeat while market is quiet
-                    if RATE_FEED["source"] == "mt5":
-                        RATE_FEED["last_live_at"] = now_utc()
+                    if RATE_FEED["source"] == "mt5" or RATE_MOVE["frozen"]:
+                        _mark_live()  # a heartbeat proves the script is up, not that prices are moving
                     continue
                 if not line.startswith("data:"):
                     continue
@@ -436,7 +479,7 @@ async def _mt5_stream(client):
                 if MT5_SILVER_SYMBOL in data:
                     sv, sp = _per_gram(data, MT5_SILVER_SYMBOL, MT5_SILVER_UNIT_GRAMS)
                     _set_live(SILVER_PRICE, sv, sp)
-                RATE_FEED.update(source="mt5", last_live_at=now_utc(), error="")
+                _mark_live()
                 FEED_STREAM["ticks"] += 1
                 schedule_broadcast()
                 t = asyncio.get_event_loop().time()
@@ -477,7 +520,7 @@ async def price_loop():
                         (g, gp), (s, sp) = await fetch_mt5(client)
                     _set_live(PRICE, g, gp)
                     _set_live(SILVER_PRICE, s, sp)
-                    RATE_FEED.update(source="mt5", last_live_at=now_utc(), error="")
+                    _mark_live()
                     schedule_broadcast()
                     if asyncio.get_event_loop().time() - last_save > 60:
                         last_save = asyncio.get_event_loop().time()
@@ -3611,6 +3654,7 @@ def rate_feed_status():
         "metaapi_state": META["state"], "metaapi_connection": META["connection"],
         "provider": "mt5_script" if MT5_RATES_URL else ("metaapi" if METAAPI_TOKEN else "none"),
         "last_live_at": last.isoformat() if last else None, "error": RATE_FEED["error"],
+        "frozen": RATE_MOVE["frozen"], "last_move_at": RATE_MOVE["at"].isoformat() if RATE_MOVE["at"] else None,
         "gold_symbol": MT5_GOLD_SYMBOL, "silver_symbol": MT5_SILVER_SYMBOL,
         "gold_unit_grams": MT5_GOLD_UNIT_GRAMS, "silver_unit_grams": MT5_SILVER_UNIT_GRAMS,
     }
@@ -4531,6 +4575,7 @@ async def mp_pricing_set(jid: str, body: CommissionUpdate, admin: MasterAdmin = 
 class ControlsUpdate(BaseModel):
     rates: bool = True
     booking: bool = True
+    freeze_guard: bool = True  # pause buying when rates stop moving during market hours
     min_investment: float = Field(default=500, ge=10, le=100000)
     max_investment: float = Field(default=500000, ge=100, le=10000000)
     daily_limit: float = Field(default=500000, ge=100, le=50000000)
@@ -4568,7 +4613,7 @@ async def mc_put(body: ControlsUpdate, admin: MasterAdmin = Depends(get_master_a
         raise HTTPException(400, "Maximum purchase must be more than the minimum investment")
     if body.daily_limit < body.max_investment:
         raise HTTPException(400, "Daily limit must be at least the maximum purchase per order")
-    CONTROLS["global"] = {"rates": body.rates, "booking": body.booking, "min_investment": r2(body.min_investment),
+    CONTROLS["global"] = {"rates": body.rates, "booking": body.booking, "freeze_guard": body.freeze_guard, "min_investment": r2(body.min_investment),
                           "max_investment": r2(body.max_investment), "daily_limit": r2(body.daily_limit)}
     CONTROLS["shops"] = {k: {"rates": bool(v.get("rates", True)), "booking": bool(v.get("booking", True)), "kyc_buy": bool(v.get("kyc_buy", True))} for k, v in body.shops.items()}
     await _setting("platform_controls", json.dumps(CONTROLS))

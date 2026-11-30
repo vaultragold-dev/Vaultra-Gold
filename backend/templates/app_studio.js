@@ -1867,6 +1867,7 @@ function vSecurity() {
   return head + `<div class="card pad"><h3 class="card-t">All shops <span class="sub">applies to every shop owner and all their customers</span></h3>
     <div class="ctl-row"><div><b>Show live rates</b><div class="sub">Off hides every price in all customer apps</div></div>${sw('g_rates', g.rates, 'ctlSet()')}</div>
     <div class="ctl-row"><div><b>Allow booking</b><div class="sub">Off stops all new buys and SIP payments on every shop</div></div>${sw('g_booking', g.booking, 'ctlSet()')}</div>
+    <div class="ctl-row"><div><b>Pause buying when rates stop moving</b><div class="sub">If gold and silver do not move for 3 minutes during market hours (Mon-Fri, 9:00 am to 11:30 pm), new buys and SIPs wait until the rate updates again. Turn off on a market holiday to allow buying at the last rate.</div></div>${sw('g_freeze', g.freeze_guard !== false, 'ctlSet()')}</div>
     <div class="ctl-row"><div><b>Minimum investment (gold & silver)</b><div class="sub">Smallest buy or SIP amount a customer can place</div></div><div class="prefix" style="width:140px"><span>₹</span><input class="input num" id="g_min" type="number" min="10" step="50" value="${g.min_investment}"></div></div>
     <div class="ctl-row"><div><b>Maximum purchase per order</b><div class="sub">Largest single buy a customer can place (gold & silver)</div></div><div class="prefix" style="width:160px"><span>₹</span><input class="input num" id="g_max" type="number" min="100" step="1000" value="${g.max_investment || 200000}"></div></div>
     <div class="ctl-row"><div><b>Daily purchase limit per customer</b><div class="sub">Total a customer can buy in one day across all orders</div></div><div class="prefix" style="width:160px"><span>₹</span><input class="input num" id="g_daily" type="number" min="100" step="1000" value="${g.daily_limit || 200000}"></div></div>
@@ -1878,7 +1879,7 @@ function vSecurity() {
 function ctlSet() { const b = $('#ctl-save'); if (b) b.textContent = 'Save controls · unsaved changes'; }
 async function ctlSave() {
   const shops = {}; S.ctl.shops.forEach((s) => { shops[s.id] = { rates: $('#r_' + s.id).checked, booking: $('#b_' + s.id).checked, kyc_buy: $('#k_' + s.id).checked }; });
-  try { await api('/master/v3/controls', { method: 'PUT', body: { rates: $('#g_rates').checked, booking: $('#g_booking').checked, min_investment: Number($('#g_min').value || 500), max_investment: Number($('#g_max').value || 200000), daily_limit: Number($('#g_daily').value || 200000), shops } }); toast('Controls saved'); loadCtl(); } catch (e) { toast(e.message, true); }
+  try { await api('/master/v3/controls', { method: 'PUT', body: { rates: $('#g_rates').checked, booking: $('#g_booking').checked, freeze_guard: $('#g_freeze').checked, min_investment: Number($('#g_min').value || 500), max_investment: Number($('#g_max').value || 200000), daily_limit: Number($('#g_daily').value || 200000), shops } }); toast('Controls saved'); loadCtl(); } catch (e) { toast(e.message, true); }
 }
 
 
