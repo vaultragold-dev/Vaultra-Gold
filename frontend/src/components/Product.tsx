@@ -1,22 +1,73 @@
 import { Image } from "expo-image";
-import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
-import { Coins, ShieldCheck, Store } from "lucide-react-native";
+import { ArrowUpRight, Coins, ShieldCheck, Store } from "lucide-react-native";
 import React, { useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
 import { api } from "@/src/api";
 import { IMAGES } from "@/src/assets";
-import { LiquidGlass } from "@/src/components/Glass";
 import { useToast } from "@/src/components/Toast";
 import { Button, Row, Sheet } from "@/src/components/ui";
 import { grams, inr, TENANT_NAME } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
+/** Space kept around a photo that is shown whole (framed-print mode). */
+const MOUNT = 12;
+
 export type Product = { id: string; name: string; category: string; grams: number; making_charges: number; image: string; tag: string; image_url?: string; total_price?: number; making_pct?: number };
 
-export function ProductCard({ p, width, onRedeem }: { p: Product; width: number; onRedeem: (p: Product) => void }) {
+/** "ANTIQUE NECKLACE" -> "Antique Necklace"; names the shop typed in mixed case are left exactly as they are. */
+export function prettyName(name: string) {
+  if (!name || name !== name.toUpperCase()) return name;
+  return name
+    .split(" ")
+    .map((w) => (/\d/.test(w) || w.length <= 1 ? w : w[0] + w.slice(1).toLowerCase()))
+    .join(" ");
+}
+
+/**
+ * Jewellery photo frame that never cuts the piece:
+ *  - photo shaped like the frame (within ~20%): it fills the frame, trimming only a sliver off the edges
+ *    (which also hides stray borders on photos that were saved as screenshots);
+ *  - any other shape (wide, very tall): the whole photo is shown as a small framed print on a dark mount,
+ *    so nothing is cropped and the empty space looks intended.
+ */
+export function ShowcaseImage({ source, style, children }: { source: any; style?: StyleProp<ViewStyle>; children?: React.ReactNode }) {
+  const [box, setBox] = useState({ w: 0, h: 0 }); // frame size
+  const [photo, setPhoto] = useState(0); // width / height of the photo
+  const frame = box.w && box.h ? box.w / box.h : 0;
+  const rel = frame && photo ? photo / frame : 1;
+  const whole = rel < 0.8 || rel > 1.25;
+  const W = box.w - 2 * MOUNT;
+  const H = box.h - 2 * MOUNT;
+  const print = whole ? (photo > W / H ? { width: W, height: W / photo } : { width: H * photo, height: H }) : null;
+  return (
+    <View
+      style={[styles.showcase, style]}
+      onLayout={(e) => {
+        const { width: w, height: h } = e.nativeEvent.layout;
+        if (w && h && (Math.abs(w - box.w) > 1 || Math.abs(h - box.h) > 1)) setBox({ w, h });
+      }}
+    >
+      <View style={print ? [styles.showcasePrint, print] : StyleSheet.absoluteFill}>
+        <Image
+          source={source}
+          style={[StyleSheet.absoluteFill, print ? null : styles.showcaseFill]}
+          contentFit="cover"
+          transition={220}
+          onLoad={(e) => {
+            const { width: w, height: h } = e.source || ({} as any);
+            if (w && h) setPhoto(w / h);
+          }}
+        />
+      </View>
+      {children}
+    </View>
+  );
+}
+
+export function ProductCard({ p, width }: { p: Product; width: number; onRedeem?: (p: Product) => void }) {
   const router = useRouter();
   const purity = (p as any).purity || "22K";
   const imgSrc = p.image_url
@@ -27,62 +78,36 @@ export function ProductCard({ p, width, onRedeem }: { p: Product; width: number;
     <Pressable
       style={({ pressed }) => [{ width }, pressed && styles.cardPressed]}
       testID={`product-card-${p.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={`${p.name}, ${purity}, ${p.grams} grams`}
       onPress={() => router.push({ pathname: "/product-detail", params: { id: p.id } })}
     >
-      <LiquidGlass
-        layer={2}
-        radius={24}
-        innerStyle={styles.cardInner}
-      >
-        {/* Full-bleed 4-side-curved jewellery showcase (zero white padding/border) */}
-        <View style={styles.imgFrame}>
-          <Image
-            source={imgSrc}
-            style={StyleSheet.absoluteFill}
-            contentFit="cover"
-            transition={220}
-          />
-          <LinearGradient
-            pointerEvents="none"
-            colors={["transparent", "rgba(0,0,0,0.48)"]}
-            start={{ x: 0.5, y: 0.45 }}
-            end={{ x: 0.5, y: 1 }}
-            style={styles.imgVignette}
-          />
+      <View style={styles.card}>
+        <ShowcaseImage source={imgSrc} style={styles.imgFrame}>
           {p.tag ? (
             <View style={styles.tag}>
-              <Text style={styles.tagText} numberOfLines={1}>{p.tag}</Text>
+              <Text style={styles.tagText} numberOfLines={1}>{p.tag.toUpperCase()}</Text>
             </View>
           ) : null}
-          <View style={styles.weightBadge}>
-            <Text style={styles.weightBadgeText} numberOfLines={1}>
-              {p.grams}g · {purity}
-            </Text>
-          </View>
-        </View>
+        </ShowcaseImage>
 
-        {/* Product Info + Liquid Gradient CTA */}
         <View style={styles.body2}>
-          <Text style={styles.name} numberOfLines={2}>
-            {p.name}
+          <Text style={styles.spec} numberOfLines={1}>
+            {purity}  ·  {p.grams} g
           </Text>
-          <Text style={styles.meta} numberOfLines={1}>
-            Making {p.making_pct ?? 12}% · Hallmarked
+          <Text style={styles.name} numberOfLines={2}>
+            {prettyName(p.name)}
           </Text>
           <View style={styles.valueRow}>
-            <Text style={styles.valueLabel}>Price</Text>
             <Text style={styles.value} numberOfLines={1} adjustsFontSizeToFit>
               {p.total_price ? inr(p.total_price, 0) : "—"}
             </Text>
-          </View>
-          <View style={styles.cta}>
-            {width >= 190 ? <Coins size={13} color={colors.gold} strokeWidth={1.8} /> : null}
-            <Text style={styles.ctaText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
-              View Details →
-            </Text>
+            <View style={styles.go}>
+              <ArrowUpRight size={14} color={colors.gold} strokeWidth={1.9} />
+            </View>
           </View>
         </View>
-      </LiquidGlass>
+      </View>
     </Pressable>
   );
 }
@@ -174,57 +199,36 @@ export function RedeemSheet({ target, onClose }: { target: Target | null; onClos
 
 const styles = themed(() => ({
   cardPressed: { opacity: 0.93, transform: [{ scale: 0.975 }] },
-  cardInner: { padding: 6, flex: 1 },
-  imgFrame: {
-    width: "100%",
-    aspectRatio: 1.04,
-    borderRadius: 18,
+  card: {
+    flex: 1,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.goldHairSoft,
+    backgroundColor: colors.layer2FillB,
     overflow: "hidden",
-    backgroundColor: colors.surfaceInverse,
   },
-  imgVignette: { position: "absolute", left: 0, right: 0, bottom: 0, height: "46%" },
+  showcase: { overflow: "hidden", backgroundColor: "#0E0B0A", alignItems: "center", justifyContent: "center" },
+  showcasePrint: { borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: colors.goldHair },
+  showcaseFill: { transform: [{ scale: 1.08 }] },
+  imgFrame: { width: "100%", aspectRatio: 0.9 },
   tag: {
     position: "absolute",
-    top: 8,
-    left: 8,
-    backgroundColor: "rgba(15,18,28,0.62)",
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(255,243,196,0.34)",
-    borderRadius: radius.pill,
-    paddingHorizontal: 8,
+    top: 10,
+    left: 10,
+    backgroundColor: "rgba(14,11,10,0.66)",
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderColor: colors.goldHair,
+    borderRadius: 6,
+    paddingHorizontal: 7,
     paddingVertical: 3,
   },
-  tagText: { fontFamily: fonts.bold, fontSize: 9.5, color: colors.goldSheen, letterSpacing: 0.5 },
-  weightBadge: {
-    position: "absolute",
-    bottom: 8,
-    right: 8,
-    backgroundColor: "rgba(0,0,0,0.48)",
-    borderRadius: radius.pill,
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-  },
-  weightBadgeText: { fontFamily: fonts.bold, fontSize: 9.5, color: colors.ink, letterSpacing: 0.2 },
-  body2: { paddingHorizontal: 8, paddingTop: 10, paddingBottom: 6, flex: 1 },
-  name: { fontFamily: fonts.displayBold, fontSize: 14.5, lineHeight: 19, height: 38, color: colors.onSurface, letterSpacing: -0.1 },
-  meta: { fontFamily: fonts.medium, fontSize: 10.5, lineHeight: 15, color: colors.muted, marginTop: 3 },
-  valueRow: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", marginTop: 8, marginBottom: 10, gap: 4 },
-  valueLabel: { fontFamily: fonts.medium, fontSize: 10.5, color: colors.muted },
-  value: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 16, color: colors.goldBright, textAlign: "right", letterSpacing: -0.2 },
-  cta: {
-    marginTop: "auto",
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 5,
-    height: 36,
-    paddingHorizontal: 8,
-    borderRadius: 13,
-    backgroundColor: colors.layer3ActiveFill,
-    borderWidth: 1,
-    borderColor: colors.layer3ActiveBorder,
-  },
-  ctaText: { flexShrink: 1, fontFamily: fonts.semibold, fontSize: 11.5, letterSpacing: -0.1, color: colors.ink, textAlign: "center" },
+  tagText: { fontFamily: fonts.bold, fontSize: 8.5, color: colors.goldBright, letterSpacing: 1.3 },
+  body2: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: 12, flex: 1, borderTopWidth: StyleSheet.hairlineWidth * 2, borderTopColor: colors.goldHairSoft },
+  spec: { fontFamily: fonts.bold, fontSize: 9.5, letterSpacing: 1.4, color: colors.gold },
+  name: { fontFamily: fonts.display, fontSize: 15.5, lineHeight: 20, height: 40, color: colors.ink, letterSpacing: 0.1, marginTop: 5 },
+  valueRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8, gap: 6 },
+  value: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 17, color: colors.goldBright, letterSpacing: -0.2 },
+  go: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, borderColor: colors.goldHair, alignItems: "center", justifyContent: "center" },
   itemRow: { flexDirection: "row", gap: 12, alignItems: "center", marginBottom: 12 },
   itemIcon: { width: 48, height: 48, borderRadius: 14, backgroundColor: colors.brandTertiary, alignItems: "center", justifyContent: "center" },
   itemName: { fontFamily: fonts.bold, fontSize: 16, color: colors.onSurface },

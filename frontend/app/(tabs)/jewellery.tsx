@@ -9,7 +9,7 @@ import { useApp } from "@/src/store/AppContext";
 import { CATEGORIES } from "@/src/assets";
 import { LiveTicker, ScreenHeader } from "@/src/components/Header";
 import { Product, ProductCard, RedeemSheet } from "@/src/components/Product";
-import { Button, Chip, ChipRow } from "@/src/components/ui";
+import { Button, Chip, ChipRow, Ornament } from "@/src/components/ui";
 import { colors, fonts, themed } from "@/src/theme";
 
 export default function Jewellery() {
@@ -23,7 +23,7 @@ export default function Jewellery() {
   const [target, setTarget] = useState<any>(null);
   const bottomChrome = Math.max(insets.bottom, 12) + 72; // room for the floating glass tab bar
   const cols = width > 700 ? 3 : 2;
-  const cardW = Math.floor((Math.min(width, 960) - 32 - 12 * (cols - 1)) / cols);
+  const cardW = Math.floor((Math.min(width, 960) - 32 - 14 * (cols - 1)) / cols);
 
   useEffect(() => {
     if (params.category) setCat(params.category);
@@ -65,15 +65,21 @@ export default function Jewellery() {
           data={list}
           numColumns={cols}
           keyExtractor={(p) => p.id}
-          columnWrapperStyle={{ gap: 12 }}
-          contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: bottomChrome + 24 }}
+          columnWrapperStyle={{ gap: 14 }}
+          contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: bottomChrome + 24 }}
           ListHeaderComponent={
             <View style={styles.listHead}>
-              <Text style={styles.count} testID="jewellery-count">
-                {list.length} {list.length === 1 ? "piece" : "pieces"}
-              </Text>
-              <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: "row" }}>
                 <LiveTicker testID="jewellery-ticker" />
+              </View>
+              <View style={styles.collRow}>
+                <View>
+                  <Text style={styles.collTitle}>{cat === "all" ? "The Collection" : CATEGORIES.find((c) => c.id === cat)?.label || "The Collection"}</Text>
+                  <Ornament />
+                </View>
+                <Text style={styles.count} testID="jewellery-count">
+                  {list.length} {list.length === 1 ? "PIECE" : "PIECES"}
+                </Text>
               </View>
             </View>
           }
@@ -89,7 +95,9 @@ export default function Jewellery() {
 const styles = themed(() => ({
   root: { flex: 1, backgroundColor: "transparent" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12 },
-  listHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 4 },
-  count: { fontFamily: fonts.semibold, fontSize: 13, color: colors.onSurfaceTertiary },
+  listHead: { gap: 18, marginBottom: 4 },
+  collRow: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", gap: 12 },
+  collTitle: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.ink },
+  count: { fontFamily: fonts.bold, fontSize: 10.5, letterSpacing: 1.6, color: colors.gold, marginBottom: 2 },
   empty: { fontFamily: fonts.medium, fontSize: 14, color: colors.muted, textAlign: "center", marginTop: 24 },
 }));
