@@ -1,0 +1,7 @@
+# Not needed inside the image: docker-compose mounts ./backend over /app, and uploads/ can be hundreds of MB.
+uploads/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+.env
