@@ -6751,10 +6751,10 @@ async def startup():
         PRICE["updated_at"] = SILVER_PRICE["updated_at"] = d.get("at")
     if MT5_RATES_URL or METAAPI_TOKEN:
         RATE_FEED["source"] = "offline"  # never quote demo prices before the live feed answers
+    await restore_contracts()  # before the price loop starts, so its first stream already asks for the rolled contracts
     asyncio.create_task(price_loop())
     asyncio.create_task(sip_scheduler())
     asyncio.create_task(push_worker())
-    await restore_contracts()
     asyncio.create_task(contract_roller())
     logger.info("Vaultra DigiGold v2.0 started with PostgreSQL")
 
