@@ -79,6 +79,128 @@ SILVER_PRICE = {"base": 92.50, "open": 92.50, "prev": 92.50, "anchor": 92.50, "u
 RATE_FEED = {"source": "simulated", "last_live_at": None,
              "error": ("" if MT5_RATES_URL else METAAPI_INVALID) or ("" if (MT5_RATES_URL or METAAPI_TOKEN) else "Live rate feed not configured")}
 
+# Contract rollover. MCX futures expire: a few days before expiry the broker stops quoting GOLDMINIDEC and the next
+# contract (GOLDMINIFEB) carries the price. The symbols in .env are only the starting point; contract_roller() moves each
+# one forward to the next contract of the same family when the current one has gone silent near its expiry.
+MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+_MON = "|".join(MONTHS)
+ROLL_WINDOW_DAYS = 10            # a contract may only be left this close to its expiry (or when it is no longer listed)
+ENV_SYMBOLS = [MT5_GOLD_SYMBOL, MT5_SILVER_SYMBOL]
+CONTRACTS: dict = {}             # family -> contract in use now, e.g. {"GOLDMINI": "GOLDMINIFEB"}
+ROLL = {"epoch": 0, "checked_at": 0.0, "last": None, "error": ""}
+
+
+def contract_family(symbol) -> str:
+    """GOLDMINIDEC -> GOLDMINI; '' for symbols that do not end in a month (spot symbols never roll)."""
+    m = re.fullmatch(rf"(.+?)({_MON})", (symbol or "").strip().upper())
+    return m.group(1) if m else ""
+
+
+def contract_expiry(description):
+    """Expiry date printed in the MT5 symbol description, e.g. 'MCX | SLVER MINI 05 DEC 2026'."""
+    m = re.search(rf"(\d{{1,2}})\s+({_MON})\s+(\d{{4}})", (description or "").upper())
+    try:
+        return datetime(int(m.group(3)), MONTHS.index(m.group(2)) + 1, int(m.group(1))).date() if m else None
+    except ValueError:
+        return None
+
+
+def _family_contracts(symbol, catalog) -> dict:
+    fam = contract_family(symbol)
+    out = {}
+    for s in catalog if fam and isinstance(catalog, list) else []:
+        name = str((s or {}).get("name") or "")
+        if re.fullmatch(rf"{re.escape(fam)}({_MON})", name.upper()):
+            e = contract_expiry(s.get("description"))
+            if e:
+                out[name] = e
+    return out
+
+
+def _later_contracts(current, catalog, today) -> tuple:
+    """(current name as listed or None, its expiry or None, [later contracts, nearest expiry first])."""
+    exp = _family_contracts(current, catalog)
+    cur = next((n for n in exp if n.upper() == (current or "").upper()), None)
+    cur_exp = exp.get(cur) if cur else None
+    later = [n for e, n in sorted((e, n) for n, e in exp.items() if e >= today and n != cur and (cur_exp is None or e > cur_exp))]
+    return cur, cur_exp, later
+
+
+def contract_candidates(current, catalog, today) -> list:
+    """Symbols to quote when deciding: the current contract and the next three."""
+    cur, _, later = _later_contracts(current, catalog, today)
+    return [cur or current] + later[:3] if later else []
+
+
+def pick_contract(current, catalog, ticks, today) -> str:
+    """The contract to use now. catalog: [{name, description}] and ticks: {name: {bid, ask, last, time}} from the MT5 script.
+    Only ever moves forward, and only when the current contract is past its expiry, or has stopped ticking for
+    MT5_FROZEN_SECONDS while a later one trades and the current one is within ROLL_WINDOW_DAYS of expiry (or delisted)."""
+    cur, cur_exp, later = _later_contracts(current, catalog, today)
+    if not later:
+        return current
+
+    def tick_time(name):
+        t = ticks.get(name) if isinstance(ticks, dict) and name else None
+        return int(t.get("time") or 0) if isinstance(t, dict) and not t.get("error") and (t.get("bid") or t.get("ask") or t.get("last")) else 0
+
+    trading = [n for n in later[:3] if tick_time(n)]
+    if cur_exp is not None and cur_exp < today:
+        return (trading or later)[0]
+    if cur and (cur_exp - today).days > ROLL_WINDOW_DAYS:
+        return current  # far from expiry: a quiet spell is not a rollover
+    for n in trading:
+        if tick_time(n) - tick_time(cur) >= MT5_FROZEN_SECONDS:
+            return n
+    return current
+
+
+def _current_contract(symbol) -> str:
+    s = (symbol or "").strip()
+    return CONTRACTS.get(contract_family(s), s) if s else ""
+
+
+# Frozen-feed guard. The MT5 script keeps answering with the last tick when its terminal loses the broker, so "the feed
+# answered" is not proof the rate is current. During market hours gold and silver tick every few seconds; if neither has
+# moved for MT5_FROZEN_SECONDS the feed is treated as offline (last price shown, new buys and SIPs paused) until it moves.
+MT5_FROZEN_SECONDS = int(os.environ.get("MT5_FROZEN_SECONDS") or 180)
+MARKET_TZ = timezone(timedelta(hours=5, minutes=30))  # IST
+MARKET_OPEN, MARKET_CLOSE = (9, 0), (23, 30)          # MCX, Monday to Friday
+RATE_MOVE = {"at": None, "sig": None, "frozen": False}  # when gold or silver last changed
+
+
+def market_session_start(now: Optional[datetime] = None) -> Optional[datetime]:
+    """Start of today's session if the market should be trading right now, else None (nights, weekends)."""
+    n = (now or now_utc()).astimezone(MARKET_TZ)
+    if n.weekday() >= 5:
+        return None
+    start = n.replace(hour=MARKET_OPEN[0], minute=MARKET_OPEN[1], second=0, microsecond=0)
+    end = n.replace(hour=MARKET_CLOSE[0], minute=MARKET_CLOSE[1], second=0, microsecond=0)
+    return start if start <= n <= end else None
+
+
+def rates_frozen(now: Optional[datetime] = None) -> bool:
+    if not CONTROLS["global"].get("freeze_guard", True) or not RATE_MOVE["at"]:
+        return False
+    now = now or now_utc()
+    start = market_session_start(now)
+    # counted from the later of the last move and today's opening bell, so the first minutes of a session are not "frozen"
+    return bool(start) and (now - max(RATE_MOVE["at"], start)).total_seconds() > MT5_FROZEN_SECONDS
+
+
+def _mark_live():
+    """Call after the feed delivered prices (or a heartbeat): the feed stays live only while prices really move."""
+    sig = (PRICE["base"], SILVER_PRICE["base"])
+    if sig != RATE_MOVE["sig"] or not RATE_MOVE["at"]:
+        RATE_MOVE.update(at=now_utc(), sig=sig)
+    RATE_MOVE["frozen"] = rates_frozen()
+    if RATE_MOVE["frozen"]:
+        mins = int((now_utc() - RATE_MOVE["at"]).total_seconds() // 60)
+        RATE_FEED.update(source="offline", error=f"Rates have not moved for {mins} min during market hours. Check that the MT5 terminal on the rate server is connected to the broker.")
+    else:
+        RATE_FEED.update(source="mt5", last_live_at=now_utc(), error="")
+
+
 DEFAULT_MARGIN = {"gold_buy": 0.0, "gold_sell": 3.0, "silver_buy": 0.0, "silver_sell": 3.0}
 MARGINS: dict = {}  # jeweller_id -> margin dict (percent)
 
@@ -208,11 +330,13 @@ def price_payload(jid: Optional[str] = None):
 def require_live_rates():
     """Never charge customers at a frozen/stale rate while the live feed is down."""
     if RATE_FEED["source"] == "offline":
+        if RATE_MOVE["frozen"]:
+            raise HTTPException(503, "Live rates are not updating right now, so buying is paused. Please try again in a few minutes.")
         raise HTTPException(503, "Live rates are temporarily unavailable. Please try again in a few minutes.")
 
 
 # ─── Platform controls (Master → Security & Controls) ─────────────────────────
-CONTROLS = {"global": {"rates": True, "booking": True, "min_investment": 500.0, "max_investment": 500000.0, "daily_limit": 500000.0}, "shops": {}}
+CONTROLS = {"global": {"rates": True, "booking": True, "freeze_guard": True, "min_investment": 500.0, "max_investment": 500000.0, "daily_limit": 500000.0}, "shops": {}}
 
 
 def controls_for(jid):
@@ -422,11 +546,14 @@ async def _mt5_stream(client):
             raise ValueError(f"MT5 stream not available (HTTP {r.status_code}) - using polling")
         FEED_STREAM.update(on=True, error="")
         logger.info("MT5 live stream connected")
+        epoch = ROLL["epoch"]
         try:
             async for line in r.aiter_lines():
+                if ROLL["epoch"] != epoch:
+                    return  # contract rolled over: reconnect with the new symbols
                 if line.startswith(":"):  # heartbeat while market is quiet
-                    if RATE_FEED["source"] == "mt5":
-                        RATE_FEED["last_live_at"] = now_utc()
+                    if RATE_FEED["source"] == "mt5" or RATE_MOVE["frozen"]:
+                        _mark_live()  # a heartbeat proves the script is up, not that prices are moving
                     continue
                 if not line.startswith("data:"):
                     continue
@@ -437,7 +564,7 @@ async def _mt5_stream(client):
                 if MT5_SILVER_SYMBOL in data:
                     sv, sp = _per_gram(data, MT5_SILVER_SYMBOL, MT5_SILVER_UNIT_GRAMS)
                     _set_live(SILVER_PRICE, sv, sp)
-                RATE_FEED.update(source="mt5", last_live_at=now_utc(), error="")
+                _mark_live()
                 FEED_STREAM["ticks"] += 1
                 schedule_broadcast()
                 t = asyncio.get_event_loop().time()
@@ -446,6 +573,85 @@ async def _mt5_stream(client):
                     await _setting("last_live_rates", json.dumps({"g": PRICE["base"], "gp": PRICE["open"], "s": SILVER_PRICE["base"], "sp": SILVER_PRICE["open"], "at": now_iso()}))
         finally:
             FEED_STREAM["on"] = False
+
+
+async def _feed_get(client, path, params=None):
+    headers, params = {"ngrok-skip-browser-warning": "1"}, dict(params or {})
+    if MT5_API_KEY:
+        headers["X-API-Key"] = MT5_API_KEY
+        params["key"] = MT5_API_KEY
+    r = await client.get(_mt5_url()[: -len("/rates")] + path, params=params, headers=headers)
+    r.raise_for_status()
+    return r.json()
+
+
+async def roll_contracts(client) -> list:
+    """Moves the gold / silver rate symbols (and any separate MT5 order symbols) to the next contract when due.
+    Returns [(old, new)]. The choice is saved, so a restart keeps it."""
+    global MT5_GOLD_SYMBOL, MT5_SILVER_SYMBOL
+    cfg = await mt5_cfg()
+    tracked = {s for s in (MT5_GOLD_SYMBOL, MT5_SILVER_SYMBOL, _current_contract(cfg.get("gold_symbol")), _current_contract(cfg.get("silver_symbol"))) if contract_family(s)}
+    if not tracked:
+        return []
+    catalog = await _feed_get(client, "/symbols")
+    today = now_utc().astimezone(MARKET_TZ).date()
+    changes = []
+    for cur in sorted(tracked):
+        cands = contract_candidates(cur, catalog, today)
+        if not cands:
+            continue
+        new = pick_contract(cur, catalog, await _feed_get(client, "/rates", {"symbols": ",".join(cands)}), today)
+        if new != cur:
+            changes.append((cur, new))
+    for old, new in changes:
+        CONTRACTS[contract_family(old)] = new
+        if MT5_GOLD_SYMBOL == old:
+            MT5_GOLD_SYMBOL = new
+        if MT5_SILVER_SYMBOL == old:
+            MT5_SILVER_SYMBOL = new
+        logger.warning(f"MT5 contract rollover: {old} -> {new}")
+    if changes:
+        ROLL["epoch"] += 1  # the open /stream is for the old symbols: drop it so it reconnects with the new ones
+        ROLL["last"] = {"changes": [{"from": o, "to": n} for o, n in changes], "at": now_iso()}
+        await _setting("mt5_contracts", json.dumps({"contracts": CONTRACTS, "env": ENV_SYMBOLS, "last": ROLL["last"]}))
+    return changes
+
+
+async def restore_contracts():
+    """After a restart keep the contracts chosen by earlier rollovers, unless the symbols in .env were changed since."""
+    global MT5_GOLD_SYMBOL, MT5_SILVER_SYMBOL
+    raw = await _setting("mt5_contracts")
+    try:
+        saved = json.loads(raw) if raw else {}
+    except ValueError:
+        saved = {}
+    if saved.get("env") != ENV_SYMBOLS or not isinstance(saved.get("contracts"), dict):
+        return
+    CONTRACTS.update({str(k): str(v) for k, v in saved["contracts"].items()})
+    ROLL["last"] = saved.get("last")
+    MT5_GOLD_SYMBOL, MT5_SILVER_SYMBOL = _current_contract(MT5_GOLD_SYMBOL), _current_contract(MT5_SILVER_SYMBOL)
+
+
+async def contract_roller():
+    """Checks every 15 minutes, and every minute while the rate is not moving (that is when a rollover is likely)."""
+    if not MT5_RATES_URL:
+        return
+    import httpx
+    async with httpx.AsyncClient(timeout=20) as client:
+        while True:
+            await asyncio.sleep(20)
+            every = 60 if (RATE_MOVE["frozen"] or RATE_FEED["source"] == "offline") else 900
+            if time.time() - ROLL["checked_at"] < every:
+                continue
+            ROLL["checked_at"] = time.time()
+            try:
+                await roll_contracts(client)
+                ROLL["error"] = ""
+            except Exception as e:
+                msg = (str(e).replace(MT5_API_KEY, "***") if MT5_API_KEY else str(e))[:200]
+                if msg != ROLL["error"]:
+                    logger.warning(f"MT5 contract check failed: {msg}")
+                ROLL["error"] = msg
 
 
 async def price_loop():
@@ -478,7 +684,7 @@ async def price_loop():
                         (g, gp), (s, sp) = await fetch_mt5(client)
                     _set_live(PRICE, g, gp)
                     _set_live(SILVER_PRICE, s, sp)
-                    RATE_FEED.update(source="mt5", last_live_at=now_utc(), error="")
+                    _mark_live()
                     schedule_broadcast()
                     if asyncio.get_event_loop().time() - last_save > 60:
                         last_save = asyncio.get_event_loop().time()
@@ -3614,6 +3820,8 @@ def rate_feed_status():
         "metaapi_state": META["state"], "metaapi_connection": META["connection"],
         "provider": "mt5_script" if MT5_RATES_URL else ("metaapi" if METAAPI_TOKEN else "none"),
         "last_live_at": last.isoformat() if last else None, "error": RATE_FEED["error"],
+        "frozen": RATE_MOVE["frozen"], "last_move_at": RATE_MOVE["at"].isoformat() if RATE_MOVE["at"] else None,
+        "contract_roll": ROLL["last"], "contract_auto": bool(contract_family(MT5_GOLD_SYMBOL) or contract_family(MT5_SILVER_SYMBOL)),
         "gold_symbol": MT5_GOLD_SYMBOL, "silver_symbol": MT5_SILVER_SYMBOL,
         "gold_unit_grams": MT5_GOLD_UNIT_GRAMS, "silver_unit_grams": MT5_SILVER_UNIT_GRAMS,
     }
@@ -4534,6 +4742,7 @@ async def mp_pricing_set(jid: str, body: CommissionUpdate, admin: MasterAdmin = 
 class ControlsUpdate(BaseModel):
     rates: bool = True
     booking: bool = True
+    freeze_guard: bool = True  # pause buying when rates stop moving during market hours
     min_investment: float = Field(default=500, ge=10, le=100000)
     max_investment: float = Field(default=500000, ge=100, le=10000000)
     daily_limit: float = Field(default=500000, ge=100, le=50000000)
@@ -4571,7 +4780,7 @@ async def mc_put(body: ControlsUpdate, admin: MasterAdmin = Depends(get_master_a
         raise HTTPException(400, "Maximum purchase must be more than the minimum investment")
     if body.daily_limit < body.max_investment:
         raise HTTPException(400, "Daily limit must be at least the maximum purchase per order")
-    CONTROLS["global"] = {"rates": body.rates, "booking": body.booking, "min_investment": r2(body.min_investment),
+    CONTROLS["global"] = {"rates": body.rates, "booking": body.booking, "freeze_guard": body.freeze_guard, "min_investment": r2(body.min_investment),
                           "max_investment": r2(body.max_investment), "daily_limit": r2(body.daily_limit)}
     CONTROLS["shops"] = {k: {"rates": bool(v.get("rates", True)), "booking": bool(v.get("booking", True)), "kyc_buy": bool(v.get("kyc_buy", True))} for k, v in body.shops.items()}
     await _setting("platform_controls", json.dumps(CONTROLS))
@@ -4693,7 +4902,7 @@ MT5_DEFAULT_CFG = {"enabled": True, "gold_lot_g": 100.0, "silver_lot_g": 100.0, 
 
 
 def mt5_book_symbol(cfg, metal):
-    s = (cfg.get("silver_symbol" if metal == "silver" else "gold_symbol") or "").strip()
+    s = _current_contract(cfg.get("silver_symbol" if metal == "silver" else "gold_symbol"))
     return s or (MT5_SILVER_SYMBOL if metal == "silver" else MT5_GOLD_SYMBOL)
 MT5_RETRY_AFTER = 300  # after a failed order, wait 5 min before auto-trying again (manual retry is immediate)
 MT5_LAST_FAIL = {"gold": 0.0, "silver": 0.0}
@@ -6545,6 +6754,8 @@ async def startup():
     asyncio.create_task(price_loop())
     asyncio.create_task(sip_scheduler())
     asyncio.create_task(push_worker())
+    await restore_contracts()
+    asyncio.create_task(contract_roller())
     logger.info("Vaultra DigiGold v2.0 started with PostgreSQL")
 
 
