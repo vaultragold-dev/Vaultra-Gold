@@ -311,7 +311,7 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
           <Text style={[styles.store, veryCompact && { fontSize: 13, marginTop: 6 }]} numberOfLines={1} maxFontSizeMultiplier={1.15}>{tenantName || "Digital Gold"}</Text>
           {!veryCompact ? (
             <View style={[styles.iconWrap, compact && { width: 38, height: 38, borderRadius: 13, marginTop: 12 }]}>
-              {mode === "unlock" ? <LockKeyhole size={compact ? 18 : 20} color="#FFFFFF" strokeWidth={1.8} /> : <ShieldCheck size={compact ? 18 : 20} color="#FFFFFF" strokeWidth={1.8} />}
+              {mode === "unlock" ? <LockKeyhole size={compact ? 18 : 20} color={colors.gold} strokeWidth={1.8} /> : <ShieldCheck size={compact ? 18 : 20} color={colors.gold} strokeWidth={1.8} />}
             </View>
           ) : null}
           <Text style={[styles.title, veryCompact && { fontSize: 19, marginTop: 8 }]} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.15}>{title}</Text>
@@ -344,9 +344,9 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
                   {k ? (
                     <LiquidGlass layer={3} radius={keySize / 2} style={{ width: keySize, height: keySize }} innerStyle={styles.keyInner}>
                       {k === "del" ? (
-                        <Delete size={Math.round(keySize * 0.33)} color="#FFFFFF" strokeWidth={1.8} />
+                        <Delete size={Math.round(keySize * 0.33)} color={colors.gold} strokeWidth={1.8} />
                       ) : k === "bio" ? (
-                        <Fingerprint size={Math.round(keySize * 0.38)} color="#FFFFFF" strokeWidth={1.8} />
+                        <Fingerprint size={Math.round(keySize * 0.38)} color={colors.gold} strokeWidth={1.8} />
                       ) : (
                         <Text style={[styles.keyText, { fontSize: Math.round(keySize * 0.38) }]} allowFontScaling={false}>{k}</Text>
                       )}
@@ -372,14 +372,14 @@ const styles = themed(() => ({
   root: { zIndex: 999, elevation: 999, backgroundColor: colors.bgA, justifyContent: "space-between" },
   store: { fontFamily: fonts.semibold, fontSize: 11.5, letterSpacing: 1.8, textTransform: "uppercase", color: colors.muted, marginTop: 10 },
   iconWrap: { width: 44, height: 44, borderRadius: 15, backgroundColor: colors.layer3ActiveFill, alignItems: "center", justifyContent: "center", marginTop: 16, borderWidth: 1, borderColor: colors.layer3ActiveBorder },
-  title: { fontFamily: fonts.displayBold, fontSize: 25, color: "#FFFFFF", marginTop: 12, letterSpacing: -0.2 },
+  title: { fontFamily: fonts.displayBold, fontSize: 25, color: colors.ink, marginTop: 12, letterSpacing: -0.2 },
   sub: { fontFamily: fonts.medium, fontSize: 14, color: colors.muted, marginTop: 4 },
   hint: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 6, textAlign: "center", paddingHorizontal: 40 },
   dots: { flexDirection: "row", gap: 18, marginTop: 22 },
   dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1.5, borderColor: "rgba(255,255,255,0.55)" },
-  dotOn: { backgroundColor: "#FFFFFF", borderColor: "#FFFFFF" },
+  dotOn: { backgroundColor: colors.ink, borderColor: colors.ink },
   err: { fontFamily: fonts.semibold, fontSize: 13, color: colors.error, marginTop: 12, minHeight: 18, textAlign: "center" },
   keyInner: { alignItems: "center", justifyContent: "center" },
-  keyText: { fontFamily: fonts.displayBold, fontSize: 26, color: "#FFFFFF" },
+  keyText: { fontFamily: fonts.displayBold, fontSize: 26, color: colors.ink },
   forgot: { fontFamily: fonts.semibold, fontSize: 13, color: "rgba(255,255,255,0.84)" },
 }));

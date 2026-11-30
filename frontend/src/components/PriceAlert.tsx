@@ -85,7 +85,7 @@ export function PriceAlertCard() {
       <LiquidGlass layer={2} radius={22} style={styles.cardWrap} innerStyle={styles.card} testID="price-alerts-card">
         <View style={styles.cardRow}>
           <View style={styles.alertIcon}>
-            <Bell size={18} color="#FFFFFF" strokeWidth={1.8} />
+            <Bell size={18} color={colors.gold} strokeWidth={1.8} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.cardTitle}>Price Alerts</Text>
@@ -203,16 +203,16 @@ const styles = themed(() => ({
     borderColor: colors.notifPillBorder,
   },
   bannerIcon: { width: 40, height: 40, borderRadius: 13, backgroundColor: colors.layer3ActiveFill, borderWidth: 1, borderColor: colors.layer3ActiveBorder, alignItems: "center", justifyContent: "center" },
-  bannerTitle: { fontFamily: fonts.bold, fontSize: 14, color: "#FFFFFF" },
+  bannerTitle: { fontFamily: fonts.bold, fontSize: 14, color: colors.ink },
   bannerSub: { fontFamily: fonts.regular, fontSize: 12, color: "rgba(255,255,255,0.85)", marginTop: 2 },
   cardWrap: { marginHorizontal: 16, marginTop: 14 },
   card: { padding: 16 },
   cardRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   alertIcon: { width: 42, height: 42, borderRadius: 14, backgroundColor: colors.layer3Fill, borderWidth: 1, borderColor: colors.layer3Border, alignItems: "center", justifyContent: "center" },
-  cardTitle: { fontFamily: fonts.displayBold, fontSize: 17, color: "#FFFFFF" },
+  cardTitle: { fontFamily: fonts.displayBold, fontSize: 17, color: colors.ink },
   cardSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 2 },
   manageBtn: { backgroundColor: colors.layer3ActiveFill, borderWidth: 1, borderColor: colors.layer3ActiveBorder, borderRadius: 13, paddingHorizontal: 14, height: 36, justifyContent: "center" },
-  manageBtnText: { fontFamily: fonts.semibold, fontSize: 12.5, color: "#FFFFFF" },
+  manageBtnText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.ink },
   tabRow: { flexDirection: "row", gap: 8, marginBottom: 12 },
   tab: {
     flex: 1,

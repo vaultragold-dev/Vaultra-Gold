@@ -209,7 +209,7 @@ export default function ProductDetailScreen() {
             }
             setTarget({ kind: "product", product });
           }}
-          icon={<Coins size={18} color={colors.onBrandPrimary} />}
+          icon={<Coins size={18} color={colors.onGold} />}
           style={{ flex: 1 }}
           testID="product-redeem-button"
         />
@@ -265,7 +265,7 @@ const styles = themed(() => ({
     paddingHorizontal: 10,
     paddingVertical: 4,
   },
-  heroWeightText: { fontFamily: fonts.bold, fontSize: 11, color: "#FFFFFF", letterSpacing: 0.2 },
+  heroWeightText: { fontFamily: fonts.bold, fontSize: 11, color: colors.ink, letterSpacing: 0.2 },
   info: { paddingHorizontal: 16 },
   productName: { fontFamily: fonts.displayBold, fontSize: 26, letterSpacing: -0.3, color: colors.onSurface, marginBottom: 8 },
   categoryRow: { flexDirection: "row", gap: 8, marginBottom: 16 },

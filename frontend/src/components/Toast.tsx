@@ -41,7 +41,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       <View pointerEvents="none" style={[styles.wrap, { top: insets.top + 8 }]}>
         {items.map((t) => {
           const Icon = t.kind === "success" ? CheckCircle2 : t.kind === "error" ? XCircle : Info;
-          const tint = t.kind === "success" ? colors.success : t.kind === "error" ? colors.error : "#FFFFFF";
+          const tint = t.kind === "success" ? colors.success : t.kind === "error" ? colors.error : colors.ink;
           const badgeTint =
             t.kind === "success"
               ? "rgba(110,231,183,0.18)"
@@ -109,6 +109,6 @@ const styles = themed(() => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  title: { color: "#FFFFFF", fontFamily: fonts.bold, fontSize: 13.5 },
+  title: { color: colors.ink, fontFamily: fonts.bold, fontSize: 13.5 },
   msg: { color: "rgba(255,255,255,0.88)", fontFamily: fonts.regular, fontSize: 12, marginTop: 2, lineHeight: 16 },
 }));

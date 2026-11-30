@@ -75,7 +75,7 @@ export function LogoMark({ size = 36 }: { size?: number }) {
             overflow: "hidden",
             backgroundColor: "rgba(255,255,255,0.12)",
             borderWidth: 1,
-            borderColor: colors.layer3Border,
+            borderColor: colors.goldHair,
           },
         ]}
       >
@@ -108,7 +108,7 @@ export function LogoMark({ size = 36 }: { size?: number }) {
         },
       ]}
     >
-      <Text style={{ fontFamily: fonts.displayBold, fontSize: size * 0.42, color: "#FFFFFF" }}>
+      <Text style={{ fontFamily: fonts.displayBold, fontSize: size * 0.42, color: colors.ink }}>
         {initials}
       </Text>
     </LinearGradient>
@@ -129,7 +129,7 @@ export function HomeHeader({ onSelectMetal }: { onSelectMetal?: (metal: "gold" |
         {/* Layer 3 Transparent White-Icon Squircle Menu Button */}
         <Pressable onPress={() => setMenu(true)} hitSlop={6} testID="header-menu-button">
           <Glass layer={3} radius={14} style={styles.iconSquircle}>
-            <Menu size={19} color="#FFFFFF" strokeWidth={1.8} />
+            <Menu size={19} color={colors.gold} strokeWidth={1.8} />
           </Glass>
         </Pressable>
         <LogoMark size={34} />
@@ -152,7 +152,7 @@ export function HomeHeader({ onSelectMetal }: { onSelectMetal?: (metal: "gold" |
             style={{ position: "relative" }}
           >
             <Glass layer={3} radius={14} style={styles.iconSquircle}>
-              <Bell size={18} color="#FFFFFF" strokeWidth={1.8} />
+              <Bell size={18} color={colors.gold} strokeWidth={1.8} />
             </Glass>
             {unreadNotifs > 0 && (
               <View style={styles.badge}>
@@ -167,7 +167,7 @@ export function HomeHeader({ onSelectMetal }: { onSelectMetal?: (metal: "gold" |
           onPress={() => router.push(token ? "/profile" : "/login")}
         >
           <Glass layer={token ? "3active" : 3} radius={14} style={styles.profileWrap} contentStyle={styles.profileContent}>
-            <User size={15} color="#FFFFFF" strokeWidth={1.9} />
+            <User size={15} color={colors.gold} strokeWidth={1.9} />
             <Text style={styles.profileText} numberOfLines={1}>
               {token ? displayName : t("sign_in")}
             </Text>
@@ -180,7 +180,7 @@ export function HomeHeader({ onSelectMetal }: { onSelectMetal?: (metal: "gold" |
       {token ? (
         <Pressable testID="vault-balance-pill" onPress={() => router.push("/vault")} style={({ pressed }) => [{ marginTop: 8 }, pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }]}>
           <LiquidGlass layer={1} radius={999} style={{ height: 38 }} innerStyle={styles.balancePill}>
-            <Coins size={14} color="#FFFFFF" strokeWidth={1.8} />
+            <Coins size={14} color={colors.gold} strokeWidth={1.8} />
             <Text style={styles.balanceLabel}>My vault</Text>
             <Text style={styles.balanceGrams}>{grams(g)}</Text>
             <Text style={styles.balanceInr} numberOfLines={1}>{price?.has_live === false ? "Rates paused" : `≈ ${inr(vault?.current_value ?? 0)}`}</Text>
@@ -201,7 +201,7 @@ export function ScreenHeader({ title, subtitle, right, showBack = false }: { tit
         {showBack ? (
           <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} testID="screen-back-button">
             <Glass layer={3} radius={14} style={styles.iconSquircle}>
-              <ArrowLeft size={19} color="#FFFFFF" strokeWidth={1.8} />
+              <ArrowLeft size={19} color={colors.gold} strokeWidth={1.8} />
             </Glass>
           </Pressable>
         ) : null}
@@ -219,11 +219,11 @@ const styles = themed(() => ({
   headRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   iconSquircle: { width: 42, height: 42 },
   logoMark: { alignItems: "center", justifyContent: "center" },
-  eyebrow: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.8, color: colors.muted, textTransform: "uppercase" },
-  brand: { fontFamily: fonts.displayBold, fontSize: 18, lineHeight: 22, letterSpacing: -0.2, color: "#FFFFFF" },
+  eyebrow: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 2, color: colors.gold, textTransform: "uppercase" },
+  brand: { fontFamily: fonts.displayBold, fontSize: 19, lineHeight: 23, letterSpacing: 0.1, color: colors.ink },
   profileWrap: { height: 42, maxWidth: 124 },
   profileContent: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12 },
-  profileText: { fontFamily: fonts.semibold, fontSize: 12.5, color: "#FFFFFF" },
+  profileText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.goldBright },
   badge: {
     position: "absolute",
     top: -3,
@@ -238,7 +238,7 @@ const styles = themed(() => ({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.45)",
   },
-  badgeText: { fontFamily: fonts.bold, fontSize: 10, color: "#FFFFFF" },
+  badgeText: { fontFamily: fonts.bold, fontSize: 10, color: colors.ink },
   pillsRow: { flexDirection: "row", gap: 8, marginTop: 10, alignItems: "center" },
   tickerWrap: { flex: 1, height: 40 },
   ticker: {
@@ -249,8 +249,8 @@ const styles = themed(() => ({
     gap: 6,
     paddingHorizontal: 12,
   },
-  tickerLabel: { fontFamily: fonts.medium, fontSize: 11, color: colors.muted },
-  tickerPrice: { fontFamily: fonts.bold, fontSize: 13.5, color: "#FFFFFF", letterSpacing: -0.2, flexShrink: 1, fontVariant: ["tabular-nums"] },
+  tickerLabel: { fontFamily: fonts.semibold, fontSize: 11, color: colors.gold },
+  tickerPrice: { fontFamily: fonts.bold, fontSize: 13.5, color: colors.ink, letterSpacing: -0.2, flexShrink: 1, fontVariant: ["tabular-nums"] },
   tickerArrow: { fontFamily: fonts.bold, fontSize: 9 },
   tickSeg: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, flex: 1, justifyContent: "center" },
   tickDivider: { width: 1, height: 16, backgroundColor: colors.divider, marginHorizontal: 2 },
@@ -263,9 +263,9 @@ const styles = themed(() => ({
     gap: 6,
   },
   balanceLabel: { fontFamily: fonts.semibold, fontSize: 11, color: colors.muted, letterSpacing: 0.3 },
-  balanceGrams: { fontFamily: fonts.displayBold, fontSize: 14.5, color: "#FFFFFF" },
-  balanceInr: { flex: 1, textAlign: "right", fontFamily: fonts.semibold, fontSize: 12.5, color: "#FFFFFF" },
-  screenTitle: { fontFamily: fonts.displayBold, fontSize: 27, letterSpacing: -0.3, color: "#FFFFFF" },
+  balanceGrams: { fontFamily: fonts.displayBold, fontSize: 14.5, color: colors.goldBright },
+  balanceInr: { flex: 1, textAlign: "right", fontFamily: fonts.semibold, fontSize: 12.5, color: colors.ink },
+  screenTitle: { fontFamily: fonts.displayBold, fontSize: 27, letterSpacing: -0.2, color: colors.ink },
   screenSub: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, marginTop: 2 },
   header: { backgroundColor: "transparent", paddingHorizontal: 16, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider },
 }));

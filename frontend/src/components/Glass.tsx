@@ -7,11 +7,11 @@ import { colors, themed } from "@/src/theme";
 export type GlassLayer = 1 | 2 | "2deep" | 3 | "3active";
 
 function layerTokens(layer: GlassLayer) {
-  if (layer === 1) return { bg: colors.layer1FillB, border: colors.layer1Border, topLine: "rgba(255,255,255,0.34)" };
-  if (layer === "2deep") return { bg: colors.layer2DeepFill, border: colors.layer2DeepBorder, topLine: "rgba(255,255,255,0.16)" };
-  if (layer === "3active") return { bg: colors.layer3ActiveFill, border: colors.layer3ActiveBorder, topLine: "rgba(255,255,255,0.52)" };
-  if (layer === 3) return { bg: colors.layer3Fill, border: colors.layer3Border, topLine: "rgba(255,255,255,0.32)" };
-  return { bg: colors.layer2FillB, border: colors.layer2Border, topLine: "rgba(255,255,255,0.28)" };
+  if (layer === 1) return { bg: colors.layer1FillB, border: colors.layer1Border, topLine: colors.rimLight };
+  if (layer === "2deep") return { bg: colors.layer2DeepFill, border: colors.layer2DeepBorder, topLine: colors.goldHairSoft };
+  if (layer === "3active") return { bg: colors.layer3ActiveFill, border: colors.layer3ActiveBorder, topLine: colors.rimLight };
+  if (layer === 3) return { bg: colors.layer3Fill, border: colors.layer3Border, topLine: colors.goldHair };
+  return { bg: colors.layer2FillB, border: colors.layer2Border, topLine: colors.goldHair };
 }
 
 /**
@@ -123,10 +123,10 @@ const styles = themed(() => ({
   },
   topCatchlight: {
     position: "absolute",
-    left: 16,
-    right: 16,
+    left: 22,
+    right: 22,
     top: 0,
-    height: StyleSheet.hairlineWidth,
+    height: 1,
   },
   inner: {
     flex: 1,

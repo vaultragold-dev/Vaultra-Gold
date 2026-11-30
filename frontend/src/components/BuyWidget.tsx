@@ -7,7 +7,7 @@ import Animated, { ZoomIn } from "react-native-reanimated";
 import { api } from "@/src/api";
 import { LiquidGlass } from "@/src/components/Glass";
 import { useToast } from "@/src/components/Toast";
-import { Button, Row, Sheet } from "@/src/components/ui";
+import { Button, GoldFill, Row, Sheet } from "@/src/components/ui";
 import { grams, inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
@@ -109,11 +109,11 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
       {/* Metal Toggle */}
       <View style={styles.toggleRow} testID="metal-toggle">
         <Pressable style={[styles.toggleBtn, metal === "gold" && styles.toggleActive]} onPress={() => { setMetal("gold"); setQuote(null); }} testID="toggle-gold">
-          <Coins size={14} color="#FFFFFF" strokeWidth={1.8} />
+          <Coins size={14} color={colors.gold} strokeWidth={1.8} />
           <Text style={[styles.toggleText, metal === "gold" && styles.toggleActiveText]}>Gold (24K)</Text>
         </Pressable>
         <Pressable style={[styles.toggleBtn, metal === "silver" && styles.toggleSilverActive]} onPress={() => { setMetal("silver"); setQuote(null); }} testID="toggle-silver">
-          <Coins size={14} color="#FFFFFF" strokeWidth={1.8} />
+          <Coins size={14} color={colors.gold} strokeWidth={1.8} />
           <Text style={[styles.toggleText, metal === "silver" && styles.toggleActiveText]}>Silver</Text>
         </Pressable>
       </View>
@@ -125,7 +125,7 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
           <Text style={[styles.modeText, mode === "rupees" && styles.modeActiveText]}>Buy in Rupees (₹)</Text>
         </Pressable>
         <Pressable style={[styles.modeBtn, mode === "grams" && styles.modeActive]} onPress={() => setMode("grams")} testID="buy-mode-grams">
-          <Scale size={14} color="#FFFFFF" strokeWidth={1.8} />
+          <Scale size={14} color={colors.gold} strokeWidth={1.8} />
           <Text style={[styles.modeText, mode === "grams" && styles.modeActiveText]}>Buy in Grams (g)</Text>
         </Pressable>
       </View>
@@ -170,6 +170,7 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
       ) : null}
       <Pressable testID="buy-proceed-button" disabled={paused} onPress={proceedToBuy} style={({ pressed }) => [styles.ctaWrap, paused && { opacity: 0.45 }, pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }]}>
         <View style={styles.cta}>
+          <GoldFill radius={16} />
           <Text style={styles.ctaText} testID="buy-proceed-text">{price?.offline ? "Rates paused" : paused ? "Booking paused" : `Proceed to Buy ${metalLabel}  →`}</Text>
         </View>
       </Pressable>
@@ -198,7 +199,7 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
         ) : lastTxn ? (
           <View style={styles.center}>
             <Animated.View entering={ZoomIn.springify()} style={styles.successIcon}>
-              <Check size={34} color="#FFFFFF" strokeWidth={3} />
+              <Check size={34} color={colors.onGold} strokeWidth={3} />
             </Animated.View>
             <Text style={styles.procTitle}>{metalLabel} added to your vault!</Text>
             <Text style={styles.successGrams}>+{grams(lastTxn.grams)}</Text>
@@ -223,50 +224,50 @@ const styles = themed(() => ({
   outerPad: { padding: 10 },
   innerCard: { paddingBottom: 2 },
   head: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", padding: 14, gap: 8 },
-  headLabel: { fontFamily: fonts.bold, fontSize: 10, color: colors.muted, letterSpacing: 1.4 },
-  headRate: { fontFamily: fonts.displayBold, fontSize: 30, color: "#FFFFFF", letterSpacing: -0.4, marginTop: 3 },
+  headLabel: { fontFamily: fonts.bold, fontSize: 10, color: colors.gold, letterSpacing: 1.6 },
+  headRate: { fontFamily: fonts.displayBold, fontSize: 32, color: colors.goldBright, letterSpacing: -0.4, marginTop: 4 },
   perG: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted },
   gstNote: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 3 },
   toggleRow: { flexDirection: "row", gap: 8, paddingHorizontal: 14, marginBottom: 10 },
   toggleBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: 14, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
   toggleActive: { borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },
   toggleSilverActive: { borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },
-  toggleText: { fontFamily: fonts.semibold, fontSize: 13, color: "rgba(255,255,255,0.78)" },
-  toggleActiveText: { color: "#FFFFFF", fontFamily: fonts.bold },
+  toggleText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted },
+  toggleActiveText: { color: colors.goldBright, fontFamily: fonts.bold },
   modeRow: { flexDirection: "row", gap: 8, paddingHorizontal: 14 },
   modeBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: 14, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
   modeActive: { borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },
-  modeLabel: { fontFamily: fonts.bold, fontSize: 14, color: "#FFFFFF" },
-  modeText: { fontFamily: fonts.medium, fontSize: 12.5, color: "rgba(255,255,255,0.78)" },
-  modeActiveText: { color: "#FFFFFF", fontFamily: fonts.bold },
+  modeLabel: { fontFamily: fonts.bold, fontSize: 14, color: colors.gold },
+  modeText: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.muted },
+  modeActiveText: { color: colors.goldBright, fontFamily: fonts.bold },
   inputRow: { flexDirection: "row", alignItems: "center", marginHorizontal: 14, marginTop: 12, borderRadius: 16, borderWidth: 1, borderColor: colors.layer2DeepBorder, backgroundColor: colors.layer2DeepFill, height: 60, paddingHorizontal: 14 },
-  rupeeSign: { fontFamily: fonts.displayBold, fontSize: 24, color: "#FFFFFF", marginRight: 6 },
-  input: { flex: 1, minWidth: 0, fontFamily: fonts.displayBold, fontSize: 28, color: "#FFFFFF", letterSpacing: -0.2 },
+  rupeeSign: { fontFamily: fonts.displayBold, fontSize: 24, color: colors.gold, marginRight: 6 },
+  input: { flex: 1, minWidth: 0, fontFamily: fonts.displayBold, fontSize: 28, color: colors.ink, letterSpacing: -0.2 },
   equiv: { alignItems: "flex-end" },
   eqLabel: { fontFamily: fonts.medium, fontSize: 10.5, color: colors.muted, letterSpacing: 0.3 },
-  eqVal: { fontFamily: fonts.displayBold, fontSize: 17, color: "#FFFFFF" },
+  eqVal: { fontFamily: fonts.displayBold, fontSize: 17, color: colors.goldBright },
   quickRow: { flexDirection: "row", gap: 8, paddingHorizontal: 14, marginTop: 10 },
   chip: { flex: 1, height: 34, borderRadius: 12, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill, alignItems: "center", justifyContent: "center" },
   chipActive: { borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },
-  chipText: { fontFamily: fonts.semibold, fontSize: 12, color: "#FFFFFF" },
+  chipText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.ink },
   breakdown: { marginHorizontal: 14, marginTop: 12, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: colors.layer2DeepFill, borderRadius: 16, borderWidth: 1, borderColor: colors.layer2DeepBorder },
   row: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 3 },
   bk: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted },
-  bkr: { fontFamily: fonts.semibold, fontSize: 13, color: "#FFFFFF" },
+  bkr: { fontFamily: fonts.semibold, fontSize: 13, color: colors.ink },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.divider, marginVertical: 6 },
-  total: { fontFamily: fonts.bold, fontSize: 14.5, color: "#FFFFFF" },
-  totalR: { fontFamily: fonts.displayBold, fontSize: 19, color: "#FFFFFF" },
+  total: { fontFamily: fonts.bold, fontSize: 14.5, color: colors.ink },
+  totalR: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.goldBright },
   ctaWrap: { marginHorizontal: 14, marginVertical: 14, borderRadius: 16, overflow: "hidden" },
-  cta: { height: 50, borderRadius: 16, backgroundColor: colors.layer3ActiveFill, borderWidth: 1, borderColor: colors.layer3ActiveBorder, alignItems: "center", justifyContent: "center" },
-  ctaText: { fontFamily: fonts.bold, fontSize: 15, color: "#FFFFFF", letterSpacing: 0.2 },
+  cta: { height: 54, borderRadius: 16, backgroundColor: colors.gold, overflow: "hidden", alignItems: "center", justifyContent: "center" },
+  ctaText: { fontFamily: fonts.bold, fontSize: 15.5, color: colors.onGold, letterSpacing: 0.3 },
   payBox: { backgroundColor: colors.brandTertiary, borderRadius: 18, padding: 16, marginBottom: 16, alignItems: "center" },
   payLabel: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
-  payGrams: { fontFamily: fonts.displayBold, fontSize: 27, color: colors.onBrandTertiary, marginTop: 4 },
+  payGrams: { fontFamily: fonts.displayBold, fontSize: 27, color: colors.goldBright, marginTop: 4 },
   payRate: { fontFamily: fonts.medium, fontSize: 13, color: colors.onBrandTertiary },
   payNote: { fontFamily: fonts.regular, fontSize: 11, color: colors.muted, textAlign: "center", marginTop: 12 },
   center: { alignItems: "center", paddingVertical: 24 },
   procTitle: { fontFamily: fonts.bold, fontSize: 18, color: colors.onSurface, marginTop: 16 },
   procSub: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, marginTop: 4 },
-  successIcon: { width: 80, height: 80, borderRadius: 40, backgroundColor: colors.success, alignItems: "center", justifyContent: "center" },
-  successGrams: { fontFamily: fonts.black, fontSize: 34, color: colors.brandSecondary, letterSpacing: -1, marginTop: 4 },
+  successIcon: { width: 80, height: 80, borderRadius: 40, backgroundColor: colors.gold, alignItems: "center", justifyContent: "center" },
+  successGrams: { fontFamily: fonts.displayBold, fontSize: 36, color: colors.goldBright, letterSpacing: -0.5, marginTop: 4 },
 }));

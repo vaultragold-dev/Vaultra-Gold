@@ -76,7 +76,7 @@ export function ProductCard({ p, width, onRedeem }: { p: Product; width: number;
             </Text>
           </View>
           <View style={styles.cta}>
-            {width >= 190 ? <Coins size={13} color="#FFFFFF" strokeWidth={1.8} /> : null}
+            {width >= 190 ? <Coins size={13} color={colors.gold} strokeWidth={1.8} /> : null}
             <Text style={styles.ctaText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
               View Details →
             </Text>
@@ -164,7 +164,7 @@ export function RedeemSheet({ target, onClose }: { target: Target | null; onClos
           ) : bal < need ? (
             <Button title={`Add ${grams(need - bal)} more gold`} variant="outline" onPress={() => { close(); router.push("/"); }} testID="redeem-buy-more-button" />
           ) : (
-            <Button title="Confirm Redemption" loading={busy} onPress={confirm} icon={<Store size={18} color={colors.onBrandPrimary} />} testID="redeem-confirm-button" />
+            <Button title="Confirm Redemption" loading={busy} onPress={confirm} icon={<Store size={18} color={colors.onGold} />} testID="redeem-confirm-button" />
           )}
         </View>
       )}
@@ -204,13 +204,13 @@ const styles = themed(() => ({
     paddingHorizontal: 7,
     paddingVertical: 2.5,
   },
-  weightBadgeText: { fontFamily: fonts.bold, fontSize: 9.5, color: "#FFFFFF", letterSpacing: 0.2 },
+  weightBadgeText: { fontFamily: fonts.bold, fontSize: 9.5, color: colors.ink, letterSpacing: 0.2 },
   body2: { paddingHorizontal: 8, paddingTop: 10, paddingBottom: 6, flex: 1 },
   name: { fontFamily: fonts.displayBold, fontSize: 14.5, lineHeight: 19, height: 38, color: colors.onSurface, letterSpacing: -0.1 },
   meta: { fontFamily: fonts.medium, fontSize: 10.5, lineHeight: 15, color: colors.muted, marginTop: 3 },
   valueRow: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", marginTop: 8, marginBottom: 10, gap: 4 },
   valueLabel: { fontFamily: fonts.medium, fontSize: 10.5, color: colors.muted },
-  value: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 16, color: colors.onSurface, textAlign: "right", letterSpacing: -0.2 },
+  value: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 16, color: colors.goldBright, textAlign: "right", letterSpacing: -0.2 },
   cta: {
     marginTop: "auto",
     flexDirection: "row",
@@ -224,7 +224,7 @@ const styles = themed(() => ({
     borderWidth: 1,
     borderColor: colors.layer3ActiveBorder,
   },
-  ctaText: { flexShrink: 1, fontFamily: fonts.semibold, fontSize: 11.5, letterSpacing: -0.1, color: "#FFFFFF", textAlign: "center" },
+  ctaText: { flexShrink: 1, fontFamily: fonts.semibold, fontSize: 11.5, letterSpacing: -0.1, color: colors.ink, textAlign: "center" },
   itemRow: { flexDirection: "row", gap: 12, alignItems: "center", marginBottom: 12 },
   itemIcon: { width: 48, height: 48, borderRadius: 14, backgroundColor: colors.brandTertiary, alignItems: "center", justifyContent: "center" },
   itemName: { fontFamily: fonts.bold, fontSize: 16, color: colors.onSurface },
