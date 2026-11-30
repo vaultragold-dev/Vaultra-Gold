@@ -52,6 +52,11 @@ module.exports = ({ config }) => {
   // Android 12+ / iOS from flashing a small native logo splash before the app's own splash.
   const blankSplash = "./assets/images/splash-blank.png";
 
+  // Push notifications: the cloud build drops the shop's google-services.json into tenant-assets (and sets push: true)
+  // only when the shop has connected its own Firebase project. Without it the app is built exactly as before.
+  // Android only for now: the Android build job sets VAULTRA_PUSH_ANDROID=1, so iOS builds are not changed at all.
+  const push = process.env.VAULTRA_PUSH_ANDROID === "1" && !!t.push && fs.existsSync(path.join(__dirname, "tenant-assets", "google-services.json"));
+
   const plugins = (common.plugins || []).map((p) => {
     if (Array.isArray(p) && p[0] === "expo-splash-screen") {
       return [
@@ -85,13 +90,14 @@ module.exports = ({ config }) => {
     android: {
       ...common.android,
       package: t.packageName || t.bundleId || common.android?.package,
+      ...(push ? { googleServicesFile: "./tenant-assets/google-services.json" } : {}),
       adaptiveIcon: {
         ...common.android?.adaptiveIcon,
         foregroundImage: asset("adaptive-icon.png", common.android?.adaptiveIcon?.foregroundImage),
         backgroundColor: iconBg,
       },
     },
-    plugins,
-    extra: { ...common.extra, tenant: { tenantId: t.tenantId, appName: t.appName, versionCode } },
+    plugins: push ? [...plugins, ["expo-notifications", { color: (t.theme && t.theme.primaryColor) || "#D4AF37" }]] : plugins,
+    extra: { ...common.extra, tenant: { tenantId: t.tenantId, appName: t.appName, versionCode, push } },
   };
 };

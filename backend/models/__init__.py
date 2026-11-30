@@ -344,6 +344,7 @@ class Notification(Base):
     message = Column(Text, default="")
     type = Column(String(30), default="general")
     read = Column(Boolean, default=False)
+    pushed_at = Column(DateTime(timezone=True), nullable=True)  # when the push worker picked it up (null = not yet)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
     customer = relationship("Customer", back_populates="notifications")
@@ -459,6 +460,18 @@ class ShopPayment(Base):
     note = Column(Text, default="")
     created_by = Column(String(120), default="")
     created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class PushDevice(Base):
+    """A phone that allowed notifications. The token is issued by the shop's own Firebase project."""
+    __tablename__ = "push_devices"
+    id = Column(String, primary_key=True, default=gen_uuid)
+    customer_id = Column(String, nullable=False, index=True)
+    jeweller_id = Column(String, nullable=False, index=True)
+    token = Column(String(400), nullable=False, unique=True)
+    platform = Column(String(10), default="android")
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+    updated_at = Column(DateTime(timezone=True), default=utcnow)
 
 
 class Announcement(Base):

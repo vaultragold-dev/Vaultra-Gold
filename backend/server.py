@@ -18,6 +18,7 @@ from html import escape as html_escape
 import white_label as wl
 import kyc_cashfree as ks
 import invoicing as inv
+import push_fcm as push
 import store_signing as ss
 import bcrypt, jwt
 
@@ -28,7 +29,7 @@ from database import get_db, init_db, AsyncSessionLocal
 from models import (
     Jeweller, Customer, OtpChallenge, Transaction, Order, PoolAccumulator,
     PoolContribution, BifurcationInvoice, Product, Pickup, SIP, Alert, Goal,
-    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck, Announcement
+    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck, Announcement, PushDevice
 )
 
 JWT_SECRET = os.environ['JWT_SECRET']
@@ -1482,6 +1483,7 @@ async def delete_me(
             f"Cannot delete account with active balance ({round(gold, 4)}g gold, {round(silver, 4)}g silver, ₹{round(wallet, 2)} cash). Please sell, gift, or redeem your holdings first."
         )
 
+    await db.execute(delete(PushDevice).where(PushDevice.customer_id == customer.id))
     sips_result = await db.execute(select(SIP).where(SIP.customer_id == customer.id, SIP.status == "active"))
     for s in sips_result.scalars().all():
         s.status = "cancelled"
@@ -3458,6 +3460,7 @@ async def _delete_customers(db, where_sql: str, params: dict):
         "DELETE FROM pool_contributions WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
         "DELETE FROM pickups WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
         "DELETE FROM notifications WHERE customer_id = ANY(:ids)",
+        "DELETE FROM push_devices WHERE customer_id = ANY(:ids)",
         "DELETE FROM wallet_transactions WHERE customer_id = ANY(:ids)",
         "DELETE FROM gifts WHERE sender_id = ANY(:ids) OR recipient_id = ANY(:ids)",
         "DELETE FROM goals WHERE customer_id = ANY(:ids)",
@@ -3495,7 +3498,7 @@ async def master_delete_jeweller(jeweller_id: str, body: ShopDelete, admin: Mast
         "DELETE FROM quotes WHERE jeweller_id = :jid", "DELETE FROM otp_challenges WHERE jeweller_id = :jid",
         "DELETE FROM products WHERE jeweller_id = :jid", "DELETE FROM banners WHERE jeweller_id = :jid",
         "DELETE FROM faqs WHERE jeweller_id = :jid", "DELETE FROM shop_payments WHERE jeweller_id = :jid",
-        "DELETE FROM announcements WHERE jeweller_id = :jid",
+        "DELETE FROM announcements WHERE jeweller_id = :jid", "DELETE FROM push_devices WHERE jeweller_id = :jid",
         "DELETE FROM app_settings WHERE key LIKE '%' || :jid || '%'",
         "DELETE FROM jewellers WHERE id = :jid",
     ):
@@ -5006,6 +5009,215 @@ async def jp_dues(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncS
     return await _dues_detail(db, jeweller.id)
 
 
+# ═══════════════════ PUSH NOTIFICATIONS (each shop's own Firebase project) ═══════════════════
+# "push:<jeweller_id>" in app_settings holds the shop's Firebase service-account key (encrypted) and the
+# google-services.json that is baked into its Android app at build time. Every row added to the notifications table is
+# also pushed to that customer's phones by push_worker(), so no caller has to remember to send a push.
+PUSH_BATCH = 500
+
+
+def _app_package(j) -> str:
+    return j.bundle_id or wl.default_bundle_id(j.business_name)
+
+
+async def _push_sa(jid: str) -> Optional[dict]:
+    """Decrypted service-account key of a shop whose push is connected and switched on, or None."""
+    r = await _json_setting(f"push:{jid}")
+    if not r.get("enabled") or not r.get("sa_enc"):
+        return None
+    try:
+        return json.loads(_dec(r["sa_enc"]) or "null")
+    except ValueError:
+        return None
+
+
+async def _push_public(j, db) -> dict:
+    r = await _json_setting(f"push:{j.id}")
+    devices = (await db.execute(select(func.count()).select_from(PushDevice).where(PushDevice.jeweller_id == j.id))).scalar() or 0
+    return {"connected": bool(r.get("sa_enc")), "enabled": bool(r.get("enabled")), "project_id": r.get("project_id", ""),
+            "client_email": r.get("client_email", ""), "has_google_services": bool(r.get("google_services")),
+            "package_name": _app_package(j), "verified_at": r.get("verified_at"), "connected_at": r.get("connected_at"),
+            "last_error": r.get("last_error", ""), "devices": devices}
+
+
+@api.get("/jeweller/v3/push")
+async def jp_push(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    return await _push_public(jeweller, db)
+
+
+class PushConfigBody(BaseModel):
+    service_account_json: str = Field(default="", max_length=20000)  # empty = keep the saved key
+    google_services_json: str = Field(default="", max_length=60000)  # empty = keep the saved file
+    enabled: bool = True
+
+
+@api.put("/jeweller/v3/push")
+async def jp_push_save(body: PushConfigBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    cur = await _json_setting(f"push:{jeweller.id}")
+    rec = dict(cur)
+    try:
+        sa = push.parse_service_account(body.service_account_json) if body.service_account_json.strip() else None
+        gs_raw = body.google_services_json.strip() or cur.get("google_services", "")
+        gs = push.parse_google_services(gs_raw, _app_package(jeweller)) if gs_raw else None
+    except push.PushError as e:
+        raise HTTPException(400, str(e))
+    if not sa and not cur.get("sa_enc"):
+        raise HTTPException(400, "Upload the service account key (the private key file from Firebase)")
+    if not gs:
+        raise HTTPException(400, "Upload google-services.json for your Android app")
+    project = sa["project_id"] if sa else cur.get("project_id", "")
+    if gs["project_id"] != project:
+        raise HTTPException(400, f"The two files are from different Firebase projects ({project} and {gs['project_id']}). Download both from the same project.")
+    if sa:
+        try:
+            await push.check(sa)  # never save a key that cannot send
+        except push.PushError as e:
+            raise HTTPException(400, str(e))
+        rec |= {"sa_enc": _enc(json.dumps(sa)), "project_id": sa["project_id"], "client_email": sa["client_email"],
+                "verified_at": now_iso(), "connected_at": now_iso(), "last_error": ""}
+    rec |= {"google_services": gs_raw, "enabled": bool(body.enabled)}
+    await _setting(f"push:{jeweller.id}", json.dumps(rec))
+    await audit(db, "jeweller", jeweller, "push.config_saved", jeweller.id, {"project": project, "enabled": rec["enabled"]}, jeweller.id)
+    await db.commit()
+    return await _push_public(jeweller, db)
+
+
+@api.post("/jeweller/v3/push/disconnect")
+async def jp_push_disconnect(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    await _setting(f"push:{jeweller.id}", json.dumps({}))
+    await db.execute(delete(PushDevice).where(PushDevice.jeweller_id == jeweller.id))
+    await audit(db, "jeweller", jeweller, "push.disconnected", jeweller.id, {}, jeweller.id)
+    await db.commit()
+    return await _push_public(jeweller, db)
+
+
+class PushTestBody(BaseModel):
+    phone: str = Field(min_length=10, max_length=15)
+
+
+@api.post("/jeweller/v3/push/test")
+async def jp_push_test(body: PushTestBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Sends a real test notification to the phones of one of the shop's own customers (usually the owner's number)."""
+    sa = await _push_sa(jeweller.id)
+    if not sa:
+        raise HTTPException(400, "Connect Firebase and switch push on first")
+    c = (await db.execute(select(Customer).where(Customer.jeweller_id == jeweller.id, Customer.phone == norm_phone(body.phone)))).scalar_one_or_none()
+    devices = (await db.execute(select(PushDevice).where(PushDevice.customer_id == c.id))).scalars().all() if c else []
+    if not devices:
+        raise HTTPException(400, "No phone with this number is ready for notifications yet. Install the latest version of your app on it, "
+                                 "log in with this number and allow notifications, then try again.")
+    sent = 0
+    try:
+        for d in devices:
+            if await push.send(sa, d.token, jeweller.business_name, "Test notification: push is working on this phone.", {"type": "test"}) == "sent":
+                sent += 1
+            else:
+                await db.delete(d)
+    except push.PushError as e:
+        raise HTTPException(400, str(e))
+    finally:
+        await db.commit()
+    if not sent:
+        raise HTTPException(400, "This phone is no longer registered for notifications. Open the app on it once and try again.")
+    return {"ok": True, "message": f"Test notification sent to {sent} phone{'s' if sent != 1 else ''}"}
+
+
+class PushTokenBody(BaseModel):
+    token: str = Field(min_length=20, max_length=400)
+    platform: str = Field(default="android", pattern="^(android|ios)$")
+
+
+@api.post("/devices/push-token")
+async def device_push_token(body: PushTokenBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """The app calls this after login when notifications are allowed. A phone token belongs to whoever is logged in on it now."""
+    d = (await db.execute(select(PushDevice).where(PushDevice.token == body.token))).scalar_one_or_none()
+    if d:
+        d.customer_id, d.jeweller_id, d.platform, d.updated_at = customer.id, customer.jeweller_id, body.platform, now_utc()
+    else:
+        db.add(PushDevice(id=str(uuid.uuid4()), customer_id=customer.id, jeweller_id=customer.jeweller_id, token=body.token, platform=body.platform))
+    await db.commit()
+    return {"ok": True}
+
+
+@api.post("/devices/push-token/remove")
+async def device_push_token_remove(body: PushTokenBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """Called on logout so the next person using the phone does not get this customer's notifications."""
+    await db.execute(delete(PushDevice).where(PushDevice.token == body.token, PushDevice.customer_id == customer.id))
+    await db.commit()
+    return {"ok": True}
+
+
+@api.get("/tenant/{jid}/google-services.json")
+async def tenant_google_services(jid: str):
+    """Read by the app build to switch push on for this shop's app. The file is not secret: it ships inside every Android app."""
+    r = await _json_setting(f"push:{jid}")
+    if not r.get("enabled") or not r.get("sa_enc") or not r.get("google_services"):
+        raise HTTPException(404, "Push is not connected for this store")
+    return Response(r["google_services"], media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+async def _push_pending() -> int:
+    """Pushes notifications created in the last 15 minutes that have not been pushed yet. Rows are claimed with
+    SKIP LOCKED and marked before sending, so several server processes never send the same one twice."""
+    async with AsyncSessionLocal() as db:
+        if not (await db.execute(select(PushDevice.id).limit(1))).first():
+            return 0  # no phone has registered yet: nothing to do
+        rows = (await db.execute(
+            select(Notification, Customer.jeweller_id).join(Customer, Customer.id == Notification.customer_id)
+            .where(Notification.pushed_at.is_(None), Notification.created_at >= now_utc() - timedelta(minutes=15))
+            .order_by(Notification.created_at).limit(PUSH_BATCH).with_for_update(skip_locked=True, of=Notification))).all()
+        if not rows:
+            return 0
+        jobs = [(n.id, n.customer_id, jid, n.title, n.message or "", n.type or "general") for n, jid in rows]
+        for n, _ in rows:
+            n.pushed_at = now_utc()
+        devices = {}
+        for d in (await db.execute(select(PushDevice).where(PushDevice.customer_id.in_({j[1] for j in jobs})))).scalars().all():
+            devices.setdefault(d.customer_id, []).append(d.token)
+        await db.commit()
+
+    keys = {jid: await _push_sa(jid) for jid in {j[2] for j in jobs if j[1] in devices}}
+    gone, failed = set(), {}
+    sem = asyncio.Semaphore(20)
+
+    async def one(client, job, token):
+        nid, _, jid, title, message, ntype = job
+        if not keys.get(jid) or jid in failed:
+            return
+        async with sem:
+            try:
+                if await push.send(keys[jid], token, title, message, {"type": ntype, "notification_id": nid}, client=client) == "gone":
+                    gone.add(token)
+            except push.PushError as e:
+                if e.code in ("auth", "forbidden"):
+                    failed[jid] = str(e)  # stop trying this shop's key in this batch and show the reason in its panel
+                else:
+                    logger.warning(f"Push to a phone of shop {jid} failed: {str(e)[:160]}")
+
+    async with httpx.AsyncClient(timeout=20) as client:
+        await asyncio.gather(*(one(client, job, tok) for job in jobs for tok in devices.get(job[1], [])))
+
+    async with AsyncSessionLocal() as db:
+        if gone:
+            await db.execute(delete(PushDevice).where(PushDevice.token.in_(gone)))
+            await db.commit()
+    for jid, reason in failed.items():
+        rec = await _json_setting(f"push:{jid}")
+        rec["last_error"] = reason[:300]
+        await _setting(f"push:{jid}", json.dumps(rec))
+    return len(jobs)
+
+
+async def push_worker():
+    while True:
+        try:
+            n = await _push_pending()
+        except Exception as e:
+            logger.warning(f"Push worker error: {type(e).__name__}: {str(e)[:200]}")
+            n = 0
+        await asyncio.sleep(0.5 if n >= PUSH_BATCH else 5)
+
+
 # ═══════════════════ INVOICES, E-MAIL & MESSAGES ═══════════════════════════════
 # Tax invoices are issued by the shop: its legal name, address and GSTIN, its own number series, and its own mailbox as
 # the sender. Per-shop records live in app_settings: "inv:<jeweller_id>" (invoice details), "mail:<jeweller_id>" (SMTP
@@ -6332,6 +6544,7 @@ async def startup():
         RATE_FEED["source"] = "offline"  # never quote demo prices before the live feed answers
     asyncio.create_task(price_loop())
     asyncio.create_task(sip_scheduler())
+    asyncio.create_task(push_worker())
     logger.info("Vaultra DigiGold v2.0 started with PostgreSQL")
 
 

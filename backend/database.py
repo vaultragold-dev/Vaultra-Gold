@@ -68,5 +68,6 @@ async def init_db():
             "ALTER TABLE sips ADD COLUMN IF NOT EXISTS last_run TIMESTAMP WITH TIME ZONE",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS store_creds_key VARCHAR(40) DEFAULT ''",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS app_build_number INTEGER DEFAULT 0",
+            "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pushed_at TIMESTAMP WITH TIME ZONE",
         ):
             await conn.execute(text(stmt))

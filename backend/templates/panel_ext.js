@@ -593,3 +593,50 @@ async function billEmail(id, current) {
   if (!isEmail(to)) return toast('Enter a valid e-mail address', true);
   try { const r = await api(`/jeweller/v3/orders/${id}/invoice/email`, { method: 'POST', body: { to: to.trim() } }); toast(r.message); const el = $('#bill-mail-state'); if (el) el.textContent = `E-mailed to ${r.invoice_email.to} · ${dt(r.invoice_email.at)}`; } catch (e) { toast(e.message, true); }
 }
+
+/* ── Push Notifications (shop): connect the shop's own Firebase project ── */
+async function loadPush() { try { S.push = await api('/jeweller/v3/push'); } catch (e) { toast(e.message, true); } if (S.tab === 'push') render(); }
+function vPush() {
+  const head = `<div class="page-head"><div><h2>Push Notifications</h2><p>Messages and alerts pop up on your customers' phones, sent from your own Firebase project under your app's name.</p></div></div>`;
+  const p = S.push; if (!p) return head + loading;
+  const step = (n, t, body) => `<div class="card pad section"><div style="display:flex;gap:12px;align-items:flex-start"><div style="min-width:28px;height:28px;border-radius:14px;background:var(--ink,#111);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">${n}</div><div style="flex:1;min-width:0"><h3 style="margin:2px 0 8px">${t}</h3>${body}</div></div></div>`;
+  const pkg = `<code style="user-select:all">${esc(p.package_name)}</code> <button class="btn sm" onclick="copyText('${esc(p.package_name)}')">${icon('copy')} Copy</button>`;
+  const status = p.connected
+    ? `<div class="card pad section" data-testid="push-status"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
+        <div><h3 class="card-t" style="margin:0">${p.enabled ? '<span class="badge green">Connected</span>' : '<span class="badge amber">Connected · switched off</span>'} Firebase project <code>${esc(p.project_id)}</code></h3>
+          <div class="sub" style="margin-top:6px">${p.devices} phone${p.devices === 1 ? '' : 's'} ready to receive notifications${p.devices ? '' : ' — phones appear here after customers install an app version built after connecting'}</div>
+          ${p.last_error ? `<div class="sub" style="margin-top:6px;color:#B91C1C">Last problem: ${esc(p.last_error)}</div>` : ''}</div>
+        <div style="display:flex;gap:8px"><button class="btn sm" onclick="pushToggle(${p.enabled ? 'false' : 'true'})">${p.enabled ? 'Switch off' : 'Switch on'}</button><button class="btn sm danger" onclick="pushDisconnect()">Disconnect</button></div></div></div>`
+    : `<div class="card pad section" data-testid="push-status"><h3 class="card-t" style="margin:0"><span class="badge red">Not connected</span> Customers see messages only when they open the app</h3>
+        <div class="sub" style="margin-top:6px">Connect your own free Firebase project below (about 10 minutes, one time) to send notifications to their phones.</div></div>`;
+  return head + status
+    + step(1, 'Create your Firebase project', `<p class="sub" style="margin-top:0">Sign in with your shop's Google account and create a project (it is free). Google Analytics is not needed.</p><a class="btn primary" href="https://console.firebase.google.com/" target="_blank" rel="noopener">Open Firebase Console ↗</a>`)
+    + step(2, 'Add your Android app and download google-services.json', `<p class="sub" style="margin-top:0">In the project click <b>Add app → Android</b> and enter this package name exactly: ${pkg}</p><p class="sub">Then download <b>google-services.json</b>. You can skip the remaining steps Firebase shows.</p>`)
+    + step(3, 'Download the private key', `<p class="sub" style="margin-top:0">In Firebase open <b>Project settings → Service accounts</b> and click <b>Generate new private key</b>. A .json file is downloaded. Keep it private: it lets anyone send notifications to your customers.</p>`)
+    + step(4, 'Upload both files', `<div class="grid g2">
+        <div class="field"><label>google-services.json ${p.has_google_services ? '<span class="sub">(saved — choose a file only to replace it)</span>' : ''}</label><input class="input" type="file" id="push_gs" accept=".json,application/json" style="padding-top:8px"></div>
+        <div class="field"><label>Private key file ${p.connected ? '<span class="sub">(saved — choose a file only to replace it)</span>' : ''}</label><input class="input" type="file" id="push_sa" accept=".json,application/json" style="padding-top:8px"></div></div>
+      <button class="btn primary" id="push-save" style="margin-top:12px" onclick="pushSave()">${p.connected ? 'Save changes' : 'Connect Firebase'}</button>
+      <div class="sub" style="margin-top:8px">We check the key with Google before saving it.</div>`)
+    + step(5, 'Get a new app build', `<p class="sub" style="margin-top:0">Notifications work in app versions built <b>after</b> you connect. Ask the platform team for a new build of your app and publish it. Customers who update the app and allow notifications will then receive them.</p>`)
+    + step(6, 'Send a test', `<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" id="push_test" placeholder="10-digit mobile number logged in on the phone" maxlength="10" data-fmt="phone" style="max-width:320px"><button class="btn" onclick="pushTest()" ${p.connected && p.enabled ? '' : 'disabled'}>Send test notification</button></div>
+      <div class="sub" style="margin-top:6px">Use a number that is logged in to the new app version on a phone with notifications allowed.</div>`);
+}
+const readFileText = (id) => new Promise((res) => { const f = $('#' + id)?.files?.[0]; if (!f) return res(''); const r = new FileReader(); r.onload = () => res(String(r.result || '')); r.onerror = () => res(''); r.readAsText(f); });
+async function pushSave() {
+  const [gs, sa] = await Promise.all([readFileText('push_gs'), readFileText('push_sa')]);
+  if (!S.push.connected && (!gs || !sa)) return toast('Choose both files first', true);
+  if (S.push.connected && !gs && !sa) return toast('Choose a file to replace', true);
+  const b = $('#push-save'); b.disabled = true; b.textContent = 'Checking with Google…';
+  try { S.push = await api('/jeweller/v3/push', { method: 'PUT', body: { google_services_json: gs, service_account_json: sa, enabled: true } }); toast('Firebase connected'); render(); }
+  catch (e) { toast(e.message, true); b.disabled = false; b.textContent = S.push.connected ? 'Save changes' : 'Connect Firebase'; }
+}
+async function pushToggle(on) { try { S.push = await api('/jeweller/v3/push', { method: 'PUT', body: { enabled: on } }); toast(on ? 'Push switched on' : 'Push switched off'); render(); } catch (e) { toast(e.message, true); } }
+async function pushDisconnect() {
+  if (!confirm('Disconnect Firebase? Customers will stop getting notifications on their phones.')) return;
+  try { S.push = await api('/jeweller/v3/push/disconnect', { method: 'POST' }); toast('Firebase disconnected'); render(); } catch (e) { toast(e.message, true); }
+}
+async function pushTest() {
+  const phone = ($('#push_test').value || '').trim(); if (!isPhone10(phone)) return toast('Enter the 10-digit mobile number', true);
+  try { const r = await api('/jeweller/v3/push/test', { method: 'POST', body: { phone } }); toast(r.message); loadPush(); } catch (e) { toast(e.message, true); }
+}

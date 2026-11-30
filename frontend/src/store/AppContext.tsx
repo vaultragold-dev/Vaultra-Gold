@@ -6,6 +6,7 @@ import { storage } from "@/src/utils/storage";
 import { TENANT_NAME, TENANT_PHONE } from "@/src/format";
 import { LOCKED_TENANT_ID, tenantConfig, type TenantTheme } from "@/src/tenantConfig";
 import { applyBrandTheme } from "@/src/theme";
+import { registerPush, unregisterPush } from "@/src/push";
 
 export const DEFAULT_TENANT = "demo-jeweller-001";
 // Branded builds identify themselves on the very first request
@@ -143,6 +144,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       hits.forEach((a) => inFlight.current.delete(a.id));
     });
   }, [price, alerts, token, tenant, reloadAlerts]);
+
+  // Branded builds with push connected: register this phone once the customer is logged in
+  useEffect(() => {
+    if (token && user?.id) registerPush();
+  }, [token, user?.id]);
 
   const refresh = useCallback(async () => {
     try {
@@ -324,6 +330,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
+    await unregisterPush();
     setToken("user", null);
     await storage.secureRemove(TOKEN_KEY);
     setTok(null);

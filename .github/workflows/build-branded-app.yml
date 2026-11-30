@@ -191,6 +191,22 @@ jobs:
               # Full-screen poster for the in-app splash (uploaded splash image), else the square splash
               full = "assets/splash-original.png" if "assets/splash-original.png" in zf.namelist() else "assets/splash.png"
               Path("frontend/assets/images/splash-full.png").write_bytes(zf.read(full))
+
+          # Push notifications: only when the shop has connected its own Firebase project (Shop panel -> Push Notifications).
+          # The file must be for this exact package name, otherwise the Android build would fail.
+          try:
+              gr = requests.get(f"{base_url}/api/tenant/{j.id}/google-services.json", timeout=10)
+              pkg = cfg.get("packageName") or cfg.get("bundleId") or j.bundle_id
+              names = [((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name") for c in (gr.json().get("client") or [])] if gr.status_code == 200 else []
+              if pkg in names:
+                  (assets_dir / "google-services.json").write_text(gr.text, encoding="utf-8")
+                  cfg["push"] = True
+                  Path("frontend/tenant.config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+                  print("Push notifications: ON (google-services.json for", pkg, ")")
+              else:
+                  print("Push notifications: off (shop has not connected Firebase for", pkg, ")")
+          except Exception as e:
+              print(f"Push notifications: off ({e})")
           print("Successfully generated white-label branding for:", j.app_name, j.bundle_id, "versionCode", cfg["versionCode"])
           EOF
 
@@ -250,6 +266,7 @@ jobs:
         env:
           EXPO_PUBLIC_BACKEND_URL: ${{ inputs.api_base_url }}
           APP_VERSION_CODE: ${{ inputs.version_code }}
+          VAULTRA_PUSH_ANDROID: "1"  # app.config.js adds Firebase push only in the Android build, and only if the shop connected it
         run: npx --yes expo prebuild --platform android --clean --no-install
 
       # Release builds are signed with the jeweller's UPLOAD keystore. Expo's template signs "release" with the
