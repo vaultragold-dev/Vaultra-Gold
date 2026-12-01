@@ -10,7 +10,7 @@ import { useToast } from "@/src/components/Toast";
 import { Button, GoldFill, Row, Sheet } from "@/src/components/ui";
 import { grams, inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, radius, themed } from "@/src/theme";
+import { colors, fonts, radius, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 const QUICK = [500, 1000, 2000, 5000];
 
@@ -262,7 +262,7 @@ const styles = themed(() => ({
   total: { fontFamily: fonts.bold, fontSize: 14.5, color: colors.ink },
   totalR: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.goldBright },
   ctaWrap: { marginHorizontal: 14, marginVertical: 14, borderRadius: 16, overflow: "hidden" },
-  cta: { height: 54, borderRadius: 16, backgroundColor: colors.gold, overflow: "hidden", alignItems: "center", justifyContent: "center" },
+  cta: { height: 54, borderRadius: 16, backgroundColor: slateOr("transparent", colors.gold), overflow: "hidden", alignItems: "center", justifyContent: "center" },
   ctaText: { fontFamily: fonts.bold, fontSize: 15.5, color: colors.onGold, letterSpacing: 0.3 },
   payBox: { backgroundColor: colors.brandTertiary, borderRadius: 18, padding: 16, marginBottom: 16, alignItems: "center" },
   payLabel: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
@@ -272,6 +272,6 @@ const styles = themed(() => ({
   center: { alignItems: "center", paddingVertical: 24 },
   procTitle: { fontFamily: fonts.bold, fontSize: 18, color: colors.onSurface, marginTop: 16 },
   procSub: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, marginTop: 4 },
-  successIcon: { width: 80, height: 80, borderRadius: 40, backgroundColor: colors.gold, alignItems: "center", justifyContent: "center" },
+  successIcon: { width: 80, height: 80, borderRadius: 40, backgroundColor: slateOr(SLATE_BTN.fill, colors.gold), borderWidth: slateOr(1, 0), borderColor: SLATE_BTN.border, alignItems: "center", justifyContent: "center" },
   successGrams: { fontFamily: fonts.displayBold, fontSize: 36, color: colors.goldBright, letterSpacing: -0.5, marginTop: 4 },
 }));

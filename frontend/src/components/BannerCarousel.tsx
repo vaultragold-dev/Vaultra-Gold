@@ -8,7 +8,7 @@ import { api } from "@/src/api";
 import { BANNERS as DEFAULT_BANNERS, IMAGES } from "@/src/assets";
 import { useApp } from "@/src/store/AppContext";
 import { tenantConfig } from "@/src/tenantConfig";
-import { colors, fonts, radius, themed } from "@/src/theme";
+import { colors, fonts, lightOr, radius, themed } from "@/src/theme";
 
 type Banner = { id: string; image?: string; image_url?: string; eyebrow?: string; title?: string; subtitle?: string; link?: string };
 const LINK_ROUTES: Record<string, string> = { buy: "/", sip: "/sip", jewellery: "/jewellery", catalogue: "/jewellery", refer: "/referral", referral: "/referral", vault: "/vault", store: "/store-locator" };
@@ -150,7 +150,7 @@ const styles = themed(() => ({
     marginBottom: 8,
   },
   eyebrowText: { fontFamily: fonts.bold, fontSize: 10, color: colors.onBrandPrimary, letterSpacing: 0.8 },
-  title: { fontFamily: fonts.black, fontSize: 20, lineHeight: 24, letterSpacing: -0.6, color: colors.onSurfaceInverse },
+  title: { fontFamily: fonts.black, fontSize: 20, lineHeight: 24, letterSpacing: -0.6, color: lightOr("#FFFFFF", colors.onSurfaceInverse) },
   subtitle: { fontFamily: fonts.medium, fontSize: 13, color: "#F3E7C1", marginTop: 4 },
   dots: { flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 10 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.borderStrong },

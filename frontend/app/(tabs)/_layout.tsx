@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ContactSheet } from "@/src/components/ContactSheet";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, slateOr, themed } from "@/src/theme";
 
 /** Height of the dock above the bottom safe-area inset. Screens already keep max(inset,12)+72 px free at the bottom. */
 const DOCK_HEIGHT = 62;
@@ -74,7 +74,7 @@ function DockBar({ state, navigation }: BarProps) {
               style={({ pressed }) => [styles.item, pressed && { opacity: 0.75 }]}
             >
               <View style={[styles.lens, active && styles.lensOn]}>
-                <Icon size={20} color={active ? colors.goldBright : colors.mutedLight} strokeWidth={active ? 2 : 1.7} />
+                <Icon size={20} color={active ? slateOr("#FFFFFF", colors.goldBright) : colors.mutedLight} strokeWidth={active ? 2 : 1.7} />
               </View>
               <Text style={[styles.label, active && styles.labelOn]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                 {label}
@@ -125,5 +125,5 @@ const styles = themed(() => ({
   lens: { width: 46, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "transparent" },
   lensOn: { backgroundColor: colors.layer3ActiveFill, borderColor: colors.layer3ActiveBorder },
   label: { fontFamily: fonts.semibold, fontSize: 10.5, lineHeight: 13, letterSpacing: 0.2, color: colors.mutedLight },
-  labelOn: { color: colors.goldBright },
+  labelOn: { color: slateOr("#FFFFFF", colors.goldBright) },
 }));

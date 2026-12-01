@@ -324,7 +324,7 @@ const styles = themed(() => ({
     paddingHorizontal: 10,
     paddingVertical: 4,
   },
-  tagText: { fontFamily: fonts.bold, fontSize: 10, color: colors.goldBright, letterSpacing: 1.4 },
+  tagText: { fontFamily: fonts.bold, fontSize: 10, color: "#F1DDA8" /* on dark photo pill */, letterSpacing: 1.4 },
   heroWeight: {
     position: "absolute",
     bottom: 34,
@@ -334,7 +334,7 @@ const styles = themed(() => ({
     paddingHorizontal: 10,
     paddingVertical: 4,
   },
-  heroWeightText: { fontFamily: fonts.bold, fontSize: 11, color: colors.ink, letterSpacing: 0.2 },
+  heroWeightText: { fontFamily: fonts.bold, fontSize: 11, color: "#FBF6EA" /* on dark photo pill: stays light in every mode */, letterSpacing: 0.2 },
   info: { paddingHorizontal: 16 },
   productName: { fontFamily: fonts.displayBold, fontSize: 26, letterSpacing: -0.3, color: colors.onSurface, marginBottom: 8 },
   categoryRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 16 },

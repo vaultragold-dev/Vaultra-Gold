@@ -15,7 +15,7 @@ import { LiquidGlass } from "@/src/components/Glass";
 import { LogoMark } from "@/src/components/Header";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, radius, themed } from "@/src/theme";
+import { colors, fonts, lightOr, radius, themed } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 
 const PIN_KEY = "vdg_mpin";
@@ -400,10 +400,10 @@ const styles = themed(() => ({
   sub: { fontFamily: fonts.medium, fontSize: 14, color: colors.muted, marginTop: 4 },
   hint: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 6, textAlign: "center", paddingHorizontal: 40 },
   dots: { flexDirection: "row", gap: 18, marginTop: 22 },
-  dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1.5, borderColor: "rgba(255,255,255,0.55)" },
+  dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1.5, borderColor: lightOr("rgba(27,26,23,0.35)", "rgba(255,255,255,0.55)") },
   dotOn: { backgroundColor: colors.ink, borderColor: colors.ink },
   err: { fontFamily: fonts.semibold, fontSize: 13, color: colors.error, marginTop: 12, minHeight: 18, textAlign: "center" },
   keyInner: { alignItems: "center", justifyContent: "center" },
   keyText: { fontFamily: fonts.displayBold, fontSize: 26, color: colors.ink },
-  forgot: { fontFamily: fonts.semibold, fontSize: 13, color: "rgba(255,255,255,0.84)" },
+  forgot: { fontFamily: fonts.semibold, fontSize: 13, color: lightOr(colors.goldDeep, "rgba(255,255,255,0.84)") },
 }));

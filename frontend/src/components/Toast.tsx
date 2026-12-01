@@ -6,7 +6,7 @@ import { Platform, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeInUp, FadeOutUp } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, lightOr, themed } from "@/src/theme";
 
 type Kind = "success" | "error" | "info";
 type ToastItem = { id: number; kind: Kind; title: string; message?: string };
@@ -44,9 +44,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           const tint = t.kind === "success" ? colors.success : t.kind === "error" ? colors.error : colors.ink;
           const badgeTint =
             t.kind === "success"
-              ? "rgba(110,231,183,0.18)"
+              ? lightOr(colors.successTint, "rgba(110,231,183,0.18)")
               : t.kind === "error"
-                ? "rgba(253,164,175,0.18)"
+                ? lightOr(colors.errorTint, "rgba(253,164,175,0.18)")
                 : colors.layer3ActiveFill;
           return (
             <Animated.View
@@ -60,7 +60,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               testID={`toast-${t.kind}`}
             >
               {!android ? (
-                <BlurView intensity={48} tint="dark" style={StyleSheet.absoluteFill} />
+                <BlurView intensity={48} tint={colors.glassTint as any} style={StyleSheet.absoluteFill} />
               ) : null}
               <View style={[styles.iconBox, { backgroundColor: badgeTint, borderColor: tint }]}>
                 <Icon size={18} color={tint} strokeWidth={2} />
@@ -96,7 +96,7 @@ const styles = themed(() => ({
     width: "100%",
     ...(Platform.OS === "web" ? ({ backdropFilter: "blur(28px) saturate(165%)" } as any) : null),
     ...Platform.select({
-      ios: { shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 20, shadowOffset: { width: 0, height: 10 } },
+      ios: { shadowColor: lightOr("#3C321E", "#000"), shadowOpacity: lightOr(0.18, 0.35), shadowRadius: 20, shadowOffset: { width: 0, height: 10 } },
       android: { elevation: 10 },
       default: { boxShadow: "0px 14px 30px -8px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.36)" } as any,
     }),
@@ -110,5 +110,5 @@ const styles = themed(() => ({
     justifyContent: "center",
   },
   title: { color: colors.ink, fontFamily: fonts.bold, fontSize: 13.5 },
-  msg: { color: "rgba(255,255,255,0.88)", fontFamily: fonts.regular, fontSize: 12, marginTop: 2, lineHeight: 16 },
+  msg: { color: lightOr(colors.muted, "rgba(255,255,255,0.88)"), fontFamily: fonts.regular, fontSize: 12, marginTop: 2, lineHeight: 16 },
 }));

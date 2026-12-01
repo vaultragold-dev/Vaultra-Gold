@@ -19,12 +19,12 @@ const qc = new QueryClient();
 
 /** Screens are re-mounted when the theme or language changes, so every style/label updates instantly (no app restart). */
 function ThemedStack() {
-  const { scheme, brandRev, ready } = useTheme();
+  const { scheme, brandRev, ready, isLight } = useTheme();
   const { lang } = useLang();
   if (!ready) return null;
   return (
     <>
-      <StatusBar style="light" />
+      <StatusBar style={isLight ? "dark" : "light"} />
       <Stack key={`${scheme}-${lang}-${brandRev}`} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "transparent" } }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="login" options={{ presentation: "modal" }} />

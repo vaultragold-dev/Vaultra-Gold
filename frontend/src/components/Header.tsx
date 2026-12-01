@@ -11,7 +11,7 @@ import { SideMenu } from "@/src/components/SideMenu";
 import { grams, inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
 import { useShopList } from "@/src/store/ShopList";
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, lightOr, themed } from "@/src/theme";
 
 export function PulseDot({ color = colors.success, size = 7 }: { color?: string; size?: number }) {
   return (
@@ -73,7 +73,7 @@ export function LogoMark({ size = 36 }: { size?: number }) {
             height: size,
             borderRadius: Math.max(10, size * 0.30),
             overflow: "hidden",
-            backgroundColor: "rgba(255,255,255,0.12)",
+            backgroundColor: lightOr("rgba(255,255,255,0.60)", "rgba(255,255,255,0.12)"),
             borderWidth: 1,
             borderColor: colors.goldHair,
           },
@@ -94,7 +94,7 @@ export function LogoMark({ size = 36 }: { size?: number }) {
 
   return (
     <LinearGradient
-      colors={["rgba(255,255,255,0.24)", "rgba(255,255,255,0.10)"]}
+      colors={lightOr(["rgba(255,255,255,0.78)", "rgba(255,255,255,0.46)"], ["rgba(255,255,255,0.24)", "rgba(255,255,255,0.10)"])}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
       style={[
@@ -250,7 +250,7 @@ const styles = themed(() => ({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.45)",
   },
-  badgeText: { fontFamily: fonts.bold, fontSize: 10, color: colors.ink },
+  badgeText: { fontFamily: fonts.bold, fontSize: 10, color: lightOr("#FFFFFF", colors.ink) },
   pillsRow: { flexDirection: "row", gap: 8, marginTop: 10, alignItems: "center" },
   tickerWrap: { flex: 1, height: 40 },
   ticker: {

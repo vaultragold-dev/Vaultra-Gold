@@ -327,7 +327,274 @@ function applyRoyal(p: ThemeColors, tt: Partial<TenantTheme> | null | undefined,
 /** Velvet backdrop: lightness at the top / middle / bottom of the screen and how much of the brand colour is kept. */
 const BACKDROP = { top: 0.255, mid: 0.165, bottom: 0.08, sat: 0.94 };
 
+const HEX6 = /^#[0-9a-fA-F]{6}$/;
+const pickHex = (v: string | undefined, fb: string) => (v && HEX6.test(v) ? v : fb);
+const rgbaOf = (hex: string, a: number) => {
+  const [r, g, b] = parseHex(hex);
+  return `rgba(${r},${g},${b},${a})`;
+};
+const w = (a: number) => `rgba(255,255,255,${a})`;
+
+export function isGlassTheme(tt: Partial<TenantTheme> | null | undefined): boolean {
+  return !!tt && tt.style === "glass";
+}
+
+/**
+ * Premium Glass (style = "glass"): LIGHT = warm frosted light glass with near-black text (owner's image 1),
+ * DARK = slate frosted glass with white text (image 2). Built from `theme.glass` only; velvet logic is not used.
+ */
+function buildGlassPalettes(tt: Partial<TenantTheme>): { light: ThemeColors; dark: ThemeColors } {
+  const gl = tt.glass || ({} as NonNullable<TenantTheme["glass"]>);
+  const L = [pickHex(gl.light?.[0], "#F3EFE8"), pickHex(gl.light?.[1], "#E9E3D8"), pickHex(gl.light?.[2], "#DCD4C6")];
+  const D = [pickHex(gl.dark?.[0], "#66778A"), pickHex(gl.dark?.[1], "#4B5A6A"), pickHex(gl.dark?.[2], "#313C48")];
+  const acc = pickHex(gl.accent, "#9A8A60");
+  const soft = pickHex(gl.soft, mixHex(acc, "#FFFFFF", 0.4));
+
+  // ── LIGHT ──
+  const INK = "#1B1A17";
+  const ink = (a: number) => `rgba(27,26,23,${a})`;
+  const lGoldBright = mixHex(acc, "#000000", 0.14);
+  const lGoldDeep = mixHex(acc, "#000000", 0.36);
+  const lSheet = mixHex(L[0], "#FFFFFF", 0.45);
+  const light: ThemeColors = {
+    ...BASE_LIGHT,
+    surface: w(0.45),
+    onSurface: INK,
+    surfaceSecondary: L[2],
+    onSurfaceSecondary: INK,
+    surfaceTertiary: w(0.38),
+    onSurfaceTertiary: ink(0.78),
+    surfaceInverse: w(0.55),
+    onSurfaceInverse: INK,
+    sheetSurface: lSheet,
+    muted: ink(0.6),
+    mutedLight: ink(0.42),
+    brand: acc,
+    onBrand: "#FFFFFF",
+    brandPrimary: acc,
+    onBrandPrimary: "#FFFFFF",
+    brandSecondary: lGoldBright,
+    onBrandSecondary: "#FFFFFF",
+    brandTertiary: rgbaOf(acc, 0.14),
+    onBrandTertiary: INK,
+    brandDeep: lGoldDeep,
+    success: "#15803D",
+    onSuccess: "#FFFFFF",
+    successTint: "rgba(21,128,61,0.12)",
+    warning: "#B45309",
+    onWarning: "#FFFFFF",
+    warningTint: "rgba(180,83,9,0.12)",
+    error: "#B42318",
+    onError: "#FFFFFF",
+    errorTint: "rgba(180,35,24,0.10)",
+    info: "#1D4ED8",
+    onInfo: "#FFFFFF",
+    border: w(0.8),
+    borderStrong: rgbaOf(acc, 0.45),
+    divider: ink(0.1),
+    scrim: ink(0.32),
+    overlayLight: w(0.45),
+    inkSoft: INK,
+    goldSheen: lGoldBright,
+    goldHairline: rgbaOf(acc, 0.34),
+    silverTone: "#6B7280",
+
+    layer1FillA: w(0.5),
+    layer1FillB: w(0.4),
+    layer1Border: w(0.82),
+    layer1RimStart: w(0.92),
+    layer1RimMid: w(0.55),
+    layer1RimEnd: w(0.8),
+    layer2FillA: w(0.48),
+    layer2FillB: w(0.38),
+    layer2Border: w(0.78),
+    layer2RimStart: w(0.9),
+    layer2RimMid: w(0.5),
+    layer2RimEnd: w(0.75),
+    layer2DeepFill: w(0.32),
+    layer2DeepBorder: w(0.72),
+    layer3Fill: w(0.45),
+    layer3Border: w(0.8),
+    layer3ActiveFill: rgbaOf(acc, 0.18),
+    layer3ActiveBorder: rgbaOf(acc, 0.55),
+
+    menuDrawerFillA: w(0.62),
+    menuDrawerFillB: w(0.48),
+    menuDrawerFallback: rgbaOf(lSheet, 0.97),
+    menuDrawerBorder: w(0.85),
+    menuGroupFill: w(0.55),
+    menuGroupBorder: w(0.8),
+    menuGroupDivider: ink(0.08),
+    notifPillBg: w(0.62),
+    notifPillFallback: rgbaOf(lSheet, 0.96),
+    notifPillBorder: w(0.85),
+
+    glassFill: w(0.42),
+    glassFallback: w(0.55),
+    glassBorder: w(0.78),
+    glassHighlight: w(0.9),
+    glassTint: "light",
+    glassCard: w(0.42),
+    glassCardBorder: w(0.78),
+
+    liquidRimStart: w(0.92),
+    liquidRimMid: w(0.55),
+    liquidRimEnd: w(0.8),
+    liquidGoldFillA: w(0.55),
+    liquidGoldFillB: w(0.4),
+    liquidGoldOrb: w(0.35),
+    liquidGoldTitle: INK,
+    liquidGoldSub: ink(0.6),
+    liquidGoldValue: INK,
+    liquidSilverRimStart: w(0.92),
+    liquidSilverRimMid: w(0.55),
+    liquidSilverRimEnd: w(0.8),
+    liquidSilverFillA: w(0.55),
+    liquidSilverFillB: w(0.4),
+    liquidSilverOrb: w(0.35),
+    liquidSilverTitle: INK,
+    liquidSilverSub: ink(0.6),
+    liquidSilverValue: INK,
+    liquidSilverBtnA: w(0.65),
+    liquidSilverBtnB: w(0.5),
+    liquidCatFillA: w(0.55),
+    liquidCatFillB: w(0.4),
+    liquidArcTop: w(0.7),
+    liquidArcMid: w(0.1),
+    liquidDivider: ink(0.1),
+    liquidSilverDivider: ink(0.1),
+    liquidLensBg: w(0.45),
+    liquidPillBg: w(0.4),
+    luminousPillBg: w(0.6),
+    luminousPillText: INK,
+
+    ink: INK,
+    gold: acc,
+    goldBright: lGoldBright,
+    goldDeep: lGoldDeep,
+    onGold: "#FFFFFF",
+    goldHair: rgbaOf(acc, 0.4),
+    goldHairSoft: rgbaOf(acc, 0.22),
+    goldFill: rgbaOf(acc, 0.14),
+    rimLight: w(0.85),
+    dockFill: w(0.72),
+    glow: rgbaOf(acc, 0.14),
+    vignette: "rgba(60,50,30,0.10)",
+    bgA: L[0],
+    bgB: L[1],
+    bgC: L[2],
+    orbA: "transparent",
+    orbB: "transparent",
+    orbC: "transparent",
+  };
+
+  // ── DARK (slate glass) ──
+  const dGold = mixHex(soft, "#FFFFFF", 0.18);
+  const dGoldBright = mixHex(soft, "#FFFFFF", 0.45);
+  const dSheet = mixHex(D[1], "#000000", 0.18);
+  const dark: ThemeColors = {
+    ...BASE_LIGHT,
+    surface: w(0.1),
+    onSurface: "#FFFFFF",
+    surfaceSecondary: D[2],
+    onSurfaceSecondary: "#FFFFFF",
+    surfaceTertiary: w(0.08),
+    onSurfaceTertiary: w(0.82),
+    surfaceInverse: w(0.16),
+    onSurfaceInverse: "#FFFFFF",
+    sheetSurface: dSheet,
+    muted: w(0.7),
+    mutedLight: w(0.5),
+    brand: acc,
+    onBrand: "#FFFFFF",
+    brandPrimary: acc,
+    onBrandPrimary: "#FFFFFF",
+    brandSecondary: dGoldBright,
+    brandTertiary: w(0.1),
+    onBrandTertiary: "#FFFFFF",
+    brandDeep: dGoldBright,
+    border: w(0.26),
+    borderStrong: w(0.42),
+    divider: w(0.16),
+    scrim: "rgba(0,0,0,0.42)",
+    overlayLight: w(0.12),
+    inkSoft: "#FFFFFF",
+    goldSheen: dGoldBright,
+    goldHairline: w(0.26),
+    silverTone: "#E5E7EB",
+
+    layer1FillA: w(0.12),
+    layer1FillB: w(0.08),
+    layer1Border: w(0.28),
+    layer1RimStart: w(0.36),
+    layer1RimMid: w(0.16),
+    layer1RimEnd: w(0.28),
+    layer2FillA: w(0.11),
+    layer2FillB: w(0.08),
+    layer2Border: w(0.26),
+    layer2RimStart: w(0.32),
+    layer2RimMid: w(0.14),
+    layer2RimEnd: w(0.24),
+    layer2DeepFill: "rgba(0,0,0,0.14)",
+    layer2DeepBorder: w(0.2),
+    layer3Fill: w(0.09),
+    layer3Border: w(0.28),
+    layer3ActiveFill: w(0.18),
+    layer3ActiveBorder: w(0.45),
+
+    menuDrawerFillA: w(0.14),
+    menuDrawerFillB: w(0.08),
+    menuDrawerFallback: rgbaOf(D[2], 0.95),
+    menuDrawerBorder: w(0.3),
+    menuGroupFill: w(0.1),
+    menuGroupBorder: w(0.24),
+    menuGroupDivider: w(0.14),
+    notifPillBg: rgbaOf(D[2], 0.55),
+    notifPillFallback: rgbaOf(D[2], 0.92),
+    notifPillBorder: w(0.3),
+
+    glassFill: w(0.09),
+    glassFallback: w(0.12),
+    glassBorder: w(0.26),
+    glassHighlight: w(0.22),
+    glassTint: "dark",
+    glassCard: w(0.09),
+    glassCardBorder: w(0.26),
+
+    liquidGoldFillA: w(0.14),
+    liquidGoldFillB: w(0.08),
+    liquidSilverFillA: w(0.14),
+    liquidSilverFillB: w(0.08),
+    liquidCatFillA: w(0.14),
+    liquidCatFillB: w(0.08),
+    liquidDivider: w(0.16),
+    liquidSilverDivider: w(0.16),
+
+    ink: "#FFFFFF",
+    gold: dGold,
+    goldBright: dGoldBright,
+    goldDeep: acc,
+    onGold: "#FFFFFF",
+    goldHair: w(0.3),
+    goldHairSoft: w(0.16),
+    goldFill: w(0.12),
+    rimLight: w(0.4),
+    dockFill: rgbaOf(D[2], 0.86),
+    glow: w(0.08),
+    vignette: "rgba(0,0,0,0.22)",
+    bgA: D[0],
+    bgB: D[1],
+    bgC: D[2],
+    orbA: "transparent",
+    orbB: "transparent",
+    orbC: "transparent",
+  };
+
+  return { light: Object.freeze(light) as ThemeColors, dark: Object.freeze(dark) as ThemeColors };
+}
+
 function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: ThemeColors; dark: ThemeColors } {
+  if (tt && isGlassTheme(tt)) return buildGlassPalettes(tt);
   const l: ThemeColors = { ...BASE_LIGHT };
   const d: ThemeColors = {
     ...BASE_LIGHT,
@@ -435,7 +702,7 @@ function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: Th
     applyRoyal(d, tt, 34, 0.10, true);
   }
 
-  // The jeweller's text colour (App Studio). Only light shades are used: dark text would vanish on the velvet backdrop.
+  // The jeweller's text colour (App Studio). Velvet only (glass has its own ink): dark text would vanish on the velvet backdrop.
   const ink = readableInk(tt?.textColor);
   if (ink) {
     applyInk(l, ink);
@@ -475,11 +742,20 @@ function applyInk(p: ThemeColors, hex: string) {
 
 let palettes = buildPalettes(tenantConfig.theme);
 
+/** Scheme used when the customer never chose light/dark: glass themes bring their own (normally "light"). */
+function defaultSchemeFor(tt: Partial<TenantTheme> | null | undefined): ColorScheme {
+  return isGlassTheme(tt) && tt?.defaultScheme === "dark" ? "dark" : "light";
+}
+
+let activeTheme: Partial<TenantTheme> | null | undefined = tenantConfig.theme;
+let currentScheme: ColorScheme = defaultSchemeFor(tenantConfig.theme);
+/** true once the customer picked a mode (saved "theme_preference") */
+let userChoseScheme = false;
+
 /** Live colour tokens used across the app. Updated in place whenever the scheme or tenant brand changes. */
-export const colors: ThemeColors = { ...palettes.light };
+export const colors: ThemeColors = { ...(currentScheme === "dark" ? palettes.dark : palettes.light) };
 let themeVersion = 0;
 let brandVersion = 0;
-let currentScheme: ColorScheme = "light";
 let lastThemeSig = JSON.stringify(tenantConfig.theme || null);
 const listeners = new Set<() => void>();
 
@@ -499,7 +775,9 @@ export function applyBrandTheme(tt: Partial<TenantTheme> | null | undefined) {
   const sig = JSON.stringify(tt || null);
   if (sig === lastThemeSig) return;
   lastThemeSig = sig;
+  activeTheme = tt;
   palettes = buildPalettes(tt);
+  if (!userChoseScheme) currentScheme = defaultSchemeFor(tt);
   brandVersion++;
   syncLiveColors();
   listeners.forEach((fn) => fn());
@@ -507,6 +785,46 @@ export function applyBrandTheme(tt: Partial<TenantTheme> | null | undefined) {
 
 export function getScheme() {
   return currentScheme;
+}
+
+/** True when the active palette is a light one (light Premium Glass): use dark StatusBar text and a light BlurView tint. */
+export function isLightScheme() {
+  return colors.glassTint === "light";
+}
+
+/** True when the jeweller's theme is a Premium Glass style (light or slate). */
+export function isGlassActive() {
+  return isGlassTheme(activeTheme);
+}
+
+/**
+ * Pick `light` on the light Premium Glass palette, otherwise `other` (velvet / slate glass keep their exact value).
+ * Read at render / inside `themed()` factories so it follows live scheme switches.
+ */
+export function lightOr<T>(light: T, other: T): T {
+  return colors.glassTint === "light" ? light : other;
+}
+
+/** True on the dark slate Premium Glass palette (glass theme + dark scheme). */
+export function isSlateGlass() {
+  return isGlassTheme(activeTheme) && colors.glassTint === "dark";
+}
+
+/** Pick `slate` on the dark slate Premium Glass palette, otherwise `other` (velvet / light glass keep their value). */
+export function slateOr<T>(slate: T, other: T): T {
+  return isSlateGlass() ? slate : other;
+}
+
+/** Slate glass accent button (mockup `.D .btn`): white 18% glass, white 45% rim, white text. */
+export const SLATE_BTN = { fill: "rgba(255,255,255,0.18)", border: "rgba(255,255,255,0.45)", text: "#FFFFFF" } as const;
+
+/**
+ * Light Premium Glass card lift: soft warm drop shadow + bright inset top rim (mockup `.L .glass`).
+ * Empty in dark / velvet so those looks stay exactly as before.
+ */
+export function glassLift(): ViewStyle {
+  if (colors.glassTint !== "light") return {};
+  return { boxShadow: "0px 10px 30px -14px rgba(60,50,30,0.28), inset 0px 1px 0px rgba(255,255,255,0.9)" } as ViewStyle;
 }
 
 /**
@@ -538,25 +856,34 @@ type ThemeCtxValue = {
   toggle: () => void;
   setMode: (s: ColorScheme) => void;
   ready: boolean;
+  /** active palette is light (light Premium Glass): dark status-bar text, light blur tint */
+  isLight: boolean;
+  /** jeweller theme is a Premium Glass style */
+  isGlass: boolean;
 };
 
 // Reactive theme context
 const ThemeCtx = createContext<ThemeCtxValue>({
-  scheme: "light",
-  colors: palettes.light,
+  scheme: currentScheme,
+  colors: currentScheme === "dark" ? palettes.dark : palettes.light,
   brandRev: 0,
   toggle: () => {},
   setMode: () => {},
   ready: true,
+  isLight: false,
+  isGlass: false,
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [scheme, setScheme] = useState<ColorScheme>("light");
+  const [scheme, setScheme] = useState<ColorScheme>(currentScheme);
   const [brandRev, setBrandRev] = useState(brandVersion);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const onBrand = () => setBrandRev(brandVersion);
+    const onBrand = () => {
+      setBrandRev(brandVersion);
+      setScheme(currentScheme); // a glass theme may switch the default mode when the customer never picked one
+    };
     listeners.add(onBrand);
     return () => { listeners.delete(onBrand); };
   }, []);
@@ -564,7 +891,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     AsyncStorage.getItem("theme_preference")
       .then((v) => {
-        const s: ColorScheme = v === "dark" ? "dark" : "light";
+        userChoseScheme = v === "dark" || v === "light";
+        const s: ColorScheme = userChoseScheme ? (v as ColorScheme) : defaultSchemeFor(activeTheme);
         applyScheme(s);
         setScheme(s);
       })
@@ -573,6 +901,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setMode = useCallback((next: ColorScheme) => {
+    userChoseScheme = true;
     applyScheme(next);
     AsyncStorage.setItem("theme_preference", next).catch(() => {});
     setScheme(next);
@@ -580,17 +909,19 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const toggle = useCallback(() => setMode(currentScheme === "dark" ? "light" : "dark"), [setMode]);
 
-  const value = useMemo(
-    () => ({
+  const value = useMemo(() => {
+    const pal = scheme === "dark" ? palettes.dark : palettes.light;
+    return {
       scheme,
-      colors: scheme === "dark" ? palettes.dark : palettes.light,
+      colors: pal,
       brandRev,
       toggle,
       setMode,
       ready,
-    }),
-    [scheme, brandRev, toggle, setMode, ready],
-  );
+      isLight: pal.glassTint === "light",
+      isGlass: isGlassTheme(activeTheme),
+    };
+  }, [scheme, brandRev, toggle, setMode, ready]);
 
   return React.createElement(ThemeCtx.Provider, { value }, children);
 }

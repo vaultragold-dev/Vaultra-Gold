@@ -9,7 +9,7 @@ import { useToast } from "@/src/components/Toast";
 import { Button, Sheet } from "@/src/components/ui";
 import { grams, inr, shortDate } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
-import { cardShadow, colors, fonts, radius, themed } from "@/src/theme";
+import { cardShadow, colors, fonts, glassLift, lightOr, radius, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 export type Goal = { id: string; name: string; occasion: string; target_grams: number; months: number; deadline: string; created_at: string; metal?: "gold" | "silver" };
 
@@ -216,7 +216,7 @@ function GoalSheet({ visible, onClose, onCreated }: { visible: boolean; onClose:
       <View style={styles.wrap}>
         {(["gold", "silver"] as const).map((m) => (
           <Pressable key={m} onPress={() => setMetal(m)} style={[styles.chip, metal === m && styles.chipOn]} testID={`goal-metal-${m}`}>
-            <Text style={[styles.chipText, metal === m && { color: colors.onSurfaceInverse }]}>{m === "gold" ? "Gold" : "Silver"}</Text>
+            <Text style={[styles.chipText, metal === m && { color: lightOr(colors.onGold, colors.onSurfaceInverse) }]}>{m === "gold" ? "Gold" : "Silver"}</Text>
           </Pressable>
         ))}
       </View>
@@ -224,8 +224,8 @@ function GoalSheet({ visible, onClose, onCreated }: { visible: boolean; onClose:
       <View style={styles.wrap}>
         {OCCASIONS.map(({ id, label, Icon }) => (
           <Pressable key={id} onPress={() => setOccasion(id)} style={[styles.chip, occasion === id && styles.chipOn]} testID={`goal-occasion-${id}`}>
-            <Icon size={14} color={occasion === id ? colors.onSurfaceInverse : colors.onSurfaceTertiary} />
-            <Text style={[styles.chipText, occasion === id && { color: colors.onSurfaceInverse }]}>{label}</Text>
+            <Icon size={14} color={occasion === id ? lightOr(colors.onGold, colors.onSurfaceInverse) : colors.onSurfaceTertiary} />
+            <Text style={[styles.chipText, occasion === id && { color: lightOr(colors.onGold, colors.onSurfaceInverse) }]}>{label}</Text>
           </Pressable>
         ))}
       </View>
@@ -252,7 +252,7 @@ function GoalSheet({ visible, onClose, onCreated }: { visible: boolean; onClose:
       <View style={[styles.wrap, { marginTop: 8 }]}>
         {GRAM_CHIPS.map((g) => (
           <Pressable key={g} onPress={() => setTarget(String(g))} style={[styles.chip, t === g && styles.chipOn]} testID={`goal-target-${g}`}>
-            <Text style={[styles.chipText, t === g && { color: colors.onSurfaceInverse }]}>{g}g</Text>
+            <Text style={[styles.chipText, t === g && { color: lightOr(colors.onGold, colors.onSurfaceInverse) }]}>{g}g</Text>
           </Pressable>
         ))}
       </View>
@@ -260,7 +260,7 @@ function GoalSheet({ visible, onClose, onCreated }: { visible: boolean; onClose:
       <View style={styles.wrap}>
         {MONTH_CHIPS.map(({ m, label }) => (
           <Pressable key={m} onPress={() => setMonths(m)} style={[styles.chip, months === m && styles.chipOn]} testID={`goal-months-${m}`}>
-            <Text style={[styles.chipText, months === m && { color: colors.onSurfaceInverse }]}>{label}</Text>
+            <Text style={[styles.chipText, months === m && { color: lightOr(colors.onGold, colors.onSurfaceInverse) }]}>{label}</Text>
           </Pressable>
         ))}
       </View>
@@ -314,7 +314,7 @@ const styles = themed(() => ({
   title: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.2, color: colors.onSurface },
   addBtn: { flexDirection: "row", alignItems: "center", gap: 4, height: 32, paddingHorizontal: 12, borderRadius: radius.pill, backgroundColor: colors.surfaceInverse },
   addText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.onSurfaceInverse },
-  card: { backgroundColor: colors.glassCard, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassCardBorder, padding: 16, ...cardShadow },
+  card: { backgroundColor: colors.glassCard, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassCardBorder, padding: 16, ...cardShadow, ...glassLift() },
   empty: { flexDirection: "row", alignItems: "center", gap: 12 },
   emptyIcon: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.liquidLensBg, alignItems: "center", justifyContent: "center" },
   row: { flexDirection: "row", alignItems: "center", gap: 14 },
@@ -328,19 +328,19 @@ const styles = themed(() => ({
   bar: { height: 6, borderRadius: 3, backgroundColor: colors.surfaceTertiary, marginTop: 14, overflow: "hidden" },
   barFill: { height: 6, borderRadius: 3 },
   footer: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 12 },
-  sipBtn: { height: 32, paddingHorizontal: 12, borderRadius: radius.pill, backgroundColor: colors.brandTertiary, borderWidth: 1, borderColor: "#F0E2B0", justifyContent: "center" },
+  sipBtn: { height: 32, paddingHorizontal: 12, borderRadius: radius.pill, backgroundColor: colors.brandTertiary, borderWidth: 1, borderColor: lightOr(colors.goldHair, "#F0E2B0"), justifyContent: "center" },
   sipText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.onBrandTertiary },
   doneRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12 },
   doneText: { flex: 1, fontFamily: fonts.semibold, fontSize: 12, color: colors.success },
   label: { fontFamily: fonts.semibold, fontSize: 13, color: colors.onSurfaceTertiary, marginTop: 16, marginBottom: 8 },
   wrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   chip: { flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-  chipOn: { backgroundColor: colors.surfaceInverse, borderColor: colors.surfaceInverse },
+  chipOn: { backgroundColor: lightOr(colors.gold, slateOr(SLATE_BTN.fill, colors.surfaceInverse)), borderColor: lightOr(colors.gold, slateOr(SLATE_BTN.border, colors.surfaceInverse)) },
   chipText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.onSurfaceTertiary },
   input: { height: 48, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, fontFamily: fonts.semibold, fontSize: 15, color: colors.onSurface },
   inputRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   approx: { fontFamily: fonts.bold, fontSize: 14, color: colors.onBrandTertiary },
   plan: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.brandTertiary, borderRadius: radius.md, padding: 12, marginVertical: 16 },
   planText: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.onBrandTertiary },
-  homeCard: { marginHorizontal: 16, marginTop: 12, flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 22, backgroundColor: colors.glassCard, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassCardBorder },
+  homeCard: { marginHorizontal: 16, marginTop: 12, flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 22, backgroundColor: colors.glassCard, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassCardBorder, ...glassLift() },
 }));

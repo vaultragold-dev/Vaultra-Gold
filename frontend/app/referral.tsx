@@ -297,7 +297,7 @@ const styles = themed(() => ({
     backgroundColor: colors.brandTertiary,
     borderRadius: radius.md,
     borderWidth: 1.5,
-    borderColor: "#F0E2B0",
+    borderColor: colors.goldHair,
     borderStyle: "dashed",
   },
   codeText: { fontFamily: fonts.black, fontSize: 26, letterSpacing: 3, color: colors.onBrandTertiary },

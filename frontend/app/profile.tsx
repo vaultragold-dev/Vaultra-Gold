@@ -37,7 +37,7 @@ import { InstantKyc, useKycSteps } from "@/src/components/InstantKyc";
 import { absUrl } from "@/src/components/SchemeCard";
 import { StatePicker } from "@/src/components/StatePicker";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, useTheme, themed } from "@/src/theme";
+import { SLATE_BTN, colors, fonts, slateOr, useTheme, themed } from "@/src/theme";
 
 type ProfileData = {
   photo_url?: string;
@@ -650,7 +650,7 @@ const styles = themed(() => ({
   avatarRing: { width: 124, height: 124, borderRadius: 62, borderWidth: 2, borderColor: colors.gold, padding: 4, alignItems: "center", justifyContent: "center" },
   avatarInner: { width: "100%", height: "100%", borderRadius: 58, overflow: "hidden", backgroundColor: colors.layer2DeepFill, alignItems: "center", justifyContent: "center" },
   avatarBusy: { backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
-  pencil: { position: "absolute", right: 2, bottom: 6, width: 32, height: 32, borderRadius: 16, backgroundColor: colors.goldBright, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.sheetSurface },
+  pencil: { position: "absolute", right: 2, bottom: 6, width: 32, height: 32, borderRadius: 16, backgroundColor: slateOr(SLATE_BTN.fill, colors.goldBright), alignItems: "center", justifyContent: "center", borderWidth: slateOr(1, 2), borderColor: slateOr(SLATE_BTN.border, colors.sheetSurface) },
   statusRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12, flexWrap: "wrap", justifyContent: "center" },
   walletId: { fontFamily: fonts.semibold, fontSize: 12, color: colors.goldBright, flexShrink: 1 },
   formCard: { borderRadius: 24, borderWidth: 1, borderColor: colors.goldHairSoft, backgroundColor: colors.layer2FillB, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20, gap: 6 },

@@ -8,7 +8,7 @@ import { useToast } from "@/src/components/Toast";
 import { Button, Sheet } from "@/src/components/ui";
 import { inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, radius, themed } from "@/src/theme";
+import { colors, fonts, lightOr, radius, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 // ----- Banner on home when price drops -----
 export function PriceAlertBanner() {
@@ -204,7 +204,7 @@ const styles = themed(() => ({
   },
   bannerIcon: { width: 40, height: 40, borderRadius: 13, backgroundColor: colors.layer3ActiveFill, borderWidth: 1, borderColor: colors.layer3ActiveBorder, alignItems: "center", justifyContent: "center" },
   bannerTitle: { fontFamily: fonts.bold, fontSize: 14, color: colors.ink },
-  bannerSub: { fontFamily: fonts.regular, fontSize: 12, color: "rgba(255,255,255,0.85)", marginTop: 2 },
+  bannerSub: { fontFamily: fonts.regular, fontSize: 12, color: lightOr(colors.muted, "rgba(255,255,255,0.85)"), marginTop: 2 },
   cardWrap: { marginHorizontal: 16, marginTop: 14 },
   card: { padding: 16 },
   cardRow: { flexDirection: "row", alignItems: "center", gap: 12 },
@@ -226,13 +226,13 @@ const styles = themed(() => ({
     borderColor: colors.border,
     backgroundColor: colors.surface,
   },
-  tabActive: { borderColor: colors.brandPrimary, backgroundColor: colors.brandPrimary },
+  tabActive: { borderColor: slateOr(SLATE_BTN.border, colors.brandPrimary), backgroundColor: slateOr(SLATE_BTN.fill, colors.brandPrimary) },
   tabText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted },
   tabActiveText: { color: colors.onBrandPrimary, fontFamily: fonts.bold },
   tabDesc: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, marginBottom: 16 },
   metalRow: { flexDirection: "row", gap: 8, marginBottom: 12 },
   metalBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },
-  metalActive: { borderColor: colors.brandPrimary, backgroundColor: colors.brandTertiary },
+  metalActive: { borderColor: slateOr(SLATE_BTN.border, colors.brandPrimary), backgroundColor: slateOr(SLATE_BTN.fill, colors.brandTertiary) },
   metalSilverActive: { borderColor: "#9CA3AF", backgroundColor: "#E8E8E8" },
   metalText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted },
   metalActiveText: { color: colors.brandSecondary, fontFamily: fonts.bold },

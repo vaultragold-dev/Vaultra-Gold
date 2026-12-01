@@ -6,7 +6,7 @@ import { LiquidGlass } from "@/src/components/Glass";
 import { GoldFill } from "@/src/components/ui";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, slateOr, themed } from "@/src/theme";
 
 const fmt0 = (n?: number) => (n ? `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}` : "—");
 const fmt2 = (n?: number) => (n ? `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—");
@@ -143,7 +143,7 @@ const styles = themed(() => ({
   perGram: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.muted },
   sub: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.muted, letterSpacing: 0.2 },
   subValue: { fontFamily: fonts.bold, color: colors.ink },
-  buyGold: { marginTop: 2, height: 32, borderRadius: 11, overflow: "hidden", backgroundColor: colors.gold, alignItems: "center", justifyContent: "center" },
+  buyGold: { marginTop: 2, height: 32, borderRadius: 11, overflow: "hidden", backgroundColor: slateOr("transparent", colors.gold), alignItems: "center", justifyContent: "center" },
   buyGoldText: { fontFamily: fonts.bold, fontSize: 11.5, color: colors.onGold, letterSpacing: 0.2 },
   buySilver: { marginTop: 2, height: 32, borderRadius: 11, borderWidth: 1, borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill, alignItems: "center", justifyContent: "center" },
   buySilverText: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.ink, letterSpacing: 0.1 },

@@ -22,7 +22,7 @@ import { LiquidGlass } from "@/src/components/Glass";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { haptic } from "@/src/components/tools/haptics";
 import { Button } from "@/src/components/ui";
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, lightOr, themed } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 
 // ---------------------------------------------------------------- numbers
@@ -482,7 +482,7 @@ export const toolStyles = themed(() => ({
   table: { borderRadius: 14, borderWidth: 1, borderColor: colors.goldHairSoft, overflow: "hidden" },
   tr: { flexDirection: "row", alignItems: "center", minHeight: 34, paddingHorizontal: 8, borderTopWidth: 1, borderTopColor: colors.goldHairSoft },
   trHead: { borderTopWidth: 0, backgroundColor: colors.goldFill },
-  trOn: { backgroundColor: "rgba(217,188,122,0.26)" },
+  trOn: { backgroundColor: lightOr(colors.goldHairSoft, "rgba(217,188,122,0.26)") },
   th: { flex: 1, fontFamily: fonts.semibold, fontSize: 10.5, letterSpacing: 0.6, color: colors.goldBright, textAlign: "center" },
   td: { flex: 1, fontFamily: fonts.medium, fontSize: 12.5, color: colors.ink, textAlign: "center" },
   tdOn: { fontFamily: fonts.bold, color: colors.goldBright },

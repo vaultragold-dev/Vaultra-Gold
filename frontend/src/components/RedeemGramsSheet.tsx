@@ -6,7 +6,7 @@ import { Button, Sheet } from "@/src/components/ui";
 import { useToast } from "@/src/components/Toast";
 import { grams as fmtGrams } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 /** Customer asks the store to redeem vault grams (min 1g); the shop accepts or declines in the Shop Panel. */
 export function RedeemGramsSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
@@ -78,13 +78,13 @@ export function RedeemGramsSheet({ visible, onClose }: { visible: boolean; onClo
 const styles = themed(() => ({
   sub: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted },
   metalTab: { flex: 1, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", backgroundColor: colors.surfaceSecondary },
-  metalTabOn: { backgroundColor: colors.brandPrimary, borderColor: colors.brandPrimary },
+  metalTabOn: { backgroundColor: slateOr(SLATE_BTN.fill, colors.brandPrimary), borderColor: slateOr(SLATE_BTN.border, colors.brandPrimary) },
   metalTabSilverOn: { backgroundColor: "#E2E8F0", borderColor: "#94A3B8" },
   metalTabText: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted },
   metalTabTextOn: { color: colors.onBrandPrimary, fontFamily: fonts.bold },
   forms: { flexDirection: "row", gap: 8, marginTop: 14 },
   form: { flex: 1, minHeight: 48, borderRadius: 14, borderWidth: 1, borderColor: colors.goldHairline, alignItems: "center", justifyContent: "center" },
-  formOn: { backgroundColor: colors.brandPrimary, borderColor: colors.brandPrimary },
+  formOn: { backgroundColor: slateOr(SLATE_BTN.fill, colors.brandPrimary), borderColor: slateOr(SLATE_BTN.border, colors.brandPrimary) },
   formText: { fontFamily: fonts.semibold, fontSize: 14, color: colors.onSurface },
   formTextOn: { color: colors.onBrandPrimary },
   inputRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 14, borderWidth: 1, borderColor: colors.goldHairline, borderRadius: 14, paddingHorizontal: 16, minHeight: 56 },

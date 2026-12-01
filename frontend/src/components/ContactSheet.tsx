@@ -8,7 +8,7 @@ import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from "react-nativ
 
 import { useToast } from "@/src/components/Toast";
 import { socialUrl, useShopLinks, waUrl } from "@/src/store/ShopList";
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 /* ---------------- brand marks (lucide has no brand icons) ---------------- */
 
@@ -170,6 +170,6 @@ const styles = themed(() => ({
     justifyContent: "center",
     ...(Platform.OS === "android" ? { elevation: 6 } : { shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } }),
   },
-  closeBtn: { backgroundColor: colors.gold, borderWidth: 1, borderColor: colors.goldBright },
+  closeBtn: { backgroundColor: slateOr(SLATE_BTN.fill, colors.gold), borderWidth: 1, borderColor: slateOr(SLATE_BTN.border, colors.goldBright) },
   note: { fontFamily: fonts.medium, fontSize: 13, color: "#FFFFFF", marginBottom: 4, textAlign: "right" },
 }));

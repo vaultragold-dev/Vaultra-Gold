@@ -3,7 +3,7 @@ import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { grams } from "@/src/format";
-import { colors, fonts, radius, themed } from "@/src/theme";
+import { colors, fonts, lightOr, radius, themed } from "@/src/theme";
 
 export const GIFT_THEMES = [
   { id: "diwali", label: "Diwali", title: "Shubh Deepavali", bg: colors.giftDiwali, accent: colors.giftDiwaliAccent, Icon: Sparkles },
@@ -66,12 +66,12 @@ const styles = themed(() => ({
   glow: { position: "absolute", width: 180, height: 180, borderRadius: 90, right: -60, top: -60, opacity: 0.18 },
   top: { flexDirection: "row", alignItems: "center", gap: 8 },
   brand: { fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.4 },
-  title: { fontFamily: fonts.black, fontSize: 26, letterSpacing: -0.8, color: colors.onSurfaceInverse, marginTop: 12 },
+  title: { fontFamily: fonts.black, fontSize: 26, letterSpacing: -0.8, color: lightOr("#FFFFFF", colors.onSurfaceInverse), marginTop: 12 },
   to: { fontFamily: fonts.semibold, fontSize: 14, marginTop: 8 },
-  msg: { fontFamily: fonts.medium, fontSize: 14, lineHeight: 20, color: colors.onSurfaceInverse, marginTop: 4, opacity: 0.92 },
+  msg: { fontFamily: fonts.medium, fontSize: 14, lineHeight: 20, color: lightOr("#FFFFFF", colors.onSurfaceInverse), marginTop: 4, opacity: 0.92 },
   bottom: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 16 },
   coin: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.brandPrimary, borderWidth: 2, alignItems: "center", justifyContent: "center" },
-  grams: { fontFamily: fonts.black, fontSize: 20, color: colors.onSurfaceInverse, letterSpacing: -0.5 },
+  grams: { fontFamily: fonts.black, fontSize: 20, color: lightOr("#FFFFFF", colors.onSurfaceInverse), letterSpacing: -0.5 },
   k: { fontFamily: fonts.semibold, fontSize: 11 },
   from: { fontFamily: fonts.semibold, fontSize: 13, maxWidth: 120 },
 }));

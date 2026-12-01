@@ -3,7 +3,6 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Gem, Minus, Plus } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -12,10 +11,10 @@ import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { ScreenHeader } from "@/src/components/Header";
 import { MySchemeCard, RichText, SchemeBanner, confirmCancelScheme, payInstalment, quoteFor, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
 import { useToast } from "@/src/components/Toast";
-import { Button } from "@/src/components/ui";
+import { Button, GoldFill } from "@/src/components/ui";
 import { inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, themed } from "@/src/theme";
+import { SLATE_BTN, colors, fonts, slateOr, themed } from "@/src/theme";
 
 /** Card title flanked by ornament lines (line — dot  Title  dot — line). */
 function OrnateTitle({ title }: { title: string }) {
@@ -248,7 +247,7 @@ export default function SchemeScreen() {
         </View>
 
         <Pressable onPress={start} disabled={busy || !!payingId} style={({ pressed }) => [styles.startBtn, (pressed || busy) && { opacity: 0.85, transform: [{ scale: 0.99 }] }]} testID="scheme-start-button">
-          <LinearGradient colors={[colors.goldBright, colors.gold, colors.goldDeep]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+          <GoldFill radius={27} />
           {busy || (payingId && mine.every((e) => e.id !== payingId)) ? (
             <ActivityIndicator color={colors.onGold} />
           ) : (
@@ -329,7 +328,7 @@ const styles = themed(() => ({
   ornDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.gold },
   ornTitle: { flexShrink: 1, maxWidth: "70%", fontFamily: fonts.displayBold, fontSize: 17, color: colors.goldBright, textAlign: "center" },
   bullet: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  gem: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.gold, alignItems: "center", justifyContent: "center", marginTop: 1 },
+  gem: { width: 28, height: 28, borderRadius: 14, backgroundColor: slateOr(SLATE_BTN.fill, colors.gold), borderWidth: slateOr(1, 0), borderColor: SLATE_BTN.border, alignItems: "center", justifyContent: "center", marginTop: 1 },
   bulletText: { flex: 1, fontFamily: fonts.regular, fontSize: 14, lineHeight: 21, color: colors.ink },
   term: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
   termDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.gold, marginTop: 7 },

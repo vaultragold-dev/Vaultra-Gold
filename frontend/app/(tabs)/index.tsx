@@ -20,7 +20,7 @@ import { Ornament } from "@/src/components/ui";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
 import { homeLayout, type HomeSection } from "@/src/tenantConfig";
-import { colors, fonts, themed } from "@/src/theme";
+import { SLATE_BTN, colors, fonts, slateOr, themed } from "@/src/theme";
 
 const CAT_ICONS: Record<string, any> = { CircleDot, Disc3, Gem, Link2, Crown, Diamond, Watch };
 
@@ -287,7 +287,7 @@ const styles = themed(() => ({
     gap: 10,
   },
   searchInput: { flex: 1, minWidth: 0, height: 46, fontFamily: fonts.regular, fontSize: 14, color: colors.ink, paddingVertical: 0 },
-  searchGo: { width: 38, height: 38, borderRadius: 19, backgroundColor: colors.gold, alignItems: "center", justifyContent: "center" },
+  searchGo: { width: 38, height: 38, borderRadius: 19, backgroundColor: slateOr(SLATE_BTN.fill, colors.gold), borderWidth: slateOr(1, 0), borderColor: SLATE_BTN.border, alignItems: "center", justifyContent: "center" },
   sectionHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 22, marginBottom: 12 },
   trendingWrap: { marginHorizontal: 16, marginTop: 18 },
   trendingInner: { paddingTop: 12, paddingBottom: 10 },

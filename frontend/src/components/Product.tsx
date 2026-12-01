@@ -13,7 +13,7 @@ import { grams, inr, TENANT_NAME } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
 import { isSilver, purityOf, useShopList } from "@/src/store/ShopList";
 import { tenantConfig } from "@/src/tenantConfig";
-import { colors, fonts, radius, themed } from "@/src/theme";
+import { colors, fonts, glassLift, lightOr, radius, themed } from "@/src/theme";
 
 /** Space kept around a photo that is shown whole (framed-print mode). */
 const MOUNT = 12;
@@ -268,8 +268,9 @@ const styles = themed(() => ({
     borderColor: colors.goldHairSoft,
     backgroundColor: colors.layer2FillB,
     overflow: "hidden",
+    ...glassLift(),
   },
-  showcase: { overflow: "hidden", backgroundColor: "#0E0B0A", alignItems: "center", justifyContent: "center" },
+  showcase: { overflow: "hidden", backgroundColor: lightOr("rgba(255,255,255,0.62)", "#0E0B0A"), alignItems: "center", justifyContent: "center" },
   showcasePrint: { borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: colors.goldHair },
   showcaseFill: { transform: [{ scale: 1.08 }] },
   imgFrame: { width: "100%", aspectRatio: 0.9 },
@@ -277,19 +278,19 @@ const styles = themed(() => ({
     position: "absolute",
     top: 10,
     left: 10,
-    backgroundColor: "rgba(14,11,10,0.66)",
+    backgroundColor: lightOr("rgba(255,255,255,0.86)", "rgba(14,11,10,0.66)"),
     borderWidth: StyleSheet.hairlineWidth * 2,
     borderColor: colors.goldHair,
     borderRadius: 6,
     paddingHorizontal: 7,
     paddingVertical: 3,
   },
-  tagText: { fontFamily: fonts.bold, fontSize: 8.5, color: colors.goldBright, letterSpacing: 1.3 },
+  tagText: { fontFamily: fonts.bold, fontSize: 8.5, color: lightOr(colors.goldDeep, colors.goldBright), letterSpacing: 1.3 },
   heartPos: { position: "absolute", top: 8, right: 8 },
   heart: {
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(14,11,10,0.62)",
+    backgroundColor: lightOr("rgba(255,255,255,0.86)", "rgba(14,11,10,0.62)"),
     borderWidth: StyleSheet.hairlineWidth * 2,
     borderColor: colors.goldHair,
   },

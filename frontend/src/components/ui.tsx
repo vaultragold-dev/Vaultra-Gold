@@ -19,7 +19,7 @@ import { KeyboardAvoidingView, KeyboardAwareScrollView } from "react-native-keyb
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { X } from "lucide-react-native";
 
-import { cardShadow, colors, fonts, radius, themed } from "@/src/theme";
+import { cardShadow, colors, fonts, glassLift, isSlateGlass, lightOr, radius, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 export function T({ style, weight = "regular", ...p }: React.ComponentProps<typeof Text> & { weight?: keyof typeof fonts }) {
   return <Text {...p} style={[{ fontFamily: fonts[weight], color: colors.onSurface }, style]} />;
@@ -27,10 +27,14 @@ export function T({ style, weight = "regular", ...p }: React.ComponentProps<type
 
 /** Polished-gold surface for the one main action on a screen (fills its parent; parent needs overflow hidden). */
 export function GoldFill({ radius: r = 16 }: { radius?: number }) {
+  if (isSlateGlass()) {
+    // Slate glass: the main action is a frosted white glass pill (mockup `.D .btn`), not a gold slab
+    return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: r, backgroundColor: SLATE_BTN.fill, borderWidth: 1, borderColor: SLATE_BTN.border }]} />;
+  }
   return (
     <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: r, overflow: "hidden" }]}>
-      <LinearGradient colors={[colors.goldBright, colors.gold, colors.goldDeep]} locations={[0, 0.45, 1]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
-      <LinearGradient colors={["rgba(255,255,255,0.38)", "rgba(255,255,255,0)"]} start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }} style={styles.goldSheen} />
+      <LinearGradient colors={lightOr([colors.gold, colors.gold, colors.goldBright], [colors.goldBright, colors.gold, colors.goldDeep])} locations={[0, 0.45, 1]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={[lightOr("rgba(255,255,255,0.22)", "rgba(255,255,255,0.38)"), "rgba(255,255,255,0)"]} start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }} style={styles.goldSheen} />
     </View>
   );
 }
@@ -89,12 +93,12 @@ export function Button({ title, variant = "gold", loading, icon, style, textStyl
 }
 
 const BTN = (): Record<string, { bg: string; fg: string; border: string; pressed?: string }> => ({
-  gold: { bg: colors.gold, fg: colors.onGold, border: colors.goldBright },
+  gold: { bg: slateOr("transparent", colors.gold), fg: colors.onGold, border: slateOr("transparent", colors.goldBright) },
   dark: { bg: colors.layer3ActiveFill, fg: colors.goldBright, border: colors.layer3ActiveBorder, pressed: colors.goldHair },
   outline: { bg: colors.layer3Fill, fg: colors.ink, border: colors.layer3Border, pressed: colors.layer3ActiveFill },
   ghost: { bg: "transparent", fg: colors.goldBright, border: "transparent" },
-  danger: { bg: "rgba(225,29,72,0.78)", fg: colors.ink, border: "rgba(253,164,175,0.6)" },
-  success: { bg: "rgba(16,185,129,0.72)", fg: colors.ink, border: "rgba(110,231,183,0.6)" },
+  danger: { bg: "rgba(225,29,72,0.78)", fg: lightOr("#FFFFFF", colors.ink), border: "rgba(253,164,175,0.6)" },
+  success: { bg: "rgba(16,185,129,0.72)", fg: lightOr("#FFFFFF", colors.ink), border: "rgba(110,231,183,0.6)" },
   adminOutline: { bg: colors.adminSurfaceSecondary, fg: colors.adminOnSurface, border: colors.adminBorder },
 });
 
@@ -273,6 +277,7 @@ const styles = themed(() => ({
     borderColor: colors.layer2Border,
     padding: 16,
     ...(Platform.OS === "android" ? { elevation: 0 } : cardShadow),
+    ...glassLift(),
     ...(Platform.OS === "web" ? ({ backdropFilter: "blur(20px) saturate(135%)" } as any) : null),
   },
   badge: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, height: 24, borderRadius: radius.pill, alignSelf: "flex-start" },

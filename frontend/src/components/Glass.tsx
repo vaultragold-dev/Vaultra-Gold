@@ -2,7 +2,7 @@ import { BlurView } from "expo-blur";
 import React from "react";
 import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 
-import { colors, themed } from "@/src/theme";
+import { colors, glassLift, themed } from "@/src/theme";
 
 export type GlassLayer = 1 | 2 | "2deep" | 3 | "3active";
 
@@ -49,6 +49,7 @@ export function Glass({
       style={[
         styles.wrap,
         { borderRadius: radius, borderColor: border, backgroundColor: bg },
+        glassLift(),
         style,
       ]}
     >
@@ -98,6 +99,7 @@ export function LiquidGlass({
       style={[
         styles.shell,
         { borderRadius: radius, borderColor: border, backgroundColor: surfaceBg },
+        glassLift(),
         style,
       ]}
     >

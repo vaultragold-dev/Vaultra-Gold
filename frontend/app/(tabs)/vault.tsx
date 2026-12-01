@@ -133,7 +133,7 @@ export default function VaultScreen() {
               {noRate ? "Rates paused" : inr(vault?.current_value)} <Text style={styles.pValueSub}>{noRate ? "value shown when live rates return" : "current value"}</Text>
             </Text>
             {(u?.silver_grams ?? 0) > 0 ? (
-              <Text style={[styles.pValueSub, { color: "rgba(255,255,255,0.78)", marginTop: 4 }]} testID="portfolio-silver">Silver in vault: {grams(u?.silver_grams)}</Text>
+              <Text style={[styles.pValueSub, { color: colors.onSurfaceTertiary, marginTop: 4 }]} testID="portfolio-silver">Silver in vault: {grams(u?.silver_grams)}</Text>
             ) : null}
             <View style={styles.pStats}>
               <View style={{ flex: 1 }}>
@@ -308,7 +308,7 @@ const styles = themed(() => ({
   passbook: { marginHorizontal: 16, backgroundColor: colors.layer2FillB, borderRadius: 22, borderWidth: 1, borderColor: colors.layer2Border, paddingHorizontal: 16 },
   coinGrid: { flexDirection: "row", gap: 8, marginVertical: 16 },
   coin: { flex: 1, alignItems: "center", gap: 8, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },
-  coinCircle: { width: 56, height: 56, borderRadius: 28, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: "#F0E2B0" },
+  coinCircle: { width: 56, height: 56, borderRadius: 28, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: colors.brandDeep },
   coinG: { fontFamily: fonts.black, fontSize: 16, color: colors.onBrandPrimary },
   coinLabel: { fontFamily: fonts.semibold, fontSize: 11, color: colors.muted },
   sellInput: { flexDirection: "row", alignItems: "center", borderWidth: 1.5, borderColor: colors.brandPrimary, borderRadius: radius.md, paddingHorizontal: 16, height: 60, marginVertical: 12 },

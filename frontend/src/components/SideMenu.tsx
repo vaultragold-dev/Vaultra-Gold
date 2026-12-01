@@ -13,7 +13,7 @@ import { LogoMark } from "@/src/components/Header";
 import { maskPhone, TENANT_NAME } from "@/src/format";
 import { LANGUAGES, t, useLang } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
-import { colors, fonts, useTheme, themed } from "@/src/theme";
+import { colors, fonts, lightOr, useTheme, themed } from "@/src/theme";
 
 type Item = { key: string; label: string; icon: any; to?: string; auth?: boolean; hint?: string };
 
@@ -101,7 +101,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
               <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.menuDrawerFallback }]} />
             ) : (
               <>
-                <BlurView intensity={38} tint="dark" style={StyleSheet.absoluteFill} />
+                <BlurView intensity={38} tint={colors.glassTint as any} style={StyleSheet.absoluteFill} />
                 <LinearGradient
                   colors={[colors.menuDrawerFillA, colors.menuDrawerFillB]}
                   start={{ x: 0.1, y: 0 }}
@@ -161,7 +161,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                   ? stores.map(([id, storeTitle]) => (
                       <Pressable
                         key={id}
-                        style={[styles.groupRow, styles.rowDiv, id === tenant && { backgroundColor: "rgba(255,255,255,0.12)" }]}
+                        style={[styles.groupRow, styles.rowDiv, id === tenant && { backgroundColor: lightOr(colors.goldFill, "rgba(255,255,255,0.12)") }]}
                         onPress={() => {
                           if (id !== tenant) {
                             if (token) signOut(); // accounts belong to one jeweller
@@ -211,7 +211,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
               <Pressable onPress={() => setLangOpen((v) => !v)} style={({ pressed }) => [styles.groupRow, styles.rowDiv, pressed && styles.rowPressed]} testID="side-menu-language">
                 <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <Text style={styles.rowLabel}>{t("language")}</Text>
-                  <Text style={[styles.hint, { color: "rgba(255,255,255,0.78)" }]}>· {LANGUAGES.find((l) => l.code === lang)?.native}</Text>
+                  <Text style={[styles.hint, { color: lightOr(colors.muted, "rgba(255,255,255,0.78)") }]}>· {LANGUAGES.find((l) => l.code === lang)?.native}</Text>
                 </View>
                 <Languages size={18} color={colors.gold} strokeWidth={1.7} />
               </Pressable>
@@ -219,7 +219,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                 ? LANGUAGES.map((l) => (
                     <Pressable
                       key={l.code}
-                      style={[styles.groupRow, styles.rowDiv, l.code === lang && { backgroundColor: "rgba(255,255,255,0.12)" }]}
+                      style={[styles.groupRow, styles.rowDiv, l.code === lang && { backgroundColor: lightOr(colors.goldFill, "rgba(255,255,255,0.12)") }]}
                       onPress={() => { setLangOpen(false); onClose(); setTimeout(() => setLang(l.code), 250); }}
                       testID={`lang-option-${l.code}`}
                     >
@@ -318,15 +318,15 @@ const styles = themed(() => ({
     width: 44,
     height: 44,
     borderRadius: 14,
-    backgroundColor: "rgba(255,255,255,0.18)",
+    backgroundColor: lightOr("rgba(255,255,255,0.70)", "rgba(255,255,255,0.18)"),
     borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.42)",
+    borderColor: lightOr(colors.goldHair, "rgba(255,255,255,0.42)"),
     alignItems: "center",
     justifyContent: "center",
   },
   avatarText: { fontFamily: fonts.displayBold, fontSize: 17, color: colors.ink, letterSpacing: 0.4 },
   profileName: { fontFamily: fonts.displayBold, fontSize: 16, color: colors.ink },
-  profilePhone: { fontFamily: fonts.regular, fontSize: 12, color: "rgba(255,255,255,0.78)", marginTop: 1 },
+  profilePhone: { fontFamily: fonts.regular, fontSize: 12, color: lightOr(colors.muted, "rgba(255,255,255,0.78)"), marginTop: 1 },
   walletId: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.goldSheen, marginTop: 2 },
   groupRow: {
     flexDirection: "row",
@@ -337,10 +337,10 @@ const styles = themed(() => ({
     paddingHorizontal: 14,
   },
   rowDiv: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.menuGroupDivider },
-  rowPressed: { backgroundColor: "rgba(255,255,255,0.14)" },
+  rowPressed: { backgroundColor: lightOr("rgba(27,26,23,0.06)", "rgba(255,255,255,0.14)") },
   rowLabel: { fontFamily: fonts.medium, fontSize: 14.5, color: colors.ink },
   hint: { fontFamily: fonts.semibold, fontSize: 11, color: colors.warning },
-  storeLabel: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.1, color: "rgba(255,255,255,0.68)" },
+  storeLabel: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.1, color: lightOr(colors.muted, "rgba(255,255,255,0.68)") },
   groupLabel: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.3, color: colors.goldBright, marginLeft: 6, marginBottom: 5 },
   storeName: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink, marginTop: 1 },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider, paddingTop: 12, marginTop: "auto", alignItems: "center", gap: 6 },

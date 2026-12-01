@@ -310,7 +310,7 @@ const styles = themed(() => ({
   otp: { fontFamily: fonts.black, fontSize: 26, letterSpacing: 10, color: colors.onSurface, textAlign: "center" },
   hint: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 8 },
   err: { fontFamily: fonts.medium, fontSize: 13, color: colors.error, marginTop: 12 },
-  demo: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.brandTertiary, borderRadius: radius.md, padding: 12, borderWidth: 1, borderColor: "#F0E2B0" },
+  demo: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.brandTertiary, borderRadius: radius.md, padding: 12, borderWidth: 1, borderColor: colors.goldHair },
   demoText: { flex: 1, fontFamily: fonts.medium, fontSize: 14, color: colors.onBrandTertiary },
   demoCode: { fontFamily: fonts.black, letterSpacing: 2 },
   fill: { backgroundColor: colors.brandPrimary, borderRadius: radius.pill, paddingHorizontal: 12, height: 32, justifyContent: "center" },

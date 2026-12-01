@@ -9,7 +9,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, t
 import { api } from "@/src/api";
 import { inr } from "@/src/format";
 import { tenantConfig } from "@/src/tenantConfig";
-import { colors, fonts, themed } from "@/src/theme";
+import { colors, fonts, glassLift, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 export type SchemeQuote = { installment: number; months: number; total_payment: number; benefit: number; benefit_pct: number; worth: number };
 export type Scheme = {
@@ -102,7 +102,7 @@ export function SchemeBanner({ scheme, onPress, compact, testID }: { scheme: Sch
     </View>
   ) : (
     <LinearGradient
-      colors={[colors.goldBright, colors.gold, colors.goldDeep]}
+      colors={slateOr([colors.goldDeep, colors.bgB, colors.bgC], [colors.goldBright, colors.gold, colors.goldDeep])}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
       style={[styles.banner, compact && styles.bannerCompact, styles.generated]}
@@ -125,7 +125,7 @@ export function SchemeBanner({ scheme, onPress, compact, testID }: { scheme: Sch
       ) : null}
       <View style={styles.genFoot}>
         <View style={styles.benefitPill}>
-          <Sparkles size={13} color={colors.goldBright} />
+          <Sparkles size={13} color={slateOr(colors.bgC, colors.goldBright)} />
           <Text style={styles.benefitText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
             Get up to {Number(scheme.benefit_pct || 0).toLocaleString("en-IN")}% benefit
           </Text>
@@ -211,7 +211,7 @@ export function MySchemeCard({ e, onPay, paying, testID, onCancel, autopay }: { 
       ) : null}
       {canPay && onPay && autopay !== "active" ? (
         <Pressable onPress={onPay} disabled={paying} style={({ pressed }) => [styles.payBtn, (pressed || paying) && { opacity: 0.8 }]} testID={testID ? `${testID}-pay` : undefined}>
-          <LinearGradient colors={[colors.goldBright, colors.gold]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+          <LinearGradient colors={slateOr([SLATE_BTN.fill, SLATE_BTN.fill], [colors.goldBright, colors.gold])} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
           {paying ? <ActivityIndicator color={colors.onGold} /> : (
             <Text style={styles.payText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
               Pay instalment {inr(e.installment, 0)}
@@ -243,7 +243,7 @@ export function confirmCancelScheme(e: Enrollment): Promise<boolean> {
 }
 
 const styles = themed(() => ({
-  my: { borderRadius: 22, padding: 16, borderWidth: 1, borderColor: colors.goldHair, backgroundColor: colors.layer2FillB, gap: 10 },
+  my: { borderRadius: 22, padding: 16, borderWidth: 1, borderColor: colors.goldHair, backgroundColor: colors.layer2FillB, gap: 10, ...glassLift() },
   myHead: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   myName: { fontFamily: fonts.displayBold, fontSize: 18, color: colors.ink },
   myAcc: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted, marginTop: 2, letterSpacing: 0.4 },
@@ -258,7 +258,7 @@ const styles = themed(() => ({
   stat: { width: "50%", paddingHorizontal: 4, paddingVertical: 4 },
   statK: { fontFamily: fonts.medium, fontSize: 11, color: colors.muted },
   statV: { fontFamily: fonts.displayBold, fontSize: 16, color: colors.goldBright, marginTop: 1 },
-  payBtn: { height: 46, borderRadius: 23, overflow: "hidden", alignItems: "center", justifyContent: "center", paddingHorizontal: 16 },
+  payBtn: { height: 46, borderRadius: 23, overflow: "hidden", borderWidth: slateOr(1, 0), borderColor: SLATE_BTN.border, alignItems: "center", justifyContent: "center", paddingHorizontal: 16 },
   payText: { fontFamily: fonts.bold, fontSize: 15, color: colors.onGold },
   press: { borderRadius: 22 },
   banner: { width: "100%", aspectRatio: 1.9, borderRadius: 22, overflow: "hidden", borderWidth: 1, borderColor: colors.goldHair, backgroundColor: colors.goldFill },
@@ -272,8 +272,8 @@ const styles = themed(() => ({
   genTag: { fontFamily: fonts.medium, fontSize: 13, color: colors.onGold, opacity: 0.85 },
   genFoot: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8 },
   benefitPill: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.onGold, paddingHorizontal: 12, height: 30, borderRadius: 15, flexShrink: 1 },
-  benefitText: { fontFamily: fonts.bold, fontSize: 12.5, color: colors.goldBright, flexShrink: 1 },
+  benefitText: { fontFamily: fonts.bold, fontSize: 12.5, color: slateOr(colors.bgC, colors.goldBright), flexShrink: 1 },
   genMin: { fontFamily: fonts.semibold, fontSize: 12, color: colors.onGold, flexShrink: 1 },
-  cta: { position: "absolute", right: 12, top: 12, flexDirection: "row", alignItems: "center", gap: 2, backgroundColor: colors.goldBright, paddingLeft: 10, paddingRight: 6, height: 26, borderRadius: 13 },
+  cta: { position: "absolute", right: 12, top: 12, flexDirection: "row", alignItems: "center", gap: 2, backgroundColor: slateOr(SLATE_BTN.fill, colors.goldBright), borderWidth: slateOr(1, 0), borderColor: SLATE_BTN.border, paddingLeft: 10, paddingRight: 6, height: 26, borderRadius: 13 },
   ctaText: { fontFamily: fonts.bold, fontSize: 11.5, color: colors.onGold },
 }));
