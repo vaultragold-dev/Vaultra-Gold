@@ -10,8 +10,8 @@ function vPricing() {
   const head = ph('Pricing', 'Each shop\'s commission on top of the live rate. Changes reach that shop\'s app instantly.');
   const p = S.pricing; if (!p) return head + loading;
   return head + premiumCard() + `<div class="grid g2" style="margin-bottom:16px">
-    <div class="card rate-card"><div class="coin"></div><div><div class="label"><span class="dot ${p.price.live ? 'live' : ''}"></span> Live gold</div><div class="value num">${rv(p.price, p.price.base_rate)} <small>/g</small></div></div></div>
-    <div class="card rate-card"><div class="coin silver"></div><div><div class="label"><span class="dot ${p.price.live ? 'live' : ''}"></span> Live silver</div><div class="value num">${rv(p.price, p.price.silver.base_rate)} <small>/g</small></div></div></div></div>
+    <div class="card rate-card"><div class="coin"></div><div><div class="label"><span class="dot ${p.price.live ? 'live' : ''}"></span> Live gold</div><div class="value num" id="pr_live_gold">${rv(p.price, p.price.base_rate)} <small>/g</small></div></div></div>
+    <div class="card rate-card"><div class="coin silver"></div><div><div class="label"><span class="dot ${p.price.live ? 'live' : ''}"></span> Live silver</div><div class="value num" id="pr_live_silver">${rv(p.price, p.price.silver.base_rate)} <small>/g</small></div></div></div></div>
     <div class="card"><div class="table-wrap"><table><thead><tr><th>Shop</th><th>24K margin / g</th><th>22K margin / g</th><th>18K margin / g</th><th>Silver margin / g</th><th class="r">Customer rates</th><th></th></tr></thead><tbody>
     ${p.shops.map((s) => { const inp = (id, v, max) => `<div class="prefix" style="width:120px"><span>₹</span><input class="input num" type="number" min="0" max="${max}" step="0.01" id="${id}_${s.id}" value="${Math.max(0, Number(v) || 0)}" oninput="if (Number(this.value) < 0) this.value = 0"></div>`; return `<tr><td><b>${esc(s.shop)}</b><div class="sub">${statusBadge(s.status)}</div></td>
       <td>${inp('pg', s.gold_commission_per_g, 1000)}</td><td>${inp('p22', s.gold22_commission_per_g, 1000)}</td><td>${inp('p18', s.gold18_commission_per_g, 1000)}</td><td>${inp('ps', s.silver_commission_per_g, 100)}</td>
@@ -25,7 +25,7 @@ function premiumCard() {
   const row = (k, label, max) => { const x = pr[k]; return `<div class="card pad" style="flex:1;min-width:260px">
       <div style="font-weight:700;margin-bottom:8px">${label}</div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums">
-        <div><div class="sub">MT5 live</div><b>${inr(x.mt5)}</b></div><span style="font-size:20px;color:var(--mute)">+</span>
+        <div><div class="sub">MT5 live</div><b id="prem_mt5_${k}">${inr(x.mt5)}</b></div><span style="font-size:20px;color:var(--mute)">+</span>
         <div><div class="sub">Your box (₹/g)</div><div class="prefix" style="width:130px"><span>₹</span><input class="input num" type="number" min="0" max="${max}" step="0.01" id="prem_${k}" value="${x.premium}" oninput="premPreview('${k}')"></div></div>
         <span style="font-size:20px;color:var(--mute)">=</span>
         <div><div class="sub">Shop base rate</div><b style="font-size:18px;color:var(--gold)" id="prem_out_${k}">${inr(x.base)}</b></div>
@@ -37,6 +37,18 @@ function premiumCard() {
       <button class="btn primary" onclick="savePremium(this)" id="prem-save">Save price box</button>
     </div>
     <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">${row('gold', 'Gold 24K (per gram)', 5000)}${row('silver', 'Silver 999 (per gram)', 500)}</div></div>`;
+}
+/* live: every rate tick moves the MT5 / shop base numbers and the live cards on the Pricing page */
+function premiumLiveTick(data) {
+  if (!S.premium || !data) return;
+  [['gold', data.base_rate], ['silver', data.silver && data.silver.base_rate]].forEach(([k, base]) => {
+    if (base === undefined || base === null || !S.premium[k]) return;
+    const x = S.premium[k];
+    x.base = Number(base); x.mt5 = Math.round((x.base - Number(x.premium || 0)) * 100) / 100;
+    const mt = $('#prem_mt5_' + k); if (mt) mt.textContent = inr(x.mt5);
+    premPreview(k);
+    const live = $('#pr_live_' + k); if (live) live.innerHTML = `${inr(x.base)} <small>/g</small>`;
+  });
 }
 function premPreview(k) { const x = S.premium && S.premium[k]; const el = $('#prem_out_' + k); if (!x || !el) return; el.textContent = inr(Number(x.mt5) + Math.max(0, Number($('#prem_' + k).value) || 0)); }
 async function savePremium(b) {

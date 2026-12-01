@@ -16,7 +16,7 @@ export function AdminHeader({ title, subtitle, back, showLogout }: { title: stri
     <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
       <View style={styles.row}>
         {back ? (
-          <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace("/admin/dashboard"))} style={styles.iconBtn} testID="admin-back-button">
+          <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace("/admin/dashboard" as any))} style={styles.iconBtn} testID="admin-back-button">
             <Text style={styles.backText}>‹</Text>
           </Pressable>
         ) : null}
@@ -29,7 +29,7 @@ export function AdminHeader({ title, subtitle, back, showLogout }: { title: stri
           <Pressable
             onPress={async () => {
               await signOut();
-              router.replace("/admin/login");
+              router.replace("/admin/login" as any);
             }}
             style={styles.logout}
             testID="admin-logout-button"

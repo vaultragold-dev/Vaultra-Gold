@@ -15,7 +15,7 @@ const DOCK_HEIGHT = 62;
 
 type BarProps = {
   state: { index: number; routes: { key: string; name: string }[] };
-  navigation: { navigate: (name: string) => void; emit?: (e: any) => any };
+  navigation?: { navigate?: (name: string) => void; emit?: (e: any) => any };
 };
 
 type Item = { id: string; label: string; Icon: any; route?: string; onPress?: () => void };
@@ -37,9 +37,14 @@ function DockBar({ state, navigation }: BarProps) {
   };
 
   const go = (name: string) => {
-    const route = state.routes.find((r) => r.name === name);
-    const ev = route && navigation.emit ? navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true }) : null;
-    if (!ev?.defaultPrevented) navigation.navigate(name);
+    // expo-router's custom tabBar does not always pass `navigation`; the router works in every case
+    if (current === name) { router.navigate("/" as any); return; }  // tapping the open tab again goes back Home
+    try {
+      const route = state.routes.find((r) => r.name === name);
+      const ev = route && navigation?.emit ? navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true }) : null;
+      if (ev?.defaultPrevented) return;
+    } catch {}
+    router.navigate(`/${name}` as any);
   };
 
   const items: Item[] = [

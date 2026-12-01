@@ -460,7 +460,10 @@ function applyLiveTick(data) {
     rvSilverChg.textContent = `${up ? '▲' : '▼'} ${Math.abs(data.silver.change_pct)}%`;
   }
 
-  // 4. Feed Alert Banner
+  // 4. Pricing page: Master price box + live cards
+  if (typeof premiumLiveTick === 'function') premiumLiveTick(data);
+
+  // 5. Feed Alert Banner
   const alertEl = $('#feedalert');
   if (alertEl) alertEl.innerHTML = feedAlert(S.price);
 

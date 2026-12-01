@@ -1212,15 +1212,21 @@ def product_images(p) -> list:
 
 
 def product_making(p, rate):
-    """rate = shop's 24K rate shown to customers (0 when rates hidden). 22K/18K use the karat rate; 999 = silver."""
+    """rate = shop's 24K rate shown to customers (0 when rates hidden). 22K/18K use the karat rate; 999 = silver.
+    Coins carry a fixed making charge in rupees per coin (making_charges); other items use making %."""
+    coin = (p.category or "") == "coins"
     if p.purity == "999":  # silver coin / article: priced from the shop's live silver rate
         metal = (p.grams or 0) * (silver_rate(p.jeweller_id)[0] if rate else 0)
+        if coin:
+            return r2(metal), (r2(p.making_charges or 0) if rate else 0.0), 0
         pct = p.making_pct if p.making_pct is not None else 12
         return r2(metal), r2(metal * pct / 100), pct
     purity = p.purity if p.purity in PURITIES else "22K"
     if rate and purity != "24K":
         rate = karat_rates(p.jeweller_id)[purity]
     metal = (p.grams or 0) * rate
+    if coin:
+        return r2(metal), (r2(p.making_charges or 0) if rate else 0.0), 0
     pct = p.making_pct if p.making_pct is not None else 12
     return r2(metal), r2(metal * pct / 100), pct
 
@@ -2330,16 +2336,22 @@ async def buy(body: BuyRequest, request: Request, customer: Customer = Depends(g
 
     rate = q.buy
     metal = q.metal or "gold"
-    # GST-inclusive: the customer pays exactly the shown amount; 3% GST comes out of the grams
     if body.mode == "grams":
-        total = r2(body.value * rate)
+        # Buying in grams: the customer gets exactly these grams and pays their value + 3% GST on top
+        grams = r4(body.value)
+        if grams < 0.0001:
+            raise HTTPException(400, "Enter the grams you want to buy")
+        amount = r2(grams * rate)
+        gst = r2(amount * GST_RATE)
+        total = r2(amount + gst)
     else:
+        # Buying in rupees: GST-inclusive - the customer pays exactly the amount; 3% GST comes out of the grams
         total = r2(body.value)
+        gst = r2(total * GST_RATE)
+        amount = r2(total - gst)
+        grams = r4(amount / rate)
     require_booking(customer.jeweller_id, total)
     await require_daily_limit(db, customer, total)
-    gst = r2(total * GST_RATE)
-    amount = r2(total - gst)
-    grams = r4(amount / rate)
 
     cfg = await _pay_cfg(customer.jeweller_id)
     if not cfg and not ALLOW_MOCK_PAYMENTS:
@@ -2737,6 +2749,24 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
     order_id = await _setting(f"rzp_map:{rzp_order}") if rzp_order else None
     if not order_id:
         return {"ok": True}
+    if order_id.startswith(("apay:", "sipr:")) and evt.get("event") in ("payment.captured", "order.paid") and ent.get("id"):
+        try:
+            if order_id.startswith("apay:"):
+                await _confirm_autopay(db, order_id[5:], ent["id"])
+            else:
+                await _confirm_sip_recurring(db, order_id, ent["id"], rzp_order)
+        except HTTPException as e:
+            logging.warning("AutoPay webhook confirm failed for %s: %s", order_id, e.detail)
+        return {"ok": True}
+    if order_id.startswith(("apay:", "sipr:")):
+        if evt.get("event") == "payment.failed" and order_id.startswith("sipr:"):
+            sip = (await db.execute(select(SIP).where(SIP.id == order_id.split(":", 1)[1]))).scalar_one_or_none()
+            if sip:
+                sip.last_status, sip.last_error = "failed", (ent.get("error_description") or "Auto-debit failed")[:300]
+                db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP auto-debit failed",
+                                    message=f"Your ₹{sip.amount:,.0f} SIP instalment could not be debited. Keep balance in your bank account; we will retry next time."))
+                await db.commit()
+        return {"ok": True}
     if order_id.startswith("sp:"):  # Gold Scheme instalment
         if evt.get("event") in ("payment.captured", "order.paid", "payment.authorized") and ent.get("id"):
             try:
@@ -2833,21 +2863,30 @@ async def list_sips(customer: Customer = Depends(get_current_customer), db: Asyn
 
 
 @api.post("/sips")
-async def create_sip(body: SipCreate, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+async def create_sip(body: SipCreate, request: Request, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     require_live_rates()
     require_booking(customer.jeweller_id, body.amount)
+    cfg = await _pay_cfg(customer.jeweller_id)
+    if not cfg and not ALLOW_MOCK_PAYMENTS:
+        raise HTTPException(503, "Online payments are not set up for this store yet. Please contact the store.")
     sip = SIP(
         id=str(uuid.uuid4()), customer_id=customer.id, jeweller_id=customer.jeweller_id,
-        amount=r2(body.amount), frequency=body.frequency, metal=body.metal, status="active",
+        amount=r2(body.amount), frequency=body.frequency, metal=body.metal, status="pending" if cfg else "active",
         installments=0, grams_accumulated=0.0,
-        mandate_ref="UPIMD" + uuid.uuid4().hex[:12].upper(),  # demo UPI AutoPay mandate
+        mandate_ref="" if cfg else "TEST" + uuid.uuid4().hex[:12].upper(),
     )
     db.add(sip)
     await db.flush()
-    _, metal, grams = await _sip_debit(db, sip, customer)  # first instalment is debited right away
+    if cfg:
+        # Real UPI AutoPay: the first instalment registers the mandate; metal is credited once Razorpay confirms it
+        await db.commit()
+        url = await _start_mandate(request, cfg, customer, f"sipm:{sip.id}", sip.amount, max(sip.amount, 1) * 2,
+                                   sip.frequency, {"sip_id": sip.id, "customer_id": customer.id})
+        return _sip_out(sip) | {"checkout_url": url, "autopay": "setup"}
+    _, metal, grams = await _sip_debit(db, sip, customer, method="mock")  # test mode (no gateway): no real money
     await db.commit()
     mt5_cover(metal, grams)
-    return _sip_out(sip)
+    return _sip_out(sip) | {"autopay": "test"}
 
 
 @api.post("/sips/{sip_id}/toggle")
@@ -2868,6 +2907,7 @@ async def cancel_sip(sip_id: str, customer: Customer = Depends(get_current_custo
     if not sip:
         raise HTTPException(404, "SIP not found")
     sip.status = "cancelled"
+    await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
     await db.commit()
     return {"ok": True}
 
@@ -2883,7 +2923,7 @@ def _sip_out(s_):
             "next_run": s_.next_run.isoformat() if s_.next_run else "", "created_at": s_.created_at.isoformat() if s_.created_at else ""}
 
 
-async def _sip_debit(db, sip, customer, advance=True):
+async def _sip_debit(db, sip, customer, advance=True, method: str = "upi_autopay", payment_ref: str = ""):
     """Auto-debit one SIP instalment through the UPI AutoPay mandate (demo payment) and credit metal at the live rate.
     advance=False for an extra manual payment: the next scheduled auto-debit date stays the same."""
     metal = sip.metal or "gold"
@@ -2898,9 +2938,9 @@ async def _sip_debit(db, sip, customer, advance=True):
     txn = Transaction(
         id=str(uuid.uuid4()), invoice_no=await shop_invoice_no(db, customer.jeweller_id), customer_id=customer.id,
         jeweller_id=customer.jeweller_id, type="sip", metal=metal, grams=grams, rate=rate,
-        amount=r2(sip.amount - gst), gst=gst, total=r2(sip.amount), method="upi_autopay",
+        amount=r2(sip.amount - gst), gst=gst, total=r2(sip.amount), method=method,
         status="completed", note=f"{sip.frequency.title()} SIP instalment",
-        extra={"sip_id": sip.id, "mandate": sip.mandate_ref,
+        extra={"sip_id": sip.id, "mandate": sip.mandate_ref, "payment_id": payment_ref, "test_mode": method == "mock",
                "commission": r2(grams * (MARGINS.get(customer.jeweller_id) or {}).get(f"{metal}_comm", 0.0))},
         pool_contribution=metal == "gold"
     )
@@ -2927,7 +2967,16 @@ async def run_sip(sip_id: str, customer: Customer = Depends(get_current_customer
         raise HTTPException(404, "Active SIP not found")
     require_live_rates()
     require_booking(customer.jeweller_id)
-    txn, metal, grams = await _sip_debit(db, sip, customer, advance=False)
+    cfg = await _pay_cfg(customer.jeweller_id)
+    if cfg:
+        m = await _mandate_get("sip", sip.id)
+        if not (m.get("token") and m.get("status") == "active"):
+            raise HTTPException(400, "AutoPay is not active for this SIP yet")
+        await _recurring_charge(cfg, customer, m, sip.amount, "sipx" + sip.id[:20], {"sip_id": sip.id, "what": "SIP instalment"}, f"sipr:{sip.id}")
+        return {"status": "processing", "message": "Debit requested from your bank via UPI AutoPay. Metal is added as soon as the bank confirms."}
+    if not ALLOW_MOCK_PAYMENTS:
+        raise HTTPException(503, "Online payments are not set up for this store yet.")
+    txn, metal, grams = await _sip_debit(db, sip, customer, advance=False, method="mock")
     await db.commit()
     mt5_cover(metal, grams)
     return txn_dict(txn)
@@ -2955,13 +3004,32 @@ async def sip_scheduler():
                             sip.last_status, sip.last_error = "waiting", "Waiting for live rates / booking to be on"
                             await db.commit()
                             continue
-                        _, metal, grams = await _sip_debit(db, sip, customer)
+                        cfg = await _pay_cfg(customer.jeweller_id)
+                        if cfg:
+                            m = await _mandate_get("sip", sip.id)
+                            if not (m.get("token") and m.get("status") == "active"):
+                                sip.last_status, sip.last_error = "waiting", "UPI AutoPay mandate is not active"
+                                sip.next_run = now_utc() + timedelta(days=1)
+                                await db.commit()
+                                continue
+                            sip.next_run = now_utc() + timedelta(days=SIP_DAYS.get(sip.frequency, 30))  # one charge per period
+                            sip.last_status, sip.last_error = "processing", ""
+                            await db.commit()
+                            await _recurring_charge(cfg, customer, m, sip.amount, "sipr" + sip.id[:20], {"sip_id": sip.id, "what": "SIP instalment"}, f"sipr:{sip.id}")
+                            continue
+                        if not ALLOW_MOCK_PAYMENTS:
+                            continue
+                        _, metal, grams = await _sip_debit(db, sip, customer, method="mock")
                         await db.commit()
                     mt5_cover(metal, grams)  # only after the credit is saved
                 except Exception as e:
                     logger.warning(f"SIP auto-debit failed for {sid}: {type(e).__name__}: {str(e)[:200]}")
         except Exception as e:
             logger.warning(f"SIP scheduler error: {type(e).__name__}: {str(e)[:200]}")
+        try:
+            await _autopay_due_schemes()
+        except Exception as e:
+            logger.warning(f"Scheme auto-debit pass failed: {type(e).__name__}: {str(e)[:200]}")
 
 
 # ─── Gifts ────────────────────────────────────────────────────────────────────
@@ -4581,12 +4649,14 @@ async def _catalogue(db, jid=None):
                     "metal": "silver" if silver else "gold",
                     "purity": purity, "purity_pct": round(ppct, 2), "description": p.description or "",
                     "live_rate": r2(live), "commission_per_g": r2(rate - live * ppct / 100) + 0.0, "buy_rate": rate,
-                    "metal_value": metal, "making_pct": pct, "making_amount": making, "total_price": r2(metal + making)})
+                    "metal_value": metal, "making_pct": pct, "making_amount": making, "total_price": r2(metal + making),
+                    "making_charges": r2(p.making_charges or 0) if (p.category or "") == "coins" else 0})
     return out
 
 
 class MakingIn(BaseModel):
-    making_pct: float = Field(ge=0, le=40)
+    making_pct: float = Field(default=0, ge=0, le=40)
+    making_charges: Optional[float] = Field(default=None, ge=0, le=1000000)  # coins: fixed ₹ per coin
     purity: Optional[str] = Field(default=None, pattern="^(24K|22K|18K|999)$")
 
 
@@ -4600,7 +4670,10 @@ async def jp_making(pid: str, body: MakingIn, jeweller: Jeweller = Depends(get_c
     p = (await db.execute(select(Product).where(Product.id == pid, Product.jeweller_id == jeweller.id))).scalar_one_or_none()
     if not p:
         raise HTTPException(404, "Product not found")
-    p.making_pct = r2(body.making_pct)
+    if body.making_charges is not None:
+        p.making_charges = r2(body.making_charges)
+    else:
+        p.making_pct = r2(body.making_pct)
     if body.purity:
         p.purity = body.purity
     await audit(db, "jeweller", jeweller, "product.making", p.name, {"making_pct": body.making_pct, "purity": p.purity}, jeweller.id)
@@ -7383,6 +7456,7 @@ async def public_scheme(sid: str, installment: float = 0, db: AsyncSession = Dep
 
 class EnrollBody(BaseModel):
     installment: float = Field(gt=0, le=1000000)
+    autopay: bool = True
 
 
 @api.post("/schemes/{sid}/enroll")
@@ -7404,7 +7478,7 @@ async def scheme_enroll(sid: str, body: EnrollBody, customer: Customer = Depends
                          account_no=f"GS{now_utc().astimezone(inv.IST).strftime('%y%m')}{secrets.randbelow(900000) + 100000}",
                          installment=amt, months=s.months, benefit_pct=s.benefit_pct or 0,
                          snapshot={"name": s.name, "banner_url": s.banner_url, "tagline": s.tagline, "terms": s.terms or [],
-                                   "redeem_days": s.redeem_days})
+                                   "redeem_days": s.redeem_days, "autopay": bool(body.autopay)})
     db.add(e)
     db.add(Notification(id=str(uuid.uuid4()), customer_id=customer.id, type="scheme", title="Scheme started",
                         message=f"You joined {s.name} - ₹{amt:,.0f} x {s.months} months. Pay your first instalment to begin."))
@@ -7439,6 +7513,13 @@ async def scheme_pay(eid: str, request: Request, customer: Customer = Depends(ge
     db.add(sp)
     await db.commit()
     out = {"payment_id": sp.id, "amount": r2(sp.amount), "installment_no": sp.installment_no, "provider": sp.method}
+    m = await _mandate_get("se", e.id)
+    if cfg and (e.snapshot or {}).get("autopay", True) and not (m.get("token") and m.get("status") == "active"):
+        # first instalment also registers UPI AutoPay; later months are debited automatically
+        out["checkout_url"] = await _start_mandate(request, cfg, customer, f"sp:{sp.id}", sp.amount, sp.amount, "monthly",
+                                                   {"scheme_payment": sp.id, "enrollment": e.id})
+        out["autopay"] = "setup"
+        return out
     if cfg:
         rzp = await _rzp_call(cfg, "POST", "/orders", {"amount": int(round(sp.amount * 100)), "currency": "INR", "receipt": ("sp" + sp.id)[:40],
                                                       "notes": {"scheme_payment": sp.id, "enrollment": e.id, "customer_id": customer.id}})
@@ -7636,6 +7717,8 @@ async def jp_scheme_status(eid: str, body: SchemeStatusBody, jeweller: Jeweller 
     if not e:
         raise HTTPException(404, "Enrolment not found")
     e.status = body.status
+    if body.status in ("cancelled", "redeemed"):
+        await _mandate_cancel(e.jeweller_id, "se", e.id)
     await audit(db, "jeweller", jeweller, "scheme.status", e.account_no, {"status": body.status}, jeweller.id)
     await db.commit()
     return enrollment_dict(e)
@@ -7647,6 +7730,263 @@ async def jp_scheme_payments(eid: str, jeweller: Jeweller = Depends(get_current_
                                                          SchemePayment.status == "paid").order_by(SchemePayment.installment_no))).scalars().all()
     return {"payments": [{"no": p.installment_no, "amount": r2(p.amount), "method": p.method, "reference": p.reference,
                           "paid_at": p.paid_at.isoformat() if p.paid_at else ""} for p in rows]}
+
+
+# ═══════════════════ UPI AutoPay (Razorpay recurring) for SIPs and Gold Schemes ═══════════════════
+# The first instalment registers the customer's UPI AutoPay mandate through the shop's own Razorpay account
+# (Razorpay order with a `token` + Checkout `recurring: 1`). Every later instalment is charged automatically on its
+# date with POST /payments/create/recurring; metal is credited / the instalment is marked paid ONLY when Razorpay
+# confirms the money (callback or webhook). Shops without Razorpay keep the old test mode (no real money).
+# State per plan: app_settings "mandate:sip:<id>" / "mandate:se:<id>" = {customer, token, status, next_due, freq}.
+APAY_FREQ = {"daily": "daily", "weekly": "weekly", "monthly": "monthly"}
+APAY_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
+
+
+def _paise(x: float) -> int:
+    return int(round(float(x) * 100))
+
+
+async def _rzp_customer(cfg: dict, c: Customer) -> str:
+    key = f"rzpcust:{c.jeweller_id}:{c.id}"
+    cid = await _setting(key)
+    if cid:
+        return cid
+    r = await _rzp_call(cfg, "POST", "/customers", {"name": (_cname(c) or "Customer")[:50], "contact": "+91" + re.sub(r"\D", "", c.phone or "")[-10:],
+                                                    "email": c.email or f"{(c.wallet_id or c.id[:8]).lower()}@customers.vaultragold.com", "fail_existing": "0"})
+    await _setting(key, r["id"])
+    return r["id"]
+
+
+async def _mandate_get(kind: str, oid: str) -> dict:
+    return await _json_setting(f"mandate:{kind}:{oid}")
+
+
+async def _mandate_put(kind: str, oid: str, rec: dict):
+    await _setting(f"mandate:{kind}:{oid}", json.dumps(rec))
+
+
+async def _mandate_cancel(jid: str, kind: str, oid: str):
+    """Stop future auto-debits: cancel the token at Razorpay (best effort) and mark the mandate cancelled."""
+    m = await _mandate_get(kind, oid)
+    if not m:
+        return
+    cfg = await _pay_cfg(jid)
+    if cfg and m.get("token") and m.get("customer"):
+        try:
+            await _rzp_call(cfg, "DELETE", f"/customers/{m['customer']}/tokens/{m['token']}")
+        except HTTPException as e:
+            logger.warning(f"Mandate cancel at Razorpay failed for {kind}:{oid}: {e.detail}")
+    m["status"] = "cancelled"
+    await _mandate_put(kind, oid, m)
+
+
+def _apay_sig(ref: str) -> str:
+    return _order_sig("apay:" + ref)
+
+
+async def _start_mandate(request: Request, cfg: dict, c: Customer, ref: str, amount: float, max_amount: float, freq: str, notes: dict) -> str:
+    """Razorpay order that both charges the first instalment and registers UPI AutoPay. Returns the checkout URL."""
+    cust = await _rzp_customer(cfg, c)
+    order = await _rzp_call(cfg, "POST", "/orders", {
+        "amount": _paise(amount), "currency": "INR", "customer_id": cust, "method": "upi", "payment_capture": 1,
+        "receipt": ref[:40], "notes": notes,
+        "token": {"max_amount": _paise(max_amount), "expire_at": int((now_utc() + timedelta(days=3650)).timestamp()),
+                  "frequency": APAY_FREQ.get(freq, "as_presented")}})
+    await _setting(f"apay:{ref}", json.dumps({"order": order["id"], "customer": cust, "jid": c.jeweller_id, "amount": amount, "freq": freq}))
+    await _setting(f"rzp_map:{order['id']}", f"apay:{ref}")
+    return f"{_public_base(request)}/api/payments/autopay/{ref}?sig={_apay_sig(ref)}"
+
+
+@api.get("/payments/autopay/{ref}", response_class=HTMLResponse)
+async def autopay_checkout_page(ref: str, request: Request, sig: str = "", db: AsyncSession = Depends(get_db)):
+    if not hmac.compare_digest(sig, _apay_sig(ref)):
+        raise HTTPException(403, "Invalid payment link")
+    rec = await _json_setting(f"apay:{ref}")
+    cfg = await _pay_cfg(rec.get("jid", "")) if rec else None
+    if not rec or not cfg:
+        return _pay_page("Unavailable", "<h2>Payment unavailable</h2><p>The store's payment gateway is not active right now.</p>")
+    if rec.get("done"):
+        return _pay_page("Done", "<h2>AutoPay is set up ✓</h2><p>You can close this screen.</p>")
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == rec["jid"]))).scalar_one()
+    base = _public_base(request)
+    what = "Gold Scheme instalment" if ref.startswith("sp:") else "SIP instalment"
+    opts = {"key": cfg["key_id"], "order_id": rec["order"], "customer_id": rec["customer"], "recurring": "1",
+            "name": j.app_name or j.business_name, "description": f"{what} + UPI AutoPay",
+            "callback_url": f"{base}/api/payments/autopay/{ref}/callback?sig={sig}", "redirect": True, "theme": {"color": "#B8860B"}}
+    cancel = f"{base}/api/payments/result?status=cancelled"
+    return _pay_page("Set up AutoPay", f"""<h2>{html_escape(j.app_name or j.business_name)}</h2><p>{html_escape(what)}</p>
+<div class="amt">₹{float(rec['amount']):,.2f}</div><p>Pay now and approve UPI AutoPay in your UPI app.<br>Next instalments are debited automatically ({html_escape(rec.get('freq', 'monthly'))}). Cancel anytime in the app.</p>
+<button id="pay">Pay &amp; set up AutoPay</button><script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>var o={json.dumps(opts)};o.modal={{ondismiss:function(){{location.href={json.dumps(cancel)};}}}};
+var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
+
+
+async def _confirm_autopay(db, ref: str, payment_id: str) -> bool:
+    """First instalment paid + mandate approved: store the token, then credit the SIP / mark the scheme instalment paid."""
+    rec = await _json_setting(f"apay:{ref}")
+    if not rec:
+        return False
+    if rec.get("done"):
+        return True
+    cfg = await _pay_cfg(rec["jid"])
+    if not cfg:
+        return False
+    pay = await _rzp_call(cfg, "GET", f"/payments/{payment_id}")
+    if pay.get("order_id") != rec["order"] or int(pay.get("amount", 0)) != _paise(rec["amount"]):
+        return False
+    if pay.get("status") == "authorized":
+        pay = await _rzp_call(cfg, "POST", f"/payments/{payment_id}/capture", {"amount": _paise(rec["amount"]), "currency": "INR"})
+    if pay.get("status") != "captured":
+        return False
+    token = pay.get("token_id") or ""
+    freq = rec.get("freq", "monthly")
+    nxt = (now_utc() + timedelta(days=APAY_DAYS.get(freq, 30))).isoformat()
+    if ref.startswith("sp:"):
+        sp = (await db.execute(select(SchemePayment).where(SchemePayment.id == ref[3:]))).scalar_one_or_none()
+        if not sp:
+            return False
+        await _mandate_put("se", sp.enrollment_id, {"customer": rec["customer"], "token": token, "status": "active" if token else "missing",
+                                                     "next_due": nxt, "freq": "monthly", "jid": rec["jid"]})
+        await _mark_scheme_paid(db, sp, pay.get("method") or "upi_autopay", payment_id)
+    elif ref.startswith("sipm:"):
+        sip = (await db.execute(select(SIP).where(SIP.id == ref[5:]))).scalar_one_or_none()
+        if not sip:
+            return False
+        customer = (await db.execute(select(Customer).where(Customer.id == sip.customer_id))).scalar_one()
+        await _mandate_put("sip", sip.id, {"customer": rec["customer"], "token": token, "status": "active" if token else "missing", "jid": rec["jid"]})
+        if sip.status == "pending":
+            sip.status = "active"
+        sip.mandate_ref = (token or payment_id)[:40]
+        _, metal, grams = await _sip_debit(db, sip, customer, method="upi_autopay", payment_ref=payment_id)
+        await db.commit()
+        mt5_cover(metal, grams)
+    rec["done"] = True
+    await _setting(f"apay:{ref}", json.dumps(rec))
+    return True
+
+
+@api.post("/payments/autopay/{ref}/callback")
+async def autopay_callback(ref: str, request: Request, sig: str = "", db: AsyncSession = Depends(get_db)):
+    base = _public_base(request)
+    fail = Response(status_code=303, headers={"Location": f"{base}/api/payments/result?status=failed"})
+    if not hmac.compare_digest(sig, _apay_sig(ref)):
+        return fail
+    form = await request.form()
+    pid, roid, rsig = form.get("razorpay_payment_id", ""), form.get("razorpay_order_id", ""), form.get("razorpay_signature", "")
+    rec = await _json_setting(f"apay:{ref}")
+    cfg = await _pay_cfg(rec.get("jid", "")) if rec else None
+    if not (rec and cfg and pid and roid and rsig) or roid != rec.get("order"):
+        return fail
+    expected = hmac.new(cfg["key_secret"].encode(), f"{roid}|{pid}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, rsig):
+        return fail
+    try:
+        ok = await _confirm_autopay(db, ref, pid)
+    except HTTPException:
+        ok = False
+    return Response(status_code=303, headers={"Location": f"{base}/api/payments/result?status={'success' if ok else 'pending'}"})
+
+
+async def _recurring_charge(cfg: dict, c: Customer, m: dict, amount: float, receipt: str, notes: dict, map_to: str):
+    """Charge one instalment on an approved mandate. Razorpay confirms later (webhook) - nothing is credited here."""
+    order = await _rzp_call(cfg, "POST", "/orders", {"amount": _paise(amount), "currency": "INR", "payment_capture": 1, "receipt": receipt[:40], "notes": notes})
+    await _setting(f"rzp_map:{order['id']}", map_to)
+    await _rzp_call(cfg, "POST", "/payments/create/recurring", {
+        "email": c.email or f"{(c.wallet_id or c.id[:8]).lower()}@customers.vaultragold.com", "contact": "+91" + re.sub(r"\D", "", c.phone or "")[-10:],
+        "amount": _paise(amount), "currency": "INR", "order_id": order["id"], "customer_id": m["customer"], "token": m["token"],
+        "recurring": "1", "description": notes.get("what", "Instalment"), "notes": notes})
+    return order["id"]
+
+
+async def _confirm_sip_recurring(db, map_val: str, payment_id: str, order_id: str) -> bool:
+    """map_val = sipr:<sip_id>. Credit metal for an auto-debited SIP instalment once Razorpay captured the money."""
+    if await _setting(f"sippaid:{order_id}"):
+        return True
+    sip = (await db.execute(select(SIP).where(SIP.id == map_val.split(":", 1)[1]))).scalar_one_or_none()
+    if not sip:
+        return False
+    cfg = await _pay_cfg(sip.jeweller_id)
+    pay = await _rzp_call(cfg, "GET", f"/payments/{payment_id}") if cfg else {}
+    if pay.get("order_id") != order_id or pay.get("status") != "captured":
+        return False
+    await _setting(f"sippaid:{order_id}", payment_id)
+    customer = (await db.execute(select(Customer).where(Customer.id == sip.customer_id))).scalar_one()
+    sip_amount = sip.amount
+    sip.amount = int(pay.get("amount", 0)) / 100 or sip_amount  # credit exactly what was collected
+    _, metal, grams = await _sip_debit(db, sip, customer, advance=False, method="upi_autopay", payment_ref=payment_id)
+    sip.amount = sip_amount
+    await db.commit()
+    mt5_cover(metal, grams)
+    return True
+
+
+async def _autopay_due_schemes():
+    """Charge Gold Scheme instalments whose date has come, on approved mandates."""
+    async with AsyncSessionLocal() as db:
+        keys = (await db.execute(text("SELECT key, value FROM app_settings WHERE key LIKE 'mandate:se:%'"))).all()
+    for key, raw in keys:
+        try:
+            m = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if m.get("status") != "active" or not m.get("token") or not m.get("next_due") or m["next_due"] > now_utc().isoformat():
+            continue
+        eid = key.split(":", 2)[2]
+        try:
+            async with AsyncSessionLocal() as db:
+                e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == eid))).scalar_one_or_none()
+                if not e or e.status != "active" or (e.paid_count or 0) >= e.months:
+                    m["status"] = "completed" if e and e.status == "matured" else m.get("status")
+                    if not e or e.status != "active":
+                        m["status"] = "stopped"
+                    await _mandate_put("se", eid, m)
+                    continue
+                cfg = await _pay_cfg(e.jeweller_id)
+                if not cfg:
+                    continue
+                c = (await db.execute(select(Customer).where(Customer.id == e.customer_id))).scalar_one()
+                sp = SchemePayment(id=str(uuid.uuid4()), enrollment_id=e.id, jeweller_id=e.jeweller_id, customer_id=e.customer_id,
+                                   installment_no=(e.paid_count or 0) + 1, amount=e.installment, method="upi_autopay")
+                db.add(sp)
+                await db.commit()
+                m["next_due"] = (now_utc() + timedelta(days=30)).isoformat()  # never charge twice for the same month
+                await _mandate_put("se", eid, m)
+                await _setting(f"rzp_order:sp:{sp.id}", "pending")
+                oid = await _recurring_charge(cfg, c, m, e.installment, "sp" + sp.id, {"scheme_payment": sp.id, "what": f"{(e.snapshot or {}).get('name', 'Gold Scheme')} instalment"}, f"sp:{sp.id}")
+                await _setting(f"rzp_order:sp:{sp.id}", oid)
+        except Exception as ex:
+            logger.warning(f"Scheme auto-debit failed for {eid}: {type(ex).__name__}: {str(ex)[:200]}")
+
+
+@api.post("/me/schemes/{eid}/cancel")
+async def scheme_cancel(eid: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """Customer stops the plan: no more auto-debits. Instalments already paid are settled by the shop as per the scheme terms."""
+    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == eid, SchemeEnrollment.customer_id == customer.id))).scalar_one_or_none()
+    if not e or e.status not in ("active", "matured"):
+        raise HTTPException(404, "Active scheme not found")
+    e.status = "cancelled"
+    await _mandate_cancel(e.jeweller_id, "se", e.id)
+    name = (e.snapshot or {}).get("name", "Gold Scheme")
+    msg = f"{name} ({e.account_no}) is cancelled. AutoPay is stopped." + (
+        f" You have paid ₹{e.paid_total:,.0f}; visit the store to use or settle it as per the scheme terms." if (e.paid_total or 0) > 0 else "")
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=customer.id, type="scheme", title="Scheme cancelled", message=msg))
+    await db.commit()
+    return enrollment_dict(e) | {"message": msg}
+
+
+@api.get("/me/autopay")
+async def my_autopay(customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """AutoPay status for the customer's SIPs and schemes (shown on their cards)."""
+    sips = (await db.execute(select(SIP.id).where(SIP.customer_id == customer.id))).scalars().all()
+    ens = (await db.execute(select(SchemeEnrollment.id).where(SchemeEnrollment.customer_id == customer.id))).scalars().all()
+    out = {}
+    for sid in sips:
+        m = await _mandate_get("sip", sid)
+        out[sid] = m.get("status", "") if m else ""
+    for eid in ens:
+        m = await _mandate_get("se", eid)
+        out[eid] = (m.get("status", "") if m else "")
+    return {"gateway": bool(await _pay_cfg(customer.jeweller_id)), "status": out}
 
 
 # ── Product photos (up to 5) ──

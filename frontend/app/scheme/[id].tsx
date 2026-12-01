@@ -10,7 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "@/src/api";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { ScreenHeader } from "@/src/components/Header";
-import { MySchemeCard, RichText, SchemeBanner, payInstalment, quoteFor, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
+import { MySchemeCard, RichText, SchemeBanner, confirmCancelScheme, payInstalment, quoteFor, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
 import { useToast } from "@/src/components/Toast";
 import { Button } from "@/src/components/ui";
 import { inr } from "@/src/format";
@@ -54,6 +54,7 @@ export default function SchemeScreen() {
   const [error, setError] = useState("");
   const [amountText, setAmountText] = useState("");
   const [mine, setMine] = useState<Enrollment[]>([]);
+  const [autopay, setAutopay] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [payingId, setPayingId] = useState<string | null>(null);
 
@@ -76,7 +77,8 @@ export default function SchemeScreen() {
     if (!token) return setMine([]);
     try {
       const r = await api<{ enrollments: (Enrollment & { scheme_id?: string })[] }>("/me/schemes");
-      setMine((r?.enrollments || []).filter((e) => e.scheme_id === id || (!e.scheme_id && !!scheme && e.scheme?.name === scheme.name)));
+      setMine((r?.enrollments || []).filter((e) => e.status !== "cancelled" && (e.scheme_id === id || (!e.scheme_id && !!scheme && e.scheme?.name === scheme.name))));
+      api<{ status: Record<string, string> }>("/me/autopay").then((a) => setAutopay(a?.status || {})).catch(() => {});
     } catch {}
   }, [token, id, scheme]);
 
@@ -181,7 +183,7 @@ export default function SchemeScreen() {
           <View style={{ gap: 12 }}>
             <Text style={styles.h2}>Your plan</Text>
             {mine.map((e) => (
-              <MySchemeCard key={e.id} e={e} paying={payingId === e.id} onPay={() => pay(e)} testID={`scheme-mine-${e.id}`} />
+              <MySchemeCard key={e.id} e={e} paying={payingId === e.id} onPay={() => pay(e)} autopay={autopay[e.id]} onCancel={async () => { if (await confirmCancelScheme(e)) { toast("success", "Scheme cancelled", "AutoPay is stopped"); loadMine(); } }} testID={`scheme-mine-${e.id}`} />
             ))}
           </View>
         ) : null}
@@ -253,6 +255,9 @@ export default function SchemeScreen() {
             <Text style={styles.startText}>{token ? (mine.length ? "Start another plan" : "Start Now") : "Sign in to Start"}</Text>
           )}
         </Pressable>
+        <Text style={{ fontFamily: fonts.regular, fontSize: 12, color: colors.muted, textAlign: "center", marginTop: -4 }}>
+          UPI AutoPay: pay the first instalment now; every next month is debited automatically. Cancel anytime.
+        </Text>
 
         {benefits.length ? (
           <View style={styles.card}>

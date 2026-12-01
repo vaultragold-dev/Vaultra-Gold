@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import * as WebBrowser from "expo-web-browser";
 import { ChevronRight, Crown, Sparkles } from "lucide-react-native";
 import React from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, Alert, Platform } from "react-native";
 
 import { api } from "@/src/api";
 import { inr } from "@/src/format";
@@ -152,10 +152,11 @@ export function SchemeBanner({ scheme, onPress, compact, testID }: { scheme: Sch
   );
 }
 
-const STATUS_LABEL: Record<string, string> = { active: "Active", matured: "Matured", redeemed: "Redeemed" };
+const STATUS_LABEL: Record<string, string> = { active: "Active", matured: "Matured", redeemed: "Redeemed", cancelled: "Cancelled" };
+const AUTOPAY_LABEL: Record<string, string> = { active: "UPI AutoPay active · next instalment debits automatically", missing: "AutoPay not approved · pay manually", cancelled: "AutoPay stopped", stopped: "AutoPay stopped", completed: "AutoPay completed" };
 
 /** "My Schemes" card for a joined plan: account no, paid x/N progress, totals and the pay button. */
-export function MySchemeCard({ e, onPay, paying, testID }: { e: Enrollment; onPay?: () => void; paying?: boolean; testID?: string }) {
+export function MySchemeCard({ e, onPay, paying, testID, onCancel, autopay }: { e: Enrollment; onPay?: () => void; paying?: boolean; testID?: string; onCancel?: () => void; autopay?: string }) {
   const months = Math.max(1, e.months || 1);
   const pct = Math.min(1, Math.max(0, (e.paid_count || 0) / months));
   const canPay = e.status === "active" && (e.paid_count || 0) < months;
@@ -203,7 +204,12 @@ export function MySchemeCard({ e, onPay, paying, testID }: { e: Enrollment; onPa
           </View>
         ))}
       </View>
-      {canPay && onPay ? (
+      {e.status === "active" ? (
+        <Text style={styles.progLabel} numberOfLines={2}>
+          {autopay ? AUTOPAY_LABEL[autopay] || "UPI AutoPay" : "Pay the first instalment to set up UPI AutoPay"}
+        </Text>
+      ) : null}
+      {canPay && onPay && autopay !== "active" ? (
         <Pressable onPress={onPay} disabled={paying} style={({ pressed }) => [styles.payBtn, (pressed || paying) && { opacity: 0.8 }]} testID={testID ? `${testID}-pay` : undefined}>
           <LinearGradient colors={[colors.goldBright, colors.gold]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
           {paying ? <ActivityIndicator color={colors.onGold} /> : (
@@ -213,8 +219,27 @@ export function MySchemeCard({ e, onPay, paying, testID }: { e: Enrollment; onPa
           )}
         </Pressable>
       ) : null}
+      {(e.status === "active" || e.status === "matured") && onCancel ? (
+        <Pressable onPress={onCancel} hitSlop={8} style={({ pressed }) => [{ alignSelf: "center", paddingVertical: 6 }, pressed && { opacity: 0.6 }]} testID={testID ? `${testID}-cancel` : undefined}>
+          <Text style={[styles.progLabel, { color: colors.error, textDecorationLine: "underline" }]}>Cancel scheme</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
+}
+
+/** Asks for confirmation, cancels the plan (stops AutoPay) and resolves true when cancelled. */
+export function confirmCancelScheme(e: Enrollment): Promise<boolean> {
+  return new Promise((resolve) => {
+    const paid = Number(e.paid_total || 0);
+    const msg = `${e.scheme?.name || "This scheme"} will stop and no more instalments will be debited.` +
+      (paid > 0 ? ` You have paid ${inr(paid, 0)} — the store settles it as per the scheme terms.` : "");
+    const run = async () => {
+      try { await api(`/me/schemes/${e.id}/cancel`, { method: "POST" }); resolve(true); } catch (err: any) { Alert.alert("Could not cancel", err?.message || "Please try again"); resolve(false); }
+    };
+    if (Platform.OS === "web") { if (typeof window !== "undefined" && window.confirm(msg)) run(); else resolve(false); return; }
+    Alert.alert("Cancel scheme?", msg, [{ text: "Keep scheme", style: "cancel", onPress: () => resolve(false) }, { text: "Cancel scheme", style: "destructive", onPress: run }]);
+  });
 }
 
 const styles = themed(() => ({

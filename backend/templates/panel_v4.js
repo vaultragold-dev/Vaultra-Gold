@@ -68,16 +68,16 @@ async function saveEditPhotos() {
 
 /* ── Coins (shown on the app home in a "Coins" row) ── */
 function vCoins() {
-  const head = `<div class="page-head"><div><h2>Coins</h2><p>Gold and silver coins shown on the app home screen. Price follows the live rate: weight × rate + making %.</p></div><button class="btn gold" onclick="addCoin()" id="add-coin">${icon('plus')} Add coin</button></div>`;
+  const head = `<div class="page-head"><div><h2>Coins</h2><p>Gold and silver coins shown on the app home screen. Price follows the live rate: weight × live rate + making charge (₹ per coin).</p></div><button class="btn gold" onclick="addCoin()" id="add-coin">${icon('plus')} Add coin</button></div>`;
   const c = S.cat; if (!c) return head + loading;
   const coins = c.products.filter((p) => p.category === 'coins');
-  return head + `<div class="card"><div class="table-wrap"><table><thead><tr><th>Photo</th><th>Coin</th><th>Metal</th><th class="r">Weight</th><th class="r">Rate / g</th><th>Making %</th><th class="r">Price in app</th><th></th></tr></thead><tbody>
+  return head + `<div class="card"><div class="table-wrap"><table><thead><tr><th>Photo</th><th>Coin</th><th>Metal</th><th class="r">Weight</th><th class="r">Rate / g</th><th>Making (₹ per coin)</th><th class="r">Price in app</th><th></th></tr></thead><tbody>
     ${coins.length ? coins.map((p) => `<tr><td><div class="thumb" style="background-image:url('${esc(p.image_url)}')"></div><div class="sub">${(p.images || []).length} photo(s)</div></td>
       <td><b>${esc(p.name)}</b>${p.tag ? `<div class="sub">${esc(p.tag)}</div>` : ''}</td>
       <td>${p.metal === 'silver' ? '<span class="badge">Silver 999</span>' : `<span class="badge gold">Gold ${esc(p.purity)}</span>`}</td>
       <td class="r num">${g4(p.grams)}</td><td class="r num">${inr(p.buy_rate)}</td>
-      <td><div style="display:flex;gap:6px;align-items:center"><input class="input num" type="number" min="0" max="40" step="0.5" style="width:76px" value="${p.making_pct}" id="mk_${p.id}"><button class="btn sm" onclick="setMaking('${p.id}',$('#mk_${p.id}').value)">Set</button></div></td>
-      <td class="r num"><b>${inr0(p.total_price)}</b></td>
+      <td><div style="display:flex;gap:6px;align-items:center"><div class="prefix" style="width:110px"><span>₹</span><input class="input num" type="number" min="0" step="1" value="${p.making_charges || 0}" id="mk_${p.id}"></div><button class="btn sm" onclick="setCoinMaking('${p.id}',$('#mk_${p.id}').value)">Set</button></div></td>
+      <td class="r num"><b>${inr0(p.total_price)}</b><div class="sub">metal ${inr0(p.metal_value)} + making ${inr0(p.making_amount)}</div></td>
       <td class="r" style="white-space:nowrap"><button class="btn sm" onclick="editPhotos('${p.id}')">Photos</button> <button class="btn sm danger" onclick="delProduct('${p.id}')">Remove</button></td></tr>`).join('')
       : emptyRow(8, 'No coins yet', 'Add 1g, 2g, 5g, 10g gold coins or silver coins — they appear on the app home.')}
     </tbody></table></div></div>`;
@@ -89,18 +89,22 @@ function addCoin() {
       <div class="field"><label>Metal & purity</label><select class="select" id="cn_pur" onchange="coinName()"><option value="24K">Gold 24K (999)</option><option value="22K">Gold 22K (916)</option><option value="999">Silver 999</option></select></div>
       <div class="field"><label>Weight (grams)</label><input class="input" id="cn_g" type="number" step="0.001" min="0.1" value="1" oninput="coinName()"></div>
       <div class="field" style="grid-column:1/-1"><label>Name</label><input class="input" id="cn_name" value="1g Gold Coin 24K"></div>
-      <div class="field"><label>Making %</label><input class="input" id="cn_mk" type="number" min="0" max="40" step="0.5" value="5"></div>
+      <div class="field"><label>Making charge (₹ per coin)</label><div class="prefix"><span>₹</span><input class="input" id="cn_mk" type="number" min="0" step="1" value="250"></div><div class="hint">Added to the price: weight × live rate + this amount</div></div>
       <div class="field"><label>Tag (optional)</label><input class="input" id="cn_tag" placeholder="Lakshmi · BIS Hallmarked"></div>
       <div class="field" style="grid-column:1/-1"><label>Photos (up to ${MAX_PHOTOS})</label><input class="input" type="file" accept="image/*" multiple style="padding-top:8px" onchange="addNewPhotos(this)"><div id="new-photos"></div></div>
     </div><div class="modal-f"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="save-coin" onclick="saveCoin()">Add coin</button></div>`);
 }
 function coinName() { const pur = $('#cn_pur').value, g = $('#cn_g').value || 1; $('#cn_name').value = pur === '999' ? `${g}g Silver Coin 999` : `${g}g Gold Coin ${pur}`; }
+async function setCoinMaking(id, v) {
+  const n = Number(v); if (!(n >= 0)) return toast('Enter the making charge in rupees', true);
+  try { await api(`/jeweller/v3/products/${id}/making`, { method: 'PUT', body: { making_charges: n } }); toast(`Making set to ₹${n} per coin`); loadCat(); } catch (e) { toast(e.message, true); }
+}
 async function saveCoin() {
   const b = $('#save-coin'); b.disabled = true;
   try {
     const g = Number($('#cn_g').value);
     if (!(g > 0) || !$('#cn_name').value.trim()) throw new Error('Enter the coin weight and name');
-    await api('/jeweller/products', { method: 'POST', body: { name: $('#cn_name').value.trim(), category: 'coins', tag: $('#cn_tag').value, grams: g, making_pct: Number($('#cn_mk').value || 0), purity: $('#cn_pur').value, images: S.newPhotos, image_url: S.newPhotos[0] || '', description: `${$('#cn_name').value.trim()} · BIS Hallmarked` } });
+    await api('/jeweller/products', { method: 'POST', body: { name: $('#cn_name').value.trim(), category: 'coins', tag: $('#cn_tag').value, grams: g, making_pct: 0, making_charges: Number($('#cn_mk').value || 0), purity: $('#cn_pur').value, images: S.newPhotos, image_url: S.newPhotos[0] || '', description: `${$('#cn_name').value.trim()} · BIS Hallmarked` } });
     closeModal(); toast('Coin added — live in the app'); loadCat();
   } catch (e) { toast(e.message, true); b.disabled = false; }
 }

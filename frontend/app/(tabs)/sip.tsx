@@ -12,7 +12,8 @@ import { ScreenHeader } from "@/src/components/Header";
 import { useToast } from "@/src/components/Toast";
 import { Button, Card, Sheet, StatusBadge } from "@/src/components/ui";
 import { grams, inr, shortDate } from "@/src/format";
-import { MySchemeCard, SchemeBanner, payInstalment, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
+import { MySchemeCard, SchemeBanner, confirmCancelScheme, payInstalment, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
+import * as WebBrowser from "expo-web-browser";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
@@ -53,6 +54,7 @@ export default function SipScreen() {
   const [schemesLoaded, setSchemesLoaded] = useState(false);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [payingId, setPayingId] = useState<string | null>(null);
+  const [autopay, setAutopay] = useState<Record<string, string>>({});
 
   const loadSchemes = useCallback(async () => {
     const jobs: Promise<unknown>[] = [];
@@ -67,6 +69,11 @@ export default function SipScreen() {
       jobs.push(
         api<{ enrollments: Enrollment[] }>("/me/schemes")
           .then((r) => setEnrollments(r?.enrollments || []))
+          .catch(() => {})
+      );
+      jobs.push(
+        api<{ status: Record<string, string> }>("/me/autopay")
+          .then((r) => setAutopay(r?.status || {}))
           .catch(() => {})
       );
     } else setEnrollments([]);
@@ -103,9 +110,16 @@ export default function SipScreen() {
     setBusy(true);
     try {
       const r = await api("/sips", { method: "POST", body: { amount, frequency: freq, metal, tenant } });
-      toast("success", `${metal === "silver" ? "Silver" : "Gold"} SIP activated`, `UPI AutoPay set up · first ${inr(amount, 0)} debited · ${grams(r.grams_accumulated, 4)} added`);
+      if (r.checkout_url) {
+        // Real UPI AutoPay: pay the first instalment and approve the mandate in the UPI app
+        await WebBrowser.openBrowserAsync(r.checkout_url);
+        toast("success", "SIP set up", "Once your bank confirms, the first instalment is credited and future instalments debit automatically.");
+      } else {
+        toast("success", `${metal === "silver" ? "Silver" : "Gold"} SIP activated`, `Test mode (store has no payment gateway) · ${grams(r.grams_accumulated, 4)} added`);
+      }
       load();
       refresh();
+      loadSchemes();
     } catch (e: any) {
       toast("error", "Could not start SIP", e.message);
     } finally {
@@ -116,7 +130,8 @@ export default function SipScreen() {
   const act = async (path: string, method: string, msg: string) => {
     try {
       const r = await api(path, { method });
-      toast("success", msg, r?.grams ? `+${grams(r.grams)} added to vault` : undefined);
+      if (r?.status === "processing") toast("success", "Debit requested", r.message);
+      else toast("success", msg, r?.grams ? `+${grams(r.grams)} added to vault` : undefined);
       load();
       refresh();
     } catch (e: any) {
@@ -189,8 +204,8 @@ export default function SipScreen() {
                 <StatusBadge status={s.status} testID={`sip-status-${s.id}`} />
               </View>
               <View style={styles.mandate} testID={`sip-mandate-${s.id}`}>
-                <Text style={styles.mandateTitle}>UPI AutoPay · {s.status === "active" ? "Active" : s.status === "paused" ? "Paused" : "Revoked"}</Text>
-                <Text style={styles.sipMeta}>Mandate {s.mandate_ref || "—"}</Text>
+                <Text style={styles.mandateTitle}>UPI AutoPay · {s.status === "pending" ? "Waiting for approval" : autopay[s.id] === "active" ? (s.status === "active" ? "Active" : "Paused") : s.mandate_ref?.startsWith("TEST") ? "Test mode" : s.status === "active" ? "Active" : s.status === "paused" ? "Paused" : "Revoked"}</Text>
+                <Text style={styles.sipMeta}>{s.status === "pending" ? "Finish the first payment and approve AutoPay in your UPI app" : `Mandate ${s.mandate_ref || "—"}`}</Text>
                 <Text style={styles.sipMeta}>
                   {s.status === "active" ? `Next auto-debit ${shortDate(s.next_run)} · ${inr(s.amount, 0)}` : "Auto-debit paused"}
                 </Text>
@@ -229,7 +244,7 @@ export default function SipScreen() {
           <>
             <Text style={styles.section}>My Schemes</Text>
             {enrollments.map((e) => (
-              <MySchemeCard key={e.id} e={e} paying={payingId === e.id} onPay={() => payScheme(e)} testID={`my-scheme-${e.id}`} />
+              <MySchemeCard key={e.id} e={e} paying={payingId === e.id} onPay={() => payScheme(e)} autopay={autopay[e.id]} onCancel={async () => { if (await confirmCancelScheme(e)) { toast("success", "Scheme cancelled", "AutoPay is stopped"); loadSchemes(); } }} testID={`my-scheme-${e.id}`} />
             ))}
           </>
         ) : null}

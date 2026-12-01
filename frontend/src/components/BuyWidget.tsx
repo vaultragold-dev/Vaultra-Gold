@@ -39,10 +39,12 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
   // Screen always shows the live rate; the price is locked on the server only when the customer taps Proceed
   const rate = showPay && quote ? quote.buy : liveRate;
   const n = parseFloat(val) || 0;
-  // GST-inclusive: customer pays exactly the amount; 3% GST is taken out of the grams
-  const total = mode === "rupees" ? n : n * rate;
-  const amt = total * 0.97;
-  const g = rate ? Math.floor((amt / rate) * 10000) / 10000 : 0;
+  // Rupees: GST-inclusive - pays exactly the amount, 3% GST comes out of the grams.
+  // Grams: gets exactly those grams and pays their value + 3% GST on top.
+  const metalValue = mode === "rupees" ? n * 0.97 : n * rate;
+  const gstAmt = mode === "rupees" ? n * 0.03 : n * rate * 0.03;
+  const total = mode === "rupees" ? n : metalValue + gstAmt;
+  const g = mode === "grams" ? Math.floor(n * 10000) / 10000 : rate ? Math.floor((metalValue / rate) * 10000) / 10000 : 0;
   const minInv = price?.min_investment ?? 500;
   const maxInv = price?.max_investment ?? 200000;
   const metalLabel = metal === "gold" ? "24K Gold" : "Silver";
@@ -102,7 +104,7 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
         <View>
           <Text style={styles.headLabel}>{price?.offline ? (liveRate > 0 ? "LAST" : "") : paused ? "" : "LIVE"} {metal === "gold" ? "24K" : "SILVER"} BUY RATE</Text>
           <Text style={styles.headRate} testID="buy-rate">{rate > 0 ? inr(rate) : "—"}<Text style={styles.perG}>/g</Text></Text>
-          <Text style={styles.gstNote}>{price?.offline ? (rate > 0 ? "Showing last live rate" : "Waiting for live rates") : paused ? "Booking is paused by the store" : "GST included"}</Text>
+          <Text style={styles.gstNote}>{price?.offline ? (rate > 0 ? "Showing last live rate" : "Waiting for live rates") : paused ? "Booking is paused by the store" : mode === "grams" ? "+ 3% GST on the gram value" : "GST included"}</Text>
         </View>
       </View>
 
@@ -155,6 +157,8 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
       {/* Breakdown */}
       {liveRate > 0 ? (
       <View style={styles.breakdown}>
+        <View style={styles.row}><Text style={styles.bk}>{metal === "gold" ? "Gold" : "Silver"} value</Text><Text style={styles.bkr}>{inr(metalValue)}</Text></View>
+        <View style={styles.row}><Text style={styles.bk}>GST 3%{mode === "rupees" ? " (included)" : ""}</Text><Text style={styles.bkr}>{inr(gstAmt)}</Text></View>
         <View style={styles.row}><Text style={styles.bk}>You pay</Text><Text style={styles.bkr}>{inr(total)}</Text></View>
         <View style={styles.divider} />
         <View style={styles.row}><Text style={styles.total}>You get</Text><Text style={styles.totalR} testID="buy-net-grams">{grams(g)}</Text></View>
