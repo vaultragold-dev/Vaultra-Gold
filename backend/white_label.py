@@ -100,6 +100,9 @@ def custom_backdrop(j, p):
     bg = (getattr(j, "background_color", "") or "").strip()
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", bg):
         return ""
+    r, g, b = (int(bg[i:i + 2], 16) for i in (1, 3, 5))
+    if (max(r, g, b) + min(r, g, b)) / 510 > 0.9:  # near-white: older light-theme settings, not a background choice
+        return ""
     return "" if bg.lower() == (preset(j.theme_preset).get("backgroundColor") or "").lower() else bg
 
 APP_STATUSES = ["details_pending", "theme_selected", "config_ready", "built", "submitted", "live"]

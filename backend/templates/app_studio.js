@@ -81,7 +81,7 @@ function studioColorNote(key) {
   if (key === 'background_color') {
     return studioCustomBackdrop(d, S.studio && S.studio.presets)
       ? '<span style="color:#15803D">✓ Your own background tone is used</span>'
-      : '<span style="color:#64748b">Preset background tone (change the colour to use your own)</span>';
+      : '<span style="color:#64748b">Preset background tone (pick a colour that is not near-white to use your own)</span>';
   }
   return '';
 }
@@ -914,6 +914,7 @@ function _brandChroma(hex) {
 function studioCustomBackdrop(d, presets) {
   const bg = (d.background_color || '').trim();
   if (!_HEX6.test(bg)) return '';
+  if (_rgbHsl(..._hexRgb(bg))[2] > 0.9) return '';  // near-white: older light-theme setting, not a background choice
   const def = ((presets && presets[d.theme_preset]) || {}).backgroundColor || '';
   return bg.toLowerCase() === def.toLowerCase() ? '' : bg;
 }
