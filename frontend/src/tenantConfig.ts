@@ -21,6 +21,12 @@ export type TenantTheme = {
   splashBackground?: string;
   font: string;
   cardRadius?: number;
+  /** jeweller's own background colour (only when changed from the preset); its tone is used for the velvet backdrop */
+  backdropColor?: string;
+  /** App Studio font style: body text + display (prices/headings) families */
+  fontFamilies?: { body: string; display: string };
+  /** font name (e.g. "Poppins-400") -> https URL of the .ttf; empty for the built-in classic style */
+  fontFiles?: Record<string, string>;
 };
 
 export type TenantConfig = {

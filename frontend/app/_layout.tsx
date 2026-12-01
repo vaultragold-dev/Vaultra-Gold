@@ -13,7 +13,7 @@ import { ToastProvider } from "@/src/components/Toast";
 import { LanguageProvider, useLang } from "@/src/i18n";
 import { AppProvider, useApp } from "@/src/store/AppContext";
 import { AppLockProvider } from "@/src/store/AppLock";
-import { ThemeProvider, fonts, useTheme } from "@/src/theme";
+import { BUILTIN_FONTS, ThemeProvider, useTheme } from "@/src/theme";
 
 const qc = new QueryClient();
 
@@ -48,15 +48,16 @@ function SplashGate() {
 }
 
 export default function RootLayout() {
+  // Built-in fonts under fixed names; a jeweller's App Studio font style is downloaded later by applyBrandFonts().
   const [loaded, error] = useFonts({
-    [fonts.regular]: require("../assets/fonts/Inter-400.ttf"),
-    [fonts.medium]: require("../assets/fonts/Inter-500.ttf"),
-    [fonts.semibold]: require("../assets/fonts/Inter-600.ttf"),
-    [fonts.bold]: require("../assets/fonts/Inter-700.ttf"),
-    [fonts.black]: require("../assets/fonts/Inter-800.ttf"),
-    [fonts.displayMedium]: require("../assets/fonts/Playfair-500.ttf"),
-    [fonts.display]: require("../assets/fonts/Playfair-600.ttf"),
-    [fonts.displayBold]: require("../assets/fonts/Playfair-700.ttf"),
+    [BUILTIN_FONTS.regular]: require("../assets/fonts/Inter-400.ttf"),
+    [BUILTIN_FONTS.medium]: require("../assets/fonts/Inter-500.ttf"),
+    [BUILTIN_FONTS.semibold]: require("../assets/fonts/Inter-600.ttf"),
+    [BUILTIN_FONTS.bold]: require("../assets/fonts/Inter-700.ttf"),
+    [BUILTIN_FONTS.black]: require("../assets/fonts/Inter-800.ttf"),
+    [BUILTIN_FONTS.displayMedium]: require("../assets/fonts/Playfair-500.ttf"),
+    [BUILTIN_FONTS.display]: require("../assets/fonts/Playfair-600.ttf"),
+    [BUILTIN_FONTS.displayBold]: require("../assets/fonts/Playfair-700.ttf"),
   });
 
   if (!loaded && !error) return null;

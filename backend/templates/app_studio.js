@@ -12,6 +12,7 @@ async function openShopAdmin(jid) {
 S.studio = null; S.studioSel = ''; S.draft = null; S.buildState = {}; S.buildLocal = {}; S.buildShowAssembly = {}; S.buildMaxPct = {}; S.buildTimer = null; S.buildClockTimer = null; S.buildTypeTimer = null; S.studioSubmit = false;
 const loadStudio = () => safe(async () => {
   S.studio = await api('/master/app-studio');
+  ensureStudioFonts();
   if (!S.studio.apps.some((a) => a.id === S.studioSel)) S.studioSel = S.studio.apps[0]?.id || '';
   pickDraft();
   if (S.studioSel) { checkBuildStatus(S.studioSel); loadSigning(S.studioSel); }
@@ -28,7 +29,8 @@ function pickDraft() {
     secondary_color: a.secondary_color || p.secondaryColor || '#C5A028',
     accent_color: a.accent_color || p.accentColor || '#111827',
     background_color: a.background_color || p.backgroundColor || '#FDF8E8',
-    text_color: a.text_color || '#111827',
+    text_color: a.text_color || '#FFFFFF',
+    app_font: a.app_font || 'classic',
     store_lat: a.store_lat ?? null,
     store_lng: a.store_lng ?? null,
     store_hours: a.store_hours || '',
@@ -61,6 +63,57 @@ function dset(k, v, rerender) {
     const pv = $('#studio-preview');
     if (pv && !isBuildPhoneActive(S.studioSel)) pv.innerHTML = phone();
   }
+}
+
+/* ── Step 2 live colour / font editing: only the phone preview repaints, so typing and dragging never lose focus ── */
+function refreshStudioPreview() {
+  const pv = $('#studio-preview');
+  if (pv && !isBuildPhoneActive(S.studioSel)) pv.innerHTML = phone();
+}
+function studioColorNote(key) {
+  const d = S.draft || {};
+  if (key === 'text_color') {
+    const t = (d.text_color || '').toUpperCase();
+    return _HEX6.test(t) && studioInk(d) !== t
+      ? '<span style="color:#B42318">⚠ Too dark for the app background — customers would see white text. Pick a light shade.</span>'
+      : '<span style="color:#15803D">✓ Readable on the app background</span>';
+  }
+  if (key === 'background_color') {
+    return studioCustomBackdrop(d, S.studio && S.studio.presets)
+      ? '<span style="color:#15803D">✓ Your own background tone is used</span>'
+      : '<span style="color:#64748b">Preset background tone (change the colour to use your own)</span>';
+  }
+  return '';
+}
+function studioColor(key, raw) {
+  let v = String(raw || '').trim().toUpperCase();
+  if (v && v[0] !== '#') v = '#' + v;
+  const hexEl = document.getElementById('st_hex_' + key);
+  const pickEl = document.getElementById('st_pick_' + key);
+  if (!_HEX6.test(v)) {  // half-typed code: wait for all 6 digits, keep the last good colour in the preview
+    if (hexEl) hexEl.style.borderColor = v.length >= 7 ? '#B42318' : '';
+    return;
+  }
+  S.draft[key] = v;
+  if (hexEl) { hexEl.style.borderColor = ''; if (document.activeElement !== hexEl) hexEl.value = v; }
+  if (pickEl && pickEl.value.toUpperCase() !== v) pickEl.value = v.toLowerCase();
+  ['text_color', 'background_color'].forEach((k) => { const n = document.getElementById('st_note_' + k); if (n) n.innerHTML = studioColorNote(k); });
+  refreshStudioPreview();
+}
+function studioColorBlur(key) {
+  const hexEl = document.getElementById('st_hex_' + key);
+  if (hexEl) { hexEl.value = S.draft[key] || ''; hexEl.style.borderColor = ''; }
+}
+function studioPickPreset(key) {
+  const P = (S.studio && S.studio.presets && S.studio.presets[key]) || null;
+  if (!P) return;
+  Object.assign(S.draft, { theme_preset: key, primary_color: P.primaryColor, secondary_color: P.secondaryColor,
+    accent_color: P.accentColor, background_color: P.backgroundColor, text_color: '#FFFFFF' });
+  render();
+}
+function studioPickFont(key) {
+  S.draft.app_font = key;
+  render();
 }
 
 function fmtElapsed(ms) {
@@ -321,7 +374,7 @@ function computeBuildProgress(id) {
 }
 
 function isBuildPhoneActive(id) {
-  if (!id || S.studioSel !== id || !S.draft) return false;
+  if (!id || S.studioSel !== id || !S.draft || S.studioStep !== 5) return false;
   if (S.buildShowAssembly && S.buildShowAssembly[id] === false) return false;
   const info = computeBuildProgress(id);
   if (info.isRunning) return true;
@@ -413,7 +466,7 @@ function renderBuildPhoneShell(id, info) {
     ? `<img src="${esc(d.logo_url)}" style="width:100%;height:100%;object-fit:cover">`
     : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;font-size:20px;font-weight:800;display:flex;align-items:center;justify-content:center">${esc(initials(name || 'G'))}</div>`;
 
-  return `<div class="phone pa-shell" data-build-phone="1" data-tenant="${esc(id)}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+  return `<div class="phone pa-shell" data-build-phone="1" data-tenant="${esc(id)}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:'${studioFont(d).body}',Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
     <div class="pa-wire ${ph >= 2 ? 'off' : ''}" id="pa-wire"><div class="pa-grid"></div></div>
     <div class="pa-scan" id="pa-scan" style="${info.isRunning && ph < 8 ? '' : 'display:none'}"></div>
 
@@ -816,6 +869,60 @@ function setPhoneTab(tab) {
   });
 }
 
+/* Colour maths shared with the customer app (frontend/src/theme.ts): the preview builds the backdrop the SAME way the
+   app does, so what the admin sees here is what customers get. */
+const _HEX6 = /^#[0-9a-f]{6}$/i;
+function _hexRgb(h) {
+  const c = (h || '').replace('#', '').trim();
+  const f = c.length === 3 ? c.split('').map((x) => x + x).join('') : c;
+  const n = parseInt(f || 'D4AF37', 16);
+  return Number.isNaN(n) ? [212, 175, 55] : [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function _rgbHsl(r, g, b) {
+  const rn = r / 255, gn = g / 255, bn = b / 255;
+  const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const dd = max - min;
+  const s = l > 0.5 ? dd / (2 - max - min) : dd / (max + min);
+  let h;
+  if (max === rn) h = ((gn - bn) / dd + (gn < bn ? 6 : 0)) * 60;
+  else if (max === gn) h = ((bn - rn) / dd + 2) * 60;
+  else h = ((rn - gn) / dd + 4) * 60;
+  return [h, s, l];
+}
+function _hslHex(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round((v + m) * 255))).toString(16).padStart(2, '0')).join('');
+}
+function _brandChroma(hex) {
+  if (!hex || !hex.startsWith('#')) return false;
+  const [r, g, b] = _hexRgb(hex);
+  const [, s, l] = _rgbHsl(r, g, b);
+  return Math.max(r, g, b) - Math.min(r, g, b) >= 30 && s >= 0.18 && l > 0.06 && l < 0.88;
+}
+/** Background colour the admin actually changed (same rule as the server: differs from the preset's default). */
+function studioCustomBackdrop(d, presets) {
+  const bg = (d.background_color || '').trim();
+  if (!_HEX6.test(bg)) return '';
+  const def = ((presets && presets[d.theme_preset]) || {}).backgroundColor || '';
+  return bg.toLowerCase() === def.toLowerCase() ? '' : bg;
+}
+/** Text colour the app will use: only light shades are readable on the dark velvet backdrop. */
+function studioInk(d) {
+  const t = (d.text_color || '').trim();
+  return _HEX6.test(t) && _rgbHsl(..._hexRgb(t))[2] >= 0.62 ? t.toUpperCase() : '#FFFFFF';
+}
+
 function getPhoneTheme(d, presets) {
   const pKey = d.theme_preset || 'wine_maroon';
   const P = Object.assign({
@@ -830,49 +937,67 @@ function getPhoneTheme(d, presets) {
   if (d.secondary_color) P.secondaryColor = d.secondary_color;
   if (d.accent_color) P.accentColor = d.accent_color;
   if (d.background_color) P.backgroundColor = d.background_color;
-  P.textColor = d.text_color || '#FFFFFF';
 
-  // Base hex for background derivation
-  const hex = (P.backgroundColor && !['#FDF8E8','#FAFAF7','#F1F3F7','#FBF7EF','#F3F8F5','#FDF4F3'].includes(P.backgroundColor))
-    ? P.backgroundColor
-    : (P.accentColor && !['#111827','#0B1220'].includes(P.accentColor) ? P.accentColor : (P.secondaryColor || P.primaryColor || '#4F2633'));
-
-  const clean = (hex || '').replace('#', '').trim();
-  const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
-  const num = parseInt(full || '4F2633', 16);
-  const r = (num >> 16) & 255, g = (num >> 8) & 255, b = num & 255;
-
-  const rn = r / 255, gn = g / 255, bn = b / 255;
-  const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
-  const l = (max + min) / 2;
-  let s = 0, h = 0;
-  if (max !== min) {
-    const delta = max - min;
-    s = l > 0.5 ? delta / (2 - max - min) : delta / (max + min);
-    if (max === rn) h = ((gn - bn) / delta + (gn < bn ? 6 : 0)) * 60;
-    else if (max === gn) h = ((bn - rn) / delta + 2) * 60;
-    else h = ((rn - gn) / delta + 4) * 60;
+  // Same priority as the app: custom background -> non-gold primary -> non-gold secondary -> chromatic accent
+  const isGoldHue = (h) => h >= 28 && h <= 66;
+  const pri = _HEX6.test(P.primaryColor) ? P.primaryColor : '#D4AF37';
+  const sec = _HEX6.test(P.secondaryColor || '') ? P.secondaryColor : '';
+  const acc = _HEX6.test(P.accentColor || '') ? P.accentColor : '';
+  const custom = studioCustomBackdrop(d, presets);
+  let hueHex = pri;
+  const [ph, ps] = _rgbHsl(..._hexRgb(pri));
+  if (custom) {
+    hueHex = custom;
+  } else if (isGoldHue(ph) || ps < 0.14) {
+    for (const cand of [sec, acc]) {
+      if (!_brandChroma(cand)) continue;
+      if (!isGoldHue(_rgbHsl(..._hexRgb(cand))[0])) { hueHex = cand; break; }
+    }
+    if (hueHex === pri) {
+      for (const cand of [sec, acc]) {
+        if (!cand) continue;
+        const [ch, cs] = _rgbHsl(..._hexRgb(cand));
+        if (cs >= 0.18 && !isGoldHue(ch) && cand.toLowerCase() !== '#111827') { hueHex = cand; break; }
+      }
+    }
   }
-
-  let bgA, bgB, bgC;
-  if (l < 0.45) {
-    const sat = Math.round(Math.min(s * 100, 55));
-    bgA = `hsl(${Math.round(h)}, ${sat}%, ${Math.round(Math.max(l * 100 + 7, 20))}%)`;
-    bgB = `hsl(${Math.round(h)}, ${sat}%, ${Math.round(Math.max(l * 100, 15))}%)`;
-    bgC = `hsl(${Math.round(h)}, ${sat}%, ${Math.round(Math.max(l * 100 - 6, 9))}%)`;
-  } else {
-    const sat = Math.min(48, Math.max(20, Math.round(s * 75)));
-    bgA = `hsl(${Math.round(h)}, ${sat}%, 23%)`;
-    bgB = `hsl(${Math.round(h)}, ${sat}%, 16%)`;
-    bgC = `hsl(${Math.round(h)}, ${sat}%, 10%)`;
-  }
+  const [h, s] = _rgbHsl(..._hexRgb(hueHex));
+  const neutral = !!custom && s < 0.1;
+  const goldLike = !neutral && isGoldHue(h);
+  const satLight = neutral ? 0.03 : goldLike ? Math.min(0.20, Math.max(0.11, s * 0.32)) : Math.min(0.50, Math.max(0.18, s * 0.78));
+  const bgA = _hslHex(h, satLight, goldLike ? 0.25 : 0.23);
+  const bgB = _hslHex(h, satLight, goldLike ? 0.19 : 0.17);
+  const bgC = _hslHex(h, satLight, goldLike ? 0.13 : 0.11);
+  const ink = studioInk(d);
 
   return {
     ...P,
-    bgGradient: `linear-gradient(155deg, ${bgA} 0%, ${bgB} 50%, ${bgC} 100%)`,
-    primary: P.primaryColor || '#D4AF37',
-    secondary: P.secondaryColor || '#AA820A'
+    textColor: ink,
+    ink,
+    inkCustom: ink !== '#FFFFFF',
+    customBackdrop: custom,
+    bgA, bgB, bgC,
+    bgGradient: `linear-gradient(160deg, ${bgA} 0%, ${bgB} 48%, ${bgC} 100%)`,
+    primary: pri,
+    secondary: sec || '#AA820A'
   };
+}
+
+/* App font styles (body text + display numerals), loaded from /api/fonts for a live preview */
+function ensureStudioFonts() {
+  if (!S.studio || !S.studio.fonts || typeof document === 'undefined' || document.getElementById('studio-font-faces')) return;
+  const css = Object.values(S.studio.fonts).flatMap((f) => Object.entries(f.files || {}).map(([k, url]) => {
+    const [fam, w] = k.split('|');
+    return `@font-face{font-family:'${fam}';font-weight:${w};font-style:normal;font-display:swap;src:url(${url}) format('truetype')}`;
+  })).join('\n');
+  const st = document.createElement('style');
+  st.id = 'studio-font-faces';
+  st.textContent = css;
+  document.head.appendChild(st);
+}
+function studioFont(d) {
+  const all = (S.studio && S.studio.fonts) || {};
+  return all[(d && d.app_font) || 'classic'] || all.classic || { body: 'Inter', display: 'Playfair Display', label: 'Classic Luxe' };
 }
 
 function phone(small) {
@@ -976,6 +1101,8 @@ function phone(small) {
   // 3-LAYER SPATIAL LIQUID GLASS NATIVE iOS CUSTOMER APP PREVIEW (REAL UI/UX)
   // ════════════════════════════════════════════════════════════════════════════
   const th = getPhoneTheme(d, S.studio?.presets);
+  const fnt = studioFont(d);
+  const dispFF = `font-family:'${fnt.display}',Georgia,serif;`;
   const fmt2 = (v) => nodata || !v ? '—' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmt0 = (v) => nodata || !v ? '—' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 
@@ -991,7 +1118,7 @@ function phone(small) {
     ? `<img src="${esc(d.logo_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:8px">`
     : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;border-radius:8px">${esc(initials(name || 'G'))}</div>`;
 
-  return `<div class="phone ${small ? 'sm' : ''}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+  const homeHtml = `<div class="phone ${small ? 'sm' : ''}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:'${fnt.body}',Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
     
     <!-- iPhone Dynamic Island -->
     <div style="position:absolute;top:6px;left:50%;transform:translateX(-50%);width:74px;height:18px;background:#000;border-radius:20px;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:0 7px;box-shadow:0 1px 4px rgba(0,0,0,0.4)">
@@ -1019,7 +1146,7 @@ function phone(small) {
           <div style="width:26px;height:26px;border-radius:9px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px">☰</div>
           <div style="width:26px;height:26px;border-radius:9px;box-shadow:0 2px 6px rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.25);overflow:hidden">${logoMark}</div>
           <div style="display:flex;flex-direction:column;line-height:1.15">
-            <b style="font-size:11px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:96px">${name}</b>
+            <b style="font-size:11px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:96px;${dispFF}">${name}</b>
             <span style="font-size:6.5px;color:${th.primary};font-weight:700;letter-spacing:0.5px">24K 999.0 DIGITAL GOLD</span>
           </div>
         </div>
@@ -1059,7 +1186,7 @@ function phone(small) {
               </div>
               <span style="font-size:7px;color:#10B981;font-weight:800">▲0.8%</span>
             </div>
-            <div style="font-size:12px;font-weight:900;color:#fff;margin:4px 0 6px">
+            <div style="font-size:12px;font-weight:900;color:#fff;margin:4px 0 6px;${dispFF}">
               ₹${gPrice}<span style="font-size:7.5px;font-weight:500;opacity:0.75">/g</span>
             </div>
             <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;border-radius:10px;text-align:center;font-size:7.5px;font-weight:800;padding:3.5px 5px;box-shadow:0 2px 6px rgba(0,0,0,0.2)">
@@ -1075,7 +1202,7 @@ function phone(small) {
               </div>
               <span style="font-size:7px;color:#10B981;font-weight:800">▲1.2%</span>
             </div>
-            <div style="font-size:12px;font-weight:900;color:#fff;margin:4px 0 6px">
+            <div style="font-size:12px;font-weight:900;color:#fff;margin:4px 0 6px;${dispFF}">
               ₹${sPrice}<span style="font-size:7.5px;font-weight:500;opacity:0.75">/g</span>
             </div>
             <div style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.25);border-radius:10px;text-align:center;font-size:7.5px;font-weight:800;padding:3.5px 5px">
@@ -1163,7 +1290,7 @@ function phone(small) {
         </div>
         <!-- Amount Box -->
         <div style="background:rgba(0,0,0,0.32);border:1px solid rgba(255,255,255,0.2);border-radius:9px;padding:4.5px 7px;display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">
-          <span style="font-size:10.5px;font-weight:900;color:#fff">₹ 1,000</span>
+          <span style="font-size:10.5px;font-weight:900;color:#fff;${dispFF}">₹ 1,000</span>
           <span style="font-size:7px;color:#94A3B8">Est: ~0.0802 gm</span>
         </div>
         <div style="font-size:6px;color:rgba(255,255,255,0.65);text-align:right;margin-bottom:5px">Incl. 3% GST · 100% Insured IDBI Trusteeship</div>
@@ -1231,6 +1358,8 @@ function phone(small) {
     <!-- iOS Home Indicator -->
     <div style="position:absolute;bottom:2px;left:50%;transform:translateX(-50%);width:70px;height:3px;background:rgba(255,255,255,0.6);border-radius:99px;z-index:30"></div>
   </div>`;
+  // The jeweller's text colour replaces the default white text everywhere in the preview (as in the app)
+  return th.inkCustom ? homeHtml.replace(/([;"\s])color:#fff(?![0-9a-f])/gi, `$1color:${th.ink}`) : homeHtml;
 }
 
 
@@ -1418,42 +1547,67 @@ function vStudio() {
       render();
     };
 
-    const themes = Object.entries(s.presets).map(([key, P]) => `<button class="theme-opt ${d.theme_preset === key ? 'on' : ''}" onclick="dset('theme_preset','${key}',false);dset('primary_color','${P.primaryColor}',false);dset('secondary_color','${P.secondaryColor}',false);dset('accent_color','${P.accentColor}',false);dset('background_color','${P.backgroundColor}',true)" data-testid="theme-${key}">
-      <div class="sw">${[P.primaryColor, P.secondaryColor, P.accentColor, P.backgroundColor].map((c) => `<i style="background:${c}"></i>`).join('')}</div><b>${P.label}</b><span>Radius ${P.cardRadius} · ${P.homeLayout.slice(0, 3).map((x) => SECTION_LABEL[x]).join(' → ')}</span></button>`).join('');
+    const themes = Object.entries(s.presets).map(([key, P]) => {
+      const pv = getPhoneTheme({ theme_preset: key, primary_color: P.primaryColor, secondary_color: P.secondaryColor, accent_color: P.accentColor, background_color: P.backgroundColor }, s.presets);
+      return `<button class="theme-opt ${d.theme_preset === key ? 'on' : ''}" onclick="studioPickPreset('${key}')" data-testid="theme-${key}">
+      <div class="sw"><i style="background:${pv.bgGradient};width:34px" title="App background"></i>${[P.primaryColor, P.secondaryColor, P.accentColor].map((c) => `<i style="background:${c}"></i>`).join('')}</div><b>${P.label}</b><span>Radius ${P.cardRadius} · ${P.homeLayout.slice(0, 3).map((x) => SECTION_LABEL[x]).join(' → ')}</span></button>`;
+    }).join('');
 
-    const activePrimary = d.primary_color || s.presets[d.theme_preset].primaryColor;
-    const activeSecondary = d.secondary_color || s.presets[d.theme_preset].secondaryColor;
-    const activeAccent = d.accent_color || s.presets[d.theme_preset].accentColor;
-    const activeBg = d.background_color || s.presets[d.theme_preset].backgroundColor;
-    const activeText = d.text_color || '#111827';
+    const curFont = d.app_font || 'classic';
+    const fontCards = Object.entries(s.fonts || {}).map(([key, f]) => `<button class="theme-opt ${curFont === key ? 'on' : ''}" onclick="studioPickFont('${key}')" data-testid="font-${key}">
+      <div style="font-family:'${f.display}',Georgia,serif;font-size:21px;font-weight:700;line-height:1.15">12,537.00</div>
+      <b style="font-family:'${f.body}',sans-serif;font-weight:600">${esc(f.label)}</b>
+      <span style="font-family:'${f.body}',sans-serif">${esc(f.body)} + ${esc(f.display)}</span>
+      <span>${esc(f.note)}</span></button>`).join('');
+
+    const presetP = s.presets[d.theme_preset] || {};
+    const activePrimary = d.primary_color || presetP.primaryColor;
+    const activeSecondary = d.secondary_color || presetP.secondaryColor;
+    const activeAccent = d.accent_color || presetP.accentColor;
+    const activeBg = d.background_color || presetP.backgroundColor;
+    const activeText = _HEX6.test(d.text_color || '') ? d.text_color : '#FFFFFF';
     const colorField = (key, label, val, hint) => `<div class="field"><label>${label}</label>
             <div style="display:flex;gap:8px;align-items:center">
-              <input type="color" value="${esc(val)}" onchange="dset('${key}',this.value,true)" style="width:40px;height:38px;padding:2px;border-radius:6px;cursor:pointer">
-              <input class="input" id="st_hex_${key}" value="${esc(val)}" oninput="dset('${key}',this.value,true)" style="flex:1">
+              <input type="color" id="st_pick_${key}" value="${esc(val)}" oninput="studioColor('${key}',this.value)" style="width:40px;height:38px;padding:2px;border-radius:6px;cursor:pointer">
+              <input class="input" id="st_hex_${key}" value="${esc(val)}" maxlength="7" spellcheck="false" oninput="studioColor('${key}',this.value)" onblur="studioColorBlur('${key}')" style="flex:1;font-family:ui-monospace,monospace;text-transform:uppercase">
             </div>
             <div class="hint" style="font-size:10.5px;color:#64748b;margin-top:3px">${hint}</div>
+            <div class="hint" id="st_note_${key}" style="font-size:10.5px;margin-top:2px">${studioColorNote(key)}</div>
           </div>`;
 
     stepContent = `<div class="card pad">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-        <h3 class="card-t" style="margin:0">Step 2: Theme & Visual Customizer</h3>
-        <span class="badge gold">Branding & Colors</span>
+        <h3 class="card-t" style="margin:0">Step 2: Theme, Colours & Fonts</h3>
+        <span class="badge gold">Branding</span>
       </div>
-      <p class="sub" style="margin-top:0;margin-bottom:14px">Choose a luxury jewellery preset or customize brand colors. The phone preview on the right updates instantly!</p>
-      
-      <div style="margin-bottom:16px"><label style="font-weight:700;font-size:12.5px;color:#334155">Curated Luxury Presets (Mandatory)</label>
+      <p class="sub" style="margin-top:0;margin-bottom:14px">Pick a preset, then fine-tune colours and the font style. The phone on the right shows exactly what customers will see — it updates as you type or drag the colour picker.</p>
+
+      <div style="margin-bottom:16px"><label style="font-weight:700;font-size:12.5px;color:#334155">1. Luxury Preset</label>
         <div class="themes" style="margin-top:8px">${themes}</div>
       </div>
 
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;margin-top:14px">
-        <h4 style="margin:0 0 10px 0;font-size:13px;color:#0f172a">🎨 Professional Custom Color Override (Optional)</h4>
-        <div class="grid g3">
-          ${colorField('primary_color', '1. Primary Brand / Gold Color', activePrimary, 'Buttons, active icons & badges')}
-          ${colorField('secondary_color', '2. Secondary Accent Tone', activeSecondary, 'Banners, gradients & subtitles')}
-          ${colorField('accent_color', '3. Deep Accent / Card Tone', activeAccent, 'Live rate cards, SIP & headers')}
-          ${colorField('background_color', '4. App Background Color', activeBg, 'Screen background & soft tints')}
-          ${colorField('text_color', '5. Font / Text Color', activeText, 'Headings, labels & body text')}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+          <h4 style="margin:0;font-size:13px;color:#0f172a">2. 🎨 Custom Colours (optional)</h4>
+          <button class="btn sm" onclick="studioPickPreset('${esc(d.theme_preset)}')" title="Put back this preset's colours">↺ Reset to preset colours</button>
         </div>
+        <div class="grid g3">
+          ${colorField('primary_color', 'Primary Brand Colour', activePrimary, 'Main buttons & highlights. A non-gold colour (wine, emerald…) also sets the background tone.')}
+          ${colorField('secondary_color', 'Secondary Colour', activeSecondary, 'Gradients & badges. Used for the background tone when the primary is a gold shade.')}
+          ${colorField('accent_color', 'Accent Colour', activeAccent, 'Backup tone for the background when both colours above are gold.')}
+          ${colorField('background_color', 'App Background Colour', activeBg, 'Change it to choose the background tone yourself. The app keeps it deep & rich so text stays readable.')}
+          ${colorField('text_color', 'Text Colour', activeText, 'Light shades only (white, ivory, cream, champagne).')}
+        </div>
+      </div>
+
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;margin-top:14px">
+        <h4 style="margin:0 0 4px 0;font-size:13px;color:#0f172a">3. 🔤 Font Style</h4>
+        <div class="sub" style="margin-bottom:10px">First font for all text, second for big prices & headings. Each jeweller can have a different style.</div>
+        <div class="themes">${fontCards}</div>
+      </div>
+
+      <div class="note" style="margin-top:12px;font-size:12px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:8px 10px;color:#92400E">
+        After <b>Save</b>, customers' apps pick up the new colours and font the next time they open the app — no Play Store / App Store update. Apps built before this update need one new build for font styles and the background/text colour options.
       </div>
 
       <div style="display:flex;justify-content:space-between;gap:10px;margin-top:18px;padding-top:14px;border-top:1px solid #e2e8f0">

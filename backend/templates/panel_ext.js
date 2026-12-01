@@ -259,6 +259,7 @@ function customerDrawer(d, showShop) {
       <div class="card pad"><div class="kv"><span>KYC</span><b>${statusBadge(c.kyc_status)}</b></div><div class="kv"><span>Email</span><b>${esc(c.email || '—')}</b></div><div class="kv"><span>Date of birth</span><b>${c.dob ? (isDob(c.dob) ? esc(dobFmt(c.dob)) : `<span style="color:#B42318">${esc(c.dob)} (invalid)</span>`) : '—'}</b></div><div class="kv"><span>Gender</span><b style="text-transform:capitalize">${esc(c.gender || '—')}</b></div><div class="kv"><span>Referral code</span><b><code>${esc(c.referral_code)}</code></b></div><div class="kv"><span>Customer since</span><b>${dOnly(c.created_at)}</b></div>
         <div class="kv"><span>App MPIN</span><b>${c.mpin_reset_at ? '<span class="badge amber">Reset requested ' + dOnly(c.mpin_reset_at) + '</span> ' : ''}<button class="btn sm" onclick="resetMpin('${c.id}', ${showShop ? 'true' : 'false'})">Reset MPIN</button></b></div>
         <div class="sub" style="margin-top:4px">For security the MPIN is never shown to anyone. "Reset MPIN" makes the customer set a new one the next time they open the app.</div></div>
+      ${!showShop && typeof customerInvoiceCard === 'function' && localStorage.getItem('jeweller_token') ? customerInvoiceCard(c) : ''}
       ${d.sips.length ? `<div class="card"><div class="card-h"><h3>SIPs</h3></div><div class="list">${d.sips.map((x) => `<div class="item"><div class="grow"><div class="t">${inr0(x.amount)} / ${esc(x.frequency)} · ${metalTag(x.metal)}</div><div class="s">${x.installments} paid</div></div>${statusBadge(x.status)}</div>`).join('')}</div></div>` : ''}
       ${d.pickups.length ? `<div class="card"><div class="card-h"><h3>Store pickups</h3></div><div class="list">${d.pickups.map((p) => `<div class="item"><div class="grow"><div class="t">${esc(p.item)}</div><div class="s">${g4(p.grams)} · ${dt(p.created_at)}</div></div>${statusBadge(p.status)}</div>`).join('')}</div></div>` : ''}
       <div class="card"><div class="card-h"><h3>Activity</h3><span style="font-size:12px;color:var(--mute)">${d.timeline.length} entries</span></div><div class="timeline">
@@ -586,7 +587,72 @@ function billInvoiceBar(id, b) {
   const state = !e ? (iv.mail_ready ? 'Not e-mailed yet' : 'E-mail is not connected (Invoices & E-mail)') : e.status === 'sent' ? `E-mailed to ${esc(e.to)} · ${dt(e.at)}` : `Not e-mailed: ${esc(e.error || e.status)}`;
   return `<div class="bill-sec" data-testid="bill-invoice"><h4>Invoice</h4><div class="sub" id="bill-mail-state" style="margin-bottom:8px">${state}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn sm" href="${esc(iv.url)}" target="_blank" rel="noopener">${icon('invoice')} Open PDF invoice</a>
+    <button class="btn sm" onclick="jDownload('/jeweller/v3/orders/${esc(id)}/invoice.pdf','Invoice.pdf',this)">⬇ Download PDF</button>
     <button class="btn sm" onclick="billEmail('${esc(id)}','${esc(b.customer.email || '')}')" ${iv.mail_ready ? '' : 'disabled title="Connect your e-mail in Invoices & E-mail first"'}>E-mail to customer</button></div></div>`;
+}
+
+/* ── Invoice downloads (shop): one order, one customer, or a whole month — ZIP of PDFs / GST register PDF / Excel / CSV ── */
+async function jDownload(path, fallback, btn) {
+  const tok = localStorage.getItem('jeweller_token') || '';
+  if (!tok) { if (typeof logout === 'function') logout(); return toast('Session expired — please sign in again', true); }
+  const old = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = 'Preparing…'; }
+  try {
+    const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + tok } });
+    if (!r.ok) {
+      if (r.status === 401) { localStorage.removeItem('jeweller_token'); if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.detail || 'Download failed');
+    }
+    const blob = await r.blob();
+    const cd = r.headers.get('Content-Disposition') || '';
+    const fn = (cd.match(/filename="([^"]+)"/) || [])[1] || fallback;
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = u; a.download = fn; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 5000);
+    toast('Downloaded ' + fn);
+  } catch (e) { toast(e.message, true); } finally { if (btn) { btn.disabled = false; btn.innerHTML = old; } }
+}
+function invExportPath(fmt, opts) {
+  const q = new URLSearchParams({ format: fmt });
+  Object.entries(opts || {}).forEach(([k, v]) => { if (v) q.set(k, v); });
+  return '/jeweller/v3/invoices/export?' + q.toString();
+}
+function invDl(fmt, btn) {
+  const x = S.invx || {};
+  jDownload(invExportPath(fmt, { month: x.month || '', search: (x.search || '').trim() }), 'invoices.' + fmt, btn);
+}
+function invoiceExportCard() {
+  const m = (S.invMonths && S.invMonths.months) || [];
+  const x = S.invx || { month: '', search: '' };
+  const opts = `<option value="" ${!x.month ? 'selected' : ''}>All months · ${(S.invMonths && S.invMonths.count) || 0} invoices</option>` +
+    m.map((r) => `<option value="${esc(r.month)}" ${x.month === r.month ? 'selected' : ''}>${esc(r.label)} · ${r.count} invoices · ${inr0(r.total)}</option>`).join('');
+  return `<div class="card section pad" data-testid="invoice-export">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+      <div><h3 style="font-size:15px;margin:0">🧾 GST invoices — bulk download</h3>
+        <div class="sub" style="margin-top:2px">Every completed purchase has a GST invoice (the customer can also download it in the app). Pick a month, and optionally one customer.</div></div>
+    </div>
+    <div class="toolbar" style="margin-top:12px">
+      <select class="select" id="inv-month" onchange="S.invx.month=this.value" data-testid="inv-month">${opts}</select>
+      <input class="input" id="inv-cust" placeholder="Customer name or phone (optional)" value="${esc(x.search || '')}" oninput="S.invx.search=this.value" style="width:250px">
+      <button class="btn sm primary" onclick="invDl('zip',this)" data-testid="inv-zip">📦 All invoice PDFs (ZIP)</button>
+      <button class="btn sm" onclick="invDl('pdf',this)" data-testid="inv-pdf">🧾 GST register PDF</button>
+      <button class="btn sm" onclick="invDl('xlsx',this)" data-testid="inv-xlsx">📊 Excel</button>
+      <button class="btn sm" onclick="invDl('csv',this)" data-testid="inv-csv">CSV</button>
+    </div>
+    <div class="sub" style="margin-top:8px">ZIP: one folder per customer with each invoice PDF + the register in Excel & CSV. Excel: all invoices with CGST / SGST / IGST, plus a customer-wise sheet.</div>
+  </div>`;
+}
+function customerInvoiceCard(c) {
+  const p = (fmt) => invExportPath(fmt, { customer_id: c.id });
+  return `<div class="card pad" data-testid="customer-invoices"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <div><b>GST invoices</b><div class="sub">All purchase invoices of ${esc(c.name)}</div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn sm primary" onclick="jDownload('${p('zip')}','invoices.zip',this)">📦 All PDFs (ZIP)</button>
+      <button class="btn sm" onclick="jDownload('${p('pdf')}','statement.pdf',this)">🧾 Statement PDF</button>
+      <button class="btn sm" onclick="jDownload('${p('xlsx')}','invoices.xlsx',this)">📊 Excel</button>
+      <button class="btn sm" onclick="jDownload('${p('csv')}','invoices.csv',this)">CSV</button>
+    </div></div></div>`;
 }
 async function billEmail(id, current) {
   const to = prompt('Send the invoice to this e-mail address:', current || ''); if (to === null) return;

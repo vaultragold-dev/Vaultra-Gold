@@ -2,6 +2,7 @@
 // + Left Liquid Glass Menu (8% drawer / 32% grouped cards) + Top Notification Frosted Pill (47%)
 // Auto-adapts (both at build time AND live at runtime) to every white-label jeweller's chosen colours.
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Font from "expo-font";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Platform, StyleSheet, type ImageStyle, type TextStyle, type ViewStyle } from "react-native";
 
@@ -280,9 +281,14 @@ function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: Th
       }
     }
 
+    // The jeweller picked its own background colour in App Studio: its tone wins (kept deep so text stays readable)
+    const custom = tt.backdropColor && /^#[0-9a-fA-F]{6}$/.test(tt.backdropColor) ? tt.backdropColor : "";
+    if (custom) hueHex = custom;
+
     const [h, s] = rgbToHsl(...parseHex(hueHex));
-    const goldLike = isGoldHue(h);
-    const satLight = goldLike ? Math.min(0.20, Math.max(0.11, s * 0.32)) : Math.min(0.50, Math.max(0.18, s * 0.78));
+    const neutral = !!custom && s < 0.1; // black / grey / white chosen: charcoal velvet, no colour cast
+    const goldLike = !neutral && isGoldHue(h);
+    const satLight = neutral ? 0.03 : goldLike ? Math.min(0.20, Math.max(0.11, s * 0.32)) : Math.min(0.50, Math.max(0.18, s * 0.78));
     const satDark = goldLike ? Math.min(0.16, satLight * 0.8) : Math.min(0.42, satLight * 0.88);
 
     const bgA = hslToHex(h, satLight, goldLike ? 0.25 : 0.23);
@@ -333,7 +339,41 @@ function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: Th
     });
   }
 
+  // The jeweller's text colour (App Studio). Only light shades are used: dark text would vanish on the velvet backdrop.
+  const ink = readableInk(tt?.textColor);
+  if (ink) {
+    applyInk(l, ink);
+    applyInk(d, ink);
+  }
+
   return { light: Object.freeze(l) as ThemeColors, dark: Object.freeze(d) as ThemeColors };
+}
+
+function readableInk(hex?: string): string {
+  if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return "";
+  const [, , lt] = rgbToHsl(...parseHex(hex));
+  return lt >= 0.62 && hex.toUpperCase() !== "#FFFFFF" ? hex : "";
+}
+
+function applyInk(p: ThemeColors, hex: string) {
+  const [r, g, b] = parseHex(hex);
+  const a = (x: number) => `rgba(${r},${g},${b},${x})`;
+  Object.assign(p, {
+    onSurface: hex,
+    onSurfaceSecondary: hex,
+    onSurfaceInverse: hex,
+    onSurfaceTertiary: a(0.82),
+    inkSoft: hex,
+    muted: a(0.72),
+    mutedLight: a(0.54),
+    liquidGoldTitle: hex,
+    liquidGoldValue: hex,
+    liquidGoldSub: a(0.72),
+    liquidSilverTitle: hex,
+    liquidSilverValue: hex,
+    liquidSilverSub: a(0.72),
+    luminousPillText: hex,
+  });
 }
 
 let palettes = buildPalettes(tenantConfig.theme);
@@ -358,6 +398,7 @@ function applyScheme(s: ColorScheme) {
 
 /** Called at runtime when `/tenant/{id}/config` loads or when the customer switches jeweller. */
 export function applyBrandTheme(tt: Partial<TenantTheme> | null | undefined) {
+  void applyBrandFonts(tt);
   const sig = JSON.stringify(tt || null);
   if (sig === lastThemeSig) return;
   lastThemeSig = sig;
@@ -471,6 +512,52 @@ export const fonts = {
   display: "Playfair-600",
   displayBold: "Playfair-700",
 };
+
+/** Fonts bundled inside the app: always available (also offline). The root layout registers exactly these. */
+export const BUILTIN_FONTS = Object.freeze({ ...fonts });
+let fontSig = "classic";
+
+/**
+ * App Studio font style. Non-classic styles are downloaded from the server (`theme.fontFiles`) at start-up, then every
+ * themed style re-renders with them. If a download fails the built-in fonts stay, so text is never missing.
+ */
+export async function applyBrandFonts(tt: Partial<TenantTheme> | null | undefined) {
+  const files = (tt && tt.fontFiles) || {};
+  const fam = tt?.fontFamilies;
+  const sig = tt?.font && tt.font !== "classic" && fam?.body && fam?.display && Object.keys(files).length
+    ? `${tt.font}|${JSON.stringify(files)}` : "classic";
+  if (sig === fontSig) return;
+  fontSig = sig;
+  let next: Record<keyof typeof fonts, string> = { ...BUILTIN_FONTS };
+  if (sig !== "classic" && fam) {
+    const body = fam.body.replace(/\s+/g, "");
+    const disp = fam.display.replace(/\s+/g, "");
+    const want = {
+      regular: `${body}-400`, medium: `${body}-500`, semibold: `${body}-600`, bold: `${body}-700`, black: `${body}-800`,
+      displayMedium: `${disp}-500`, display: `${disp}-600`, displayBold: `${disp}-700`,
+    };
+    const toLoad: Record<string, string> = {};
+    for (const name of Object.values(want)) {
+      if (!files[name]) return;
+      if (!Font.isLoaded(name)) toLoad[name] = files[name];
+    }
+    try {
+      if (Object.keys(toLoad).length) await Font.loadAsync(toLoad);
+    } catch {
+      fontSig = ""; // retry on the next config load
+      return;
+    }
+    if (sig !== fontSig) return; // a newer theme arrived while downloading
+    next = want;
+  }
+  if (JSON.stringify(next) === JSON.stringify(fonts)) return;
+  Object.assign(fonts, next);
+  brandVersion++;
+  syncLiveColors();
+  listeners.forEach((fn) => fn());
+}
+
+void applyBrandFonts(tenantConfig.theme);
 
 export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48 };
 export const radius = { sm: 6, md: 14, lg: 20, pill: 999 };

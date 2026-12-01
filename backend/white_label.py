@@ -49,6 +49,59 @@ THEME_PRESETS = {
 }
 DEFAULT_PRESET = "royal_gold"
 
+# App font styles a jeweller can pick. "body" is used for all normal text, "display" for big prices and headings.
+# Files live in backend/fonts/app/<id>-<weight>.ttf and are served at /api/fonts/<file>. "classic" is also built into
+# the app, so it works offline; the others are downloaded by the app at start-up (no store update needed to switch).
+APP_FONT_DIR = FONT_DIR / "app"
+FONT_BODY_WEIGHTS = (400, 500, 600, 700, 800)
+FONT_DISPLAY_WEIGHTS = (500, 600, 700)
+FONT_PAIRS = {
+    "classic": {"label": "Classic Luxe", "body": "Inter", "body_id": "inter", "display": "Playfair Display", "display_id": "playfair-display",
+                "note": "Clean modern text with elegant serif prices (default)"},
+    "royal": {"label": "Royal Heritage", "body": "Poppins", "body_id": "poppins", "display": "Cinzel", "display_id": "cinzel",
+              "note": "Rounded friendly text with Roman-inscription headings"},
+    "modern": {"label": "Modern Elegant", "body": "Montserrat", "body_id": "montserrat", "display": "Cormorant Garamond", "display_id": "cormorant-garamond",
+               "note": "Bold geometric text with fine couture serif"},
+    "boutique": {"label": "Soft Boutique", "body": "DM Sans", "body_id": "dm-sans", "display": "Lora", "display_id": "lora",
+                 "note": "Light airy text with warm book-style serif"},
+}
+DEFAULT_FONT = "classic"
+
+
+def font_key(key):
+    return key if key in FONT_PAIRS else DEFAULT_FONT
+
+
+def font_catalog():
+    """For the App Studio picker: label, families and the files the browser needs for a live preview."""
+    out = {}
+    for k, f in FONT_PAIRS.items():
+        out[k] = {"label": f["label"], "note": f["note"], "body": f["body"], "display": f["display"],
+                  "files": {**{f"{f['body']}|{w}": f"/api/fonts/{f['body_id']}-{w}.ttf" for w in FONT_BODY_WEIGHTS},
+                            **{f"{f['display']}|{w}": f"/api/fonts/{f['display_id']}-{w}.ttf" for w in FONT_DISPLAY_WEIGHTS}}}
+    return out
+
+
+def font_files(key, api_base):
+    """App font name -> absolute URL, e.g. {"Poppins-400": "https://.../api/fonts/poppins-400.ttf"}. Empty for the
+    built-in classic pair. The app maps body 400/500/600/700/800 and display 500/600/700 onto its text styles."""
+    key = font_key(key)
+    if key == DEFAULT_FONT:
+        return {}
+    f, base = FONT_PAIRS[key], (api_base or "").rstrip("/")
+    files = {f"{f['body'].replace(' ', '')}-{w}": f"{base}/api/fonts/{f['body_id']}-{w}.ttf" for w in FONT_BODY_WEIGHTS}
+    files.update({f"{f['display'].replace(' ', '')}-{w}": f"{base}/api/fonts/{f['display_id']}-{w}.ttf" for w in FONT_DISPLAY_WEIGHTS})
+    return files
+
+
+def custom_backdrop(j, p):
+    """The jeweller's own background colour, only when it was changed from the preset's default (older shops keep
+    their current look). The app uses its hue for the deep velvet backdrop."""
+    bg = (getattr(j, "background_color", "") or "").strip()
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", bg):
+        return ""
+    return "" if bg.lower() == (preset(j.theme_preset).get("backgroundColor") or "").lower() else bg
+
 APP_STATUSES = ["details_pending", "theme_selected", "config_ready", "built", "submitted", "live"]
 APP_STATUS_LABEL = {"details_pending": "Details pending", "theme_selected": "Theme chosen", "config_ready": "Config ready",
                     "built": "Built", "submitted": "Submitted to store", "live": "Live"}
@@ -158,7 +211,12 @@ def tenant_config(j, api_base, logo_bytes=None, splash_bytes=None):
                   "backgroundColor": p["backgroundColor"], "textColor": p.get("textColor") or "#111827",
                   "adaptiveIconBackground": adaptive_bg,
                   "splashBackground": splash_bg,
-                  "font": p["font"], "cardRadius": p["cardRadius"]},
+                  "backdropColor": custom_backdrop(j, p),
+                  "font": font_key(getattr(j, "app_font", "")),
+                  "fontFamilies": {"body": FONT_PAIRS[font_key(getattr(j, "app_font", ""))]["body"],
+                                   "display": FONT_PAIRS[font_key(getattr(j, "app_font", ""))]["display"]},
+                  "fontFiles": font_files(getattr(j, "app_font", ""), api_base),
+                  "cardRadius": p["cardRadius"]},
         "homeLayout": p["homeLayout"],
         "assets": {"logoUrl": abs_url(j.logo_url, api_base), "splashUrl": abs_url(j.splash_url, api_base),
                    "splashMode": splash_mode, "splashFit": splash_fit,

@@ -226,6 +226,94 @@ def build_invoice_pdf(d: dict) -> bytes:
     return bytes(pdf.output())
 
 
+def build_register_pdf(shop: dict, period: str, rows: list, totals: dict, customers: list) -> bytes:
+    """GST sales register for a period: one line per invoice with the tax split, totals, then a customer-wise summary.
+    shop{name,gstin,address}; rows as produced by the server's invoice export (invoice_no, date, customer, phone, metal,
+    grams, taxable, cgst, sgst, igst, total)."""
+    pdf = _Pdf()
+    pdf.footer_text = f"{shop.get('name', '')} · GST sales register · {period}"
+    pdf.set_title(f"GST sales register {period}")
+    pdf.set_author(shop.get("name", ""))
+    pdf.add_page(orientation="L")
+    W = pdf.w - 30
+    ink, mute = (25, 25, 25), (105, 105, 105)
+
+    def text(size, bold=False, color=ink):
+        pdf.set_font("FreeSans", "B" if bold else "", size)
+        pdf.set_text_color(*color)
+
+    text(15, True)
+    pdf.cell(W * 0.6, 7, shop.get("name", ""))
+    text(13, True)
+    pdf.cell(W * 0.4, 7, "GST SALES REGISTER", align="R", new_x="LMARGIN", new_y="NEXT")
+    text(9, color=mute)
+    pdf.cell(W * 0.6, 5, " · ".join(x for x in (shop.get("gstin") and "GSTIN: " + shop["gstin"], shop.get("address")) if x)[:150])
+    pdf.cell(W * 0.4, 5, f"Period: {period} · {totals['count']} invoices", align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(4)
+
+    cols = (("#", 0.04, "C"), ("Date", 0.08, "L"), ("Invoice no.", 0.13, "L"), ("Customer", 0.17, "L"), ("Phone", 0.09, "L"),
+            ("Metal", 0.06, "L"), ("Qty (g)", 0.07, "R"), ("Taxable", 0.09, "R"), ("CGST", 0.065, "R"), ("SGST", 0.065, "R"),
+            ("IGST", 0.065, "R"), ("Total", 0.075, "R"))
+
+    def header():
+        pdf.set_fill_color(244, 244, 244)
+        text(8, True)
+        for name, w, align in cols:
+            pdf.cell(W * w, 7, name, border="TB", align=align, fill=True)
+        pdf.ln()
+
+    header()
+    for i, r in enumerate(rows, 1):
+        if pdf.get_y() > pdf.h - 24:
+            pdf.add_page(orientation="L")
+            header()
+        text(8)
+        vals = (str(i), r["date"], r["invoice_no"], r["customer"][:30], r["phone"], r["metal"], f"{float(r['grams']):.4f}",
+                _inr(r["taxable"]), _inr(r["cgst"]), _inr(r["sgst"]), _inr(r["igst"]), _inr(r["total"]))
+        for (name, w, align), v in zip(cols, vals):
+            pdf.cell(W * w, 6, v, border="B", align=align)
+        pdf.ln()
+    text(8.5, True)
+    tot_vals = ("", "", "", "TOTAL", "", "", f"{float(totals['gold_g']) + float(totals['silver_g']):.4f}", _inr(totals["taxable"]),
+                _inr(totals["cgst"]), _inr(totals["sgst"]), _inr(totals["igst"]), _inr(totals["total"]))
+    for (name, w, align), v in zip(cols, tot_vals):
+        pdf.cell(W * w, 7, v, border="TB", align=align)
+    pdf.ln(10)
+
+    text(9, color=mute)
+    pdf.multi_cell(W, 4.8, f"Gold {float(totals['gold_g']):.4f} g · Silver {float(totals['silver_g']):.4f} g · "
+                           f"GST collected ₹ {_inr(totals['gst'])} · Invoice value ₹ {_inr(totals['total'])}", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(4)
+
+    # customer-wise summary
+    if pdf.get_y() > pdf.h - 50:
+        pdf.add_page(orientation="L")
+    text(11, True)
+    pdf.cell(0, 7, "Customer-wise summary", new_x="LMARGIN", new_y="NEXT")
+    ccols = (("Customer", 0.26, "L"), ("Phone", 0.12, "L"), ("Customer ID", 0.12, "L"), ("Invoices", 0.08, "R"), ("Gold (g)", 0.09, "R"),
+             ("Silver (g)", 0.09, "R"), ("Taxable", 0.08, "R"), ("GST", 0.07, "R"), ("Total", 0.09, "R"))
+
+    def cheader():
+        pdf.set_fill_color(244, 244, 244)
+        text(8, True)
+        for name, w, align in ccols:
+            pdf.cell(W * w, 7, name, border="TB", align=align, fill=True)
+        pdf.ln()
+
+    cheader()
+    for c in customers:
+        if pdf.get_y() > pdf.h - 24:
+            pdf.add_page(orientation="L")
+            cheader()
+        text(8)
+        vals = (c["customer"][:44], c["phone"], c["customer_id"], str(c["count"]), f"{float(c['gold_g']):.4f}", f"{float(c['silver_g']):.4f}",
+                _inr(c["taxable"]), _inr(c["gst"]), _inr(c["total"]))
+        for (name, w, align), v in zip(ccols, vals):
+            pdf.cell(W * w, 6, v, border="B", align=align)
+        pdf.ln()
+    return bytes(pdf.output())
+
+
 # ─── E-mail through the shop's own mailbox ─────────────────────────────────
 class MailError(Exception):
     pass

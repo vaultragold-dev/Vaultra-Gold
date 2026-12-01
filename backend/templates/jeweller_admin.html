@@ -14,7 +14,7 @@
 const api = makeApi('jeweller_token');
 const S = {
   tab: localStorage.getItem('jp_tab') || 'dashboard', me: null, tenant: null, price: null,
-  dash: null, dr: { range: '1d' }, orders: null, of: { side: 'all', metal: 'all', status: 'all', search: '' },
+  dash: null, dr: { range: '1d' }, orders: null, of: { side: 'all', metal: 'all', status: 'all', search: '' }, invx: { month: null, search: '' }, invMonths: null,
   hold: null, hsearch: '', customers: null, csearch: '', kyc: null, pickups: null, lookup: null,
   products: null, gifts: null, refs: null, settings: null, revealKey: false,
   comm: { gold: 0, silver: 0, dirty: false },
@@ -235,11 +235,21 @@ function renderOrderRows(orders) {
     <td><b>${esc(x.customer_name)}</b><div class="sub">${phoneFmt(x.phone)}</div></td>
     <td>${x.side === 'buy' ? `<span class="badge green plain">${x.type === 'sip' ? 'SIP buy' : 'Buy'}</span>` : '<span class="badge amber plain">Redeem</span>'}</td>
     <td>${metalTag(x.metal)}</td><td class="r num">${g4(x.grams)}</td><td class="r num">${inr(x.rate)}</td><td class="r num"><b>${inr(x.total)}</b></td>
-    <td>${statusBadge(x.status)}</td><td class="r"><button class="btn sm" onclick="viewBill('${x.id}')" data-bill="${x.id}">${icon('invoice')} View bill</button></td></tr>`).join('');
+    <td>${statusBadge(x.status)}</td><td class="r" style="white-space:nowrap">${x.side === 'buy' && x.status === 'completed' && ['buy', 'buy_silver', 'sip'].includes(x.type) ? `<button class="btn sm" onclick="jDownload('/jeweller/v3/orders/${x.id}/invoice.pdf','Invoice.pdf',this)" title="Download GST invoice PDF" data-inv-pdf="${x.id}">⬇ PDF</button> ` : ''}<button class="btn sm" onclick="viewBill('${x.id}')" data-bill="${x.id}">${icon('invoice')} View bill</button></td></tr>`).join('');
 }
 async function loadOrders() {
   const f = S.of;
-  try { S.orders = await api(`/jeweller/v3/orders?side=${f.side}&metal=${f.metal}&status=${f.status}&search=${encodeURIComponent(f.search)}`); } catch (e) { toast(e.message, true); }
+  try {
+    const [o, m] = await Promise.all([
+      api(`/jeweller/v3/orders?side=${f.side}&metal=${f.metal}&status=${f.status}&search=${encodeURIComponent(f.search)}`),
+      S.invMonths ? Promise.resolve(S.invMonths) : api('/jeweller/v3/invoices/months').catch(() => ({ months: [] })),
+    ]);
+    S.orders = o; S.invMonths = m;
+    if (S.invx.month === null) {  // first visit: this month if it has invoices, else all months
+      const now = new Date(); const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      S.invx.month = (m.months || []).some((x) => x.month === key) ? key : '';
+    }
+  } catch (e) { toast(e.message, true); }
   if (S.tab === 'orders') {
     const tb = document.getElementById('orders-tbody');
     if (tb && document.activeElement && document.activeElement.id === 'orders-search') {
@@ -262,6 +272,7 @@ function vOrders() {
       ${kpi('Silver booked', g4(s.silver_g), '999 fine', 'coin', 'gray')}
       ${kpi('Redemptions', s.redeems, g4(s.redeemed_g) + ' handed over', 'redeem', 'blue')}
     </div>
+    ${invoiceExportCard()}
     <div class="card section"><div class="card-h"><div class="toolbar">
         <div class="seg">${[['all', 'All'], ['buy', 'Buy'], ['redeem', 'Redeem']].map(([k, l]) => `<button class="${f.side === k ? 'on' : ''}" onclick="setOF('side','${k}')" data-side="${k}">${l}</button>`).join('')}</div>
         <select class="select" onchange="setOF('metal',this.value)"><option value="all">All metals</option><option value="gold" ${f.metal === 'gold' ? 'selected' : ''}>Gold</option><option value="silver" ${f.metal === 'silver' ? 'selected' : ''}>Silver</option></select>

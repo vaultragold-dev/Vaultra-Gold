@@ -14,6 +14,7 @@ from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, as
 from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
+import io, csv, zipfile
 from html import escape as html_escape
 import white_label as wl
 import kyc_cashfree as ks
@@ -5488,8 +5489,8 @@ async def shop_invoice_no(db, jid: str) -> str:
     return f"{prefix}/{fy}/{int(n):05d}"
 
 
-async def _invoice_doc(t, c, j) -> dict:
-    det = _inv_details(j, await _json_setting(f"inv:{j.id}"))
+async def _invoice_doc(t, c, j, raw: Optional[dict] = None) -> dict:
+    det = _inv_details(j, raw if raw is not None else await _json_setting(f"inv:{j.id}"))
     metal, extra = _txn_metal(t), (t.extra or {})
     auto = (c.kyc_data or {}).get("auto") or {}
     ad = auto.get("aadhaar") or {}
@@ -5564,6 +5565,231 @@ async def jp_invoice_pdf(txn_id: str, jeweller: Jeweller = Depends(get_current_j
 async def mp_invoice_pdf(txn_id: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     t, c, j = await _invoice_row(db, txn_id)
     return _pdf_response(t, await _invoice_pdf(t, c, j))
+
+
+# ─── Shop owner: bulk invoice downloads (month-wise / customer-wise; CSV, Excel, PDF register, ZIP of PDFs) ───
+INV_EXPORT_MAX = 3000  # invoices per download; above this the shop picks a month or a customer
+INV_EXPORT_COLS = (
+    ("invoice_no", "Invoice No"), ("date", "Date"), ("time", "Time"), ("customer", "Customer"), ("phone", "Phone"),
+    ("customer_id", "Customer ID"), ("place_of_supply", "Place of Supply"), ("item", "Item"), ("hsn", "HSN"), ("metal", "Metal"),
+    ("grams", "Quantity (g)"), ("rate", "Rate / g"), ("taxable", "Taxable Value"), ("cgst", "CGST"), ("sgst", "SGST"),
+    ("igst", "IGST"), ("gst", "Total GST"), ("total", "Invoice Total"), ("paid_via", "Paid Via"), ("payment_ref", "Payment Ref"),
+)
+INV_MONEY = ("rate", "taxable", "cgst", "sgst", "igst", "gst", "total")
+
+
+def _ist_month_bounds(month: str):
+    m = re.fullmatch(r"(\d{4})-(\d{2})", (month or "").strip())
+    if not m or not 1 <= int(m[2]) <= 12:
+        raise HTTPException(400, "Month must look like 2026-11")
+    y, mo = int(m[1]), int(m[2])
+    start = datetime(y, mo, 1, tzinfo=inv.IST)
+    end = datetime(y + 1, 1, 1, tzinfo=inv.IST) if mo == 12 else datetime(y, mo + 1, 1, tzinfo=inv.IST)
+    return start, end, start.strftime("%b %Y")
+
+
+def _ist_day(s: str, label: str):
+    try:
+        return datetime.strptime(s.strip(), "%Y-%m-%d").replace(tzinfo=inv.IST)
+    except ValueError:
+        raise HTTPException(400, f"{label} must be a date like 2026-11-01")
+
+
+async def _export_invoice_rows(db, jid: str, month: str = "", start: str = "", end: str = "", customer_id: str = "", search: str = ""):
+    """Completed purchase invoices of one shop, oldest first, as flat rows with the same GST split as the PDF."""
+    q = select(Transaction, Customer, Jeweller).join(Customer, Customer.id == Transaction.customer_id).join(
+        Jeweller, Jeweller.id == Transaction.jeweller_id).where(
+        Transaction.jeweller_id == jid, Transaction.type.in_(INVOICE_TYPES), Transaction.status == "completed")
+    period = "All time"
+    if month:
+        s_, e_, period = _ist_month_bounds(month)
+        q = q.where(Transaction.created_at >= s_, Transaction.created_at < e_)
+    elif start or end:
+        if start:
+            q = q.where(Transaction.created_at >= _ist_day(start, "From date"))
+        if end:
+            q = q.where(Transaction.created_at < _ist_day(end, "To date") + timedelta(days=1))
+        period = f"{start or 'start'} to {end or 'today'}"
+    if customer_id:
+        q = q.where(Transaction.customer_id == customer_id)
+    if search.strip():
+        q = q.where(or_(cust_search(search.strip()), Transaction.invoice_no.ilike(f"%{search.strip()}%")))
+    found = (await db.execute(q.order_by(Transaction.created_at).limit(INV_EXPORT_MAX + 1))).all()
+    if len(found) > INV_EXPORT_MAX:
+        raise HTTPException(400, f"More than {INV_EXPORT_MAX} invoices - choose a month or a customer to download")
+    raw = await _json_setting(f"inv:{jid}")
+    rows, docs = [], []
+    for t, c, j in found:
+        doc = await _invoice_doc(t, c, j, raw)
+        tax = {k: v for k, v in doc["taxes"]}
+        when = doc["date"].astimezone(inv.IST)
+        it = doc["items"][0]
+        rows.append({
+            "invoice_no": t.invoice_no or "", "date": when.strftime("%d-%m-%Y"), "time": when.strftime("%I:%M %p"),
+            "customer": doc["buyer"]["name"], "phone": c.phone or "", "customer_id": c.wallet_id or "", "customer_key": c.id,
+            "place_of_supply": doc["place_of_supply"] or "", "item": it["desc"], "hsn": it.get("hsn") or "",
+            "metal": "Silver" if _txn_metal(t) == "silver" else "Gold", "grams": r4(t.grams or 0), "rate": r2(t.rate or 0),
+            "taxable": doc["taxable"], "cgst": r2(tax.get("CGST", 0)), "sgst": r2(tax.get("SGST", 0)), "igst": r2(tax.get("IGST", 0)),
+            "gst": r2(t.gst or 0), "total": doc["total"], "paid_via": doc["paid_via"], "payment_ref": doc["payment_ref"],
+        })
+        docs.append(doc)
+    return rows, docs, period
+
+
+def _invoice_totals(rows):
+    return {k: r2(sum(r[k] for r in rows)) for k in ("taxable", "cgst", "sgst", "igst", "gst", "total")} | {
+        "gold_g": r4(sum(r["grams"] for r in rows if r["metal"] == "Gold")),
+        "silver_g": r4(sum(r["grams"] for r in rows if r["metal"] == "Silver")), "count": len(rows)}
+
+
+def _customer_summary(rows):
+    by = {}
+    for r in rows:
+        s = by.setdefault(r["customer_key"], {"customer": r["customer"], "phone": r["phone"], "customer_id": r["customer_id"], "count": 0,
+                                               "gold_g": 0.0, "silver_g": 0.0, "taxable": 0.0, "gst": 0.0, "total": 0.0})
+        s["count"] += 1
+        s["gold_g" if r["metal"] == "Gold" else "silver_g"] += r["grams"]
+        for k in ("taxable", "gst", "total"):
+            s[k] += r[k]
+    out = sorted(by.values(), key=lambda x: -x["total"])
+    for s in out:
+        s.update(gold_g=r4(s["gold_g"]), silver_g=r4(s["silver_g"]), taxable=r2(s["taxable"]), gst=r2(s["gst"]), total=r2(s["total"]))
+    return out
+
+
+def _invoices_csv(rows) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([label for _, label in INV_EXPORT_COLS])
+    for r in rows:
+        w.writerow([r[k] for k, _ in INV_EXPORT_COLS])
+    if rows:
+        tot = _invoice_totals(rows)
+        w.writerow(["TOTAL", "", "", f"{tot['count']} invoices", "", "", "", "", "", "", r4(tot["gold_g"] + tot["silver_g"]), "",
+                    tot["taxable"], tot["cgst"], tot["sgst"], tot["igst"], tot["gst"], tot["total"], "", ""])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")  # BOM: Excel opens ₹ and names correctly
+
+
+def _invoices_xlsx(rows, shop: str, gstin: str, period: str) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="7A243C")
+    money, grams = "#,##,##0.00", "0.0000"
+
+    def sheet(ws, title, cols, data, money_keys, gram_keys, total_label):
+        ws.title = title
+        ws["A1"] = shop
+        ws["A1"].font = Font(bold=True, size=14)
+        ws["A2"] = f"{'GSTIN ' + gstin + '  ·  ' if gstin else ''}Period: {period}  ·  {len(data)} rows"
+        ws["A2"].font = Font(color="666666")
+        hr = 4
+        for ci, (_, label) in enumerate(cols, 1):
+            cell = ws.cell(row=hr, column=ci, value=label)
+            cell.font, cell.fill, cell.alignment = head_font, head_fill, Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for ri, r in enumerate(data, hr + 1):
+            for ci, (k, _) in enumerate(cols, 1):
+                cell = ws.cell(row=ri, column=ci, value=r[k])
+                if k in money_keys:
+                    cell.number_format = money
+                elif k in gram_keys:
+                    cell.number_format = grams
+        if data:
+            tr = hr + len(data) + 1
+            ws.cell(row=tr, column=1, value=total_label).font = Font(bold=True)
+            for ci, (k, _) in enumerate(cols, 1):
+                if k in money_keys or k in gram_keys or k == "count":
+                    col = get_column_letter(ci)
+                    cell = ws.cell(row=tr, column=ci, value=f"=SUM({col}{hr + 1}:{col}{tr - 1})")
+                    cell.font = Font(bold=True)
+                    cell.number_format = money if k in money_keys else (grams if k in gram_keys else "0")
+        ws.freeze_panes = ws.cell(row=hr + 1, column=1)
+        ws.auto_filter.ref = f"A{hr}:{get_column_letter(len(cols))}{hr + max(len(data), 1)}"
+        for ci, (k, label) in enumerate(cols, 1):
+            width = max([len(str(label))] + [len(str(r[k])) for r in data[:300]]) + 2
+            ws.column_dimensions[get_column_letter(ci)].width = min(max(width, 9), 40)
+
+    sheet(wb.active, "Invoices", INV_EXPORT_COLS, rows, INV_MONEY, ("grams",), "TOTAL")
+    cust_cols = (("customer", "Customer"), ("phone", "Phone"), ("customer_id", "Customer ID"), ("count", "Invoices"),
+                 ("gold_g", "Gold (g)"), ("silver_g", "Silver (g)"), ("taxable", "Taxable Value"), ("gst", "GST"), ("total", "Total"))
+    sheet(wb.create_sheet(), "Customer-wise", cust_cols, _customer_summary(rows), ("taxable", "gst", "total"), ("gold_g", "silver_g"), "TOTAL")
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _safe_name(s: str, n: int = 40) -> str:
+    return (re.sub(r"[^A-Za-z0-9]+", "-", s or "").strip("-") or "invoice")[:n]
+
+
+@api.get("/jeweller/v3/invoices/export")
+async def jp_invoices_export(format: str = "zip", month: str = "", start: str = "", end: str = "", customer_id: str = "", search: str = "",
+                             jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """format: csv | xlsx | pdf (GST sales register) | zip (every invoice PDF, one folder per customer + register)."""
+    fmt = (format or "").lower()
+    if fmt not in ("csv", "xlsx", "pdf", "zip"):
+        raise HTTPException(400, "Format must be csv, xlsx, pdf or zip")
+    rows, docs, period = await _export_invoice_rows(db, jeweller.id, month, start, end, customer_id, search)
+    if not rows:
+        raise HTTPException(404, f"No invoices found for {period.lower() if period != 'All time' else 'these filters'}")
+    det = _inv_details(jeweller, await _json_setting(f"inv:{jeweller.id}"))
+    who = ""
+    if customer_id:
+        who = "-" + _safe_name(rows[0]["customer"], 24)
+    stem = f"Invoices-{_safe_name(jeweller.business_name, 30)}-{_safe_name(period, 24)}{who}"
+    if fmt == "csv":
+        data, mt = _invoices_csv(rows), "text/csv; charset=utf-8"
+    elif fmt == "xlsx":
+        data = await asyncio.to_thread(_invoices_xlsx, rows, det["legal_name"], det["gstin"], period)
+        mt = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif fmt == "pdf":
+        data = await asyncio.to_thread(inv.build_register_pdf, {"name": det["legal_name"], "gstin": det["gstin"], "address": det["address"]},
+                                       period, rows, _invoice_totals(rows), _customer_summary(rows))
+        mt = "application/pdf"
+    else:
+        def _zip():
+            buf = io.BytesIO()
+            used = set()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                for r, doc in zip(rows, docs):
+                    folder = f"{_safe_name(r['customer'], 30)}-{(r['phone'] or '')[-4:] or r['customer_id']}"
+                    name = f"{folder}/Invoice-{_safe_name(r['invoice_no'], 40)}.pdf"
+                    while name in used:
+                        name = name[:-4] + "-1.pdf"
+                    used.add(name)
+                    z.writestr(name, inv.build_invoice_pdf(doc))
+                z.writestr("GST-Register.csv", _invoices_csv(rows))
+                z.writestr("GST-Register.xlsx", _invoices_xlsx(rows, det["legal_name"], det["gstin"], period))
+            return buf.getvalue()
+        data, mt = await asyncio.to_thread(_zip), "application/zip"
+    await audit(db, "jeweller", jeweller, "invoice.export", jeweller.id, {"format": fmt, "period": period, "count": len(rows),
+                                                                          "customer": bool(customer_id)}, jeweller.id)
+    await db.commit()
+    return Response(data, media_type=mt, headers={"Content-Disposition": f'attachment; filename="{stem}.{fmt}"', "Cache-Control": "private, no-store"})
+
+
+@api.get("/jeweller/v3/invoices/months")
+async def jp_invoice_months(customer_id: str = "", jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Month-wise invoice count and totals (newest first) for the download screen."""
+    q = select(Transaction.created_at, Transaction.total, Transaction.gst).where(
+        Transaction.jeweller_id == jeweller.id, Transaction.type.in_(INVOICE_TYPES), Transaction.status == "completed")
+    if customer_id:
+        q = q.where(Transaction.customer_id == customer_id)
+    months = {}
+    for created, total, gst in (await db.execute(q)).all():
+        if not created:
+            continue
+        key = created.astimezone(inv.IST).strftime("%Y-%m")
+        m = months.setdefault(key, {"month": key, "label": created.astimezone(inv.IST).strftime("%b %Y"), "count": 0, "total": 0.0, "gst": 0.0})
+        m["count"] += 1
+        m["total"] += total or 0
+        m["gst"] += gst or 0
+    out = sorted(months.values(), key=lambda x: x["month"], reverse=True)
+    for m in out:
+        m["total"], m["gst"] = r2(m["total"]), r2(m["gst"])
+    return {"months": out, "count": sum(m["count"] for m in out), "total": r2(sum(m["total"] for m in out)), "gst": r2(sum(m["gst"] for m in out))}
 
 
 # ── the shop's own mailbox ──
@@ -5930,7 +6156,7 @@ def app_studio_row(j, base):
             "app_name": j.app_name or "", "bundle_id": j.bundle_id or "", "theme_preset": j.theme_preset or "",
             "primary_color": j.primary_color or "", "secondary_color": j.secondary_color or "",
             "accent_color": getattr(j, "accent_color", "") or "", "background_color": getattr(j, "background_color", "") or "",
-            "text_color": getattr(j, "text_color", "") or "",
+            "text_color": getattr(j, "text_color", "") or "", "app_font": wl.font_key(getattr(j, "app_font", "")),
             "address": j.address or "", "store_lat": j.store_lat, "store_lng": j.store_lng, "store_hours": j.store_hours or "",
             "logo_url": j.logo_url or "", "splash_url": j.splash_url or "", "app_version": j.app_version or "1.0.0",
             "app_status": j.app_status or "details_pending", "support_email": j.support_email or "",
@@ -5964,7 +6190,21 @@ async def ms_list(request: Request, admin: MasterAdmin = Depends(get_master_admi
     js = (await db.execute(select(Jeweller).order_by(Jeweller.created_at))).scalars().all()
     presets = {k: {kk: vv for kk, vv in v.items()} for k, v in wl.THEME_PRESETS.items()}
     return {"presets": presets, "statuses": [{"key": s, "label": wl.APP_STATUS_LABEL[s]} for s in wl.APP_STATUSES],
+            "fonts": wl.font_catalog(), "default_font": wl.DEFAULT_FONT,
             "karats": karat_rates(), "price": price_payload(), "apps": [app_studio_row(j, base) for j in js]}
+
+
+_FONT_FILE_RE = re.compile(r"^[a-z0-9-]+-[1-9]00\.ttf$")
+
+
+@api.get("/fonts/{fname}")
+async def app_font_file(fname: str):
+    """App Studio font files: used by the customer app (downloaded at start-up) and the App Studio preview."""
+    path = wl.APP_FONT_DIR / fname
+    if not _FONT_FILE_RE.match(fname) or not path.is_file():
+        raise HTTPException(404, "Font not found")
+    return FileResponse(path, media_type="font/ttf", headers={"Cache-Control": "public, max-age=31536000, immutable",
+                                                              "Access-Control-Allow-Origin": "*"})
 
 
 class AppStudioUpdate(BaseModel):
@@ -5976,6 +6216,7 @@ class AppStudioUpdate(BaseModel):
     accent_color: str = ""
     background_color: str = ""
     text_color: str = ""
+    app_font: str = ""
     store_lat: Optional[float] = None
     store_lng: Optional[float] = None
     store_hours: str = Field(default="", max_length=120)
@@ -6006,16 +6247,17 @@ async def ms_update(jid: str, body: AppStudioUpdate, request: Request, admin: Ma
     if clash:
         raise HTTPException(409, "This App ID is already used by another shop")
     j.app_name, j.bundle_id, j.theme_preset = body.app_name.strip(), bundle, body.theme_preset
-    if body.primary_color:
-        j.primary_color = body.primary_color.strip()
-    if body.secondary_color:
-        j.secondary_color = body.secondary_color.strip()
-    if body.accent_color:
-        j.accent_color = body.accent_color.strip()
-    if body.background_color:
-        j.background_color = body.background_color.strip()
-    if body.text_color:
-        j.text_color = body.text_color.strip()
+    hex_re = re.compile(r"^#[0-9A-Fa-f]{6}$")
+    for field in ("primary_color", "secondary_color", "accent_color", "background_color", "text_color"):
+        val = (getattr(body, field) or "").strip()
+        if val and not hex_re.match(val):
+            raise HTTPException(400, f"{field.replace('_', ' ').capitalize()} must be a colour code like #7A243C")
+        if val:
+            setattr(j, field, val.upper())
+    if body.app_font:
+        if body.app_font not in wl.FONT_PAIRS:
+            raise HTTPException(400, "Unknown font style")
+        j.app_font = body.app_font
     j.store_lat, j.store_lng = body.store_lat, body.store_lng
     j.store_hours = (body.store_hours or "").strip()
     j.logo_url, j.splash_url, j.app_version = body.logo_url, body.splash_url, body.app_version
