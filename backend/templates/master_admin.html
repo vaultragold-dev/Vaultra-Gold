@@ -148,6 +148,7 @@ function onboard() {
       ${f('ob_pw', 'Shop Panel Password *', 'Min 6 characters', 'password')}
       ${f('ob_c', 'City *', 'e.g. Mumbai')}
       ${f('ob_s', 'State *', 'e.g. Maharashtra')}
+      <div class="field"><label>GSTIN *</label><input class="input" id="ob_gst" maxlength="15" placeholder="e.g. 24ABCDE1234F1Z5" oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'')"><div class="hint">Mandatory — printed on every customer tax invoice</div></div>
       <div class="field" style="grid-column:1/-1">
         <label>Jeweller Main Website (Root Domain)</label>
         <input class="input" id="ob_web" placeholder="e.g. sharmajewellers.com" oninput="autoDoms(this.value)">
@@ -190,6 +191,7 @@ async function saveOnboard() {
   if (!isPhone10(v('ob_p'))) { toast('Phone must be exactly 10 digits', true); return; }
   if (!isEmail(v('ob_e'))) { toast('Enter a valid login email (e.g. owner@gmail.com)', true); return; }
   if (pw.length < 6) { toast('Password must be at least 6 characters', true); return; }
+  if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(v('ob_gst'))) { toast('Enter the shop GSTIN (15 characters, e.g. 24ABCDE1234F1Z5) — GST is mandatory', true); return; }
   try {
     const res = await api('/master/jewellers', {
       method: 'POST',
@@ -201,6 +203,7 @@ async function saveOnboard() {
         password: document.getElementById('ob_pw').value,
         city: v('ob_c'),
         state: v('ob_s'),
+        gstin: v('ob_gst'),
         domain: v('ob_app_d'),
         admin_domain: v('ob_admin_d'),
         primary_color: v('ob_col') || '#D4AF37',

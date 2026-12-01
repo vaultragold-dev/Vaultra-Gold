@@ -74,7 +74,7 @@ function shell(content) {
     <main class="main">
       <div class="top"><button class="btn ghost sm menu-btn" onclick="$('#side').classList.toggle('open')">${icon('menu')}</button>
         <h1>${TITLES[S.tab]}</h1><div class="spacer"></div><div data-testid="shop-chip" style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;margin-right:12px">${j.logo_url ? `<img src="${esc(j.logo_url)}" style="width:26px;height:26px;border-radius:7px;object-fit:cover">` : ''}${esc(j.business_name || '')}</div>${rateChip(S.price)}</div>
-      <div class="content" id="content">${content}</div>
+      <div class="content" id="content">${j.id && !j.gstin && S.tab !== 'invoicing' ? `<div class="feed-alert" style="margin:0 0 16px" data-testid="gst-missing"><div class="fa-dot"></div><div><b>GSTIN is mandatory</b><p>Add your shop's GSTIN so every customer invoice is a valid GST tax invoice.</p></div><button class="btn sm primary" onclick="go('invoicing')">Add GSTIN</button></div>` : ''}${content}</div>
     </main></div>`;
 }
 function render() {

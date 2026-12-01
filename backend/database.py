@@ -51,6 +51,8 @@ async def init_db():
             "ALTER TABLE customers ADD COLUMN IF NOT EXISTS mpin_reset_at TIMESTAMP WITH TIME ZONE",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS text_color VARCHAR(7) DEFAULT ''",
         "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS app_font VARCHAR(30) DEFAULT ''",
+        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS profile JSON DEFAULT '{}'",
+        "ALTER TABLE products ADD COLUMN IF NOT EXISTS images JSON DEFAULT '[]'",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS store_lat DOUBLE PRECISION",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS store_lng DOUBLE PRECISION",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS store_hours VARCHAR(120) DEFAULT ''",

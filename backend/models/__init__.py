@@ -98,6 +98,9 @@ class Customer(Base):
     kyc_status = Column(String(20), default="not_submitted")  # not_submitted, pending, approved, rejected
     kyc_data = Column(JSON, default=dict)
     mpin_reset_at = Column(DateTime(timezone=True), nullable=True)  # shop/master asked the customer to set a new MPIN
+    # My Profile: photo, address, PAN, bank details (photo_url, address, city, state, pincode, country, pan_number,
+    # pan_card_id, bank_name, bank_branch, bank_account, bank_ifsc, cheque_id). Document ids point to private uploads.
+    profile = Column(JSON, default=dict)
     status = Column(String(20), default="active")
     created_at = Column(DateTime(timezone=True), default=utcnow)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -230,12 +233,71 @@ class Product(Base):
     making_pct = Column(Float, default=12.0)
     purity = Column(String(5), default="22K")  # 24K / 22K / 18K — priced from live 24K by purity
     image_url = Column(String(500), default="")
+    images = Column(JSON, default=list)  # up to 5 photo URLs (first one = image_url)
     tag = Column(String(50), default="")
     description = Column(Text, default="")
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
     jeweller = relationship("Jeweller", back_populates="products")
+
+
+# ─── Gold Schemes (shop's own monthly instalment plans, e.g. "pay 11, get benefit") ───
+class GoldScheme(Base):
+    __tablename__ = "gold_schemes"
+
+    id = Column(String, primary_key=True, default=gen_uuid)
+    jeweller_id = Column(String, ForeignKey("jewellers.id"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    tagline = Column(String(160), default="")
+    banner_url = Column(String(500), default="")
+    min_installment = Column(Float, default=1000.0)
+    installment_step = Column(Float, default=500.0)     # instalment must be a multiple of this
+    months = Column(Integer, default=11)                 # number of monthly instalments (tenure)
+    benefit_pct = Column(Float, default=100.0)           # special benefit = % of ONE instalment, paid at maturity
+    redeem_days = Column(Integer, default=30)            # buy jewellery within N days after the last instalment
+    benefits = Column(JSON, default=list)                # ["...", "..."]
+    steps = Column(JSON, default=list)                   # how it works
+    terms = Column(JSON, default=list)                   # terms & conditions, point-wise
+    is_active = Column(Boolean, default=True)
+    sort = Column(Integer, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class SchemeEnrollment(Base):
+    __tablename__ = "scheme_enrollments"
+
+    id = Column(String, primary_key=True, default=gen_uuid)
+    scheme_id = Column(String, ForeignKey("gold_schemes.id"), nullable=False, index=True)
+    jeweller_id = Column(String, ForeignKey("jewellers.id"), nullable=False, index=True)
+    customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
+    account_no = Column(String(30), default="")
+    installment = Column(Float, nullable=False)
+    months = Column(Integer, nullable=False)
+    benefit_pct = Column(Float, default=0.0)
+    paid_count = Column(Integer, default=0)
+    paid_total = Column(Float, default=0.0)
+    status = Column(String(20), default="active")  # active | matured | redeemed | cancelled
+    snapshot = Column(JSON, default=dict)          # scheme name/banner/terms at the time of joining
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SchemePayment(Base):
+    __tablename__ = "scheme_payments"
+
+    id = Column(String, primary_key=True, default=gen_uuid)
+    enrollment_id = Column(String, ForeignKey("scheme_enrollments.id"), nullable=False, index=True)
+    jeweller_id = Column(String, ForeignKey("jewellers.id"), nullable=False, index=True)
+    customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
+    installment_no = Column(Integer, default=1)
+    amount = Column(Float, nullable=False)
+    status = Column(String(20), default="created")  # created | paid | failed
+    method = Column(String(30), default="")           # razorpay | cash | upi_in_store | mock
+    reference = Column(String(120), default="")
+    note = Column(String(200), default="")
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
 # ─── Redemption / Pickup ─────────────────────────────────────────────────────

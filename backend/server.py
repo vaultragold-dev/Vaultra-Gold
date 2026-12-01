@@ -516,11 +516,16 @@ async def fetch_metaapi(client):
     return g, sv
 
 
+RATE_PREMIUM = {"gold": 0.0, "silver": 0.0}  # Master's fixed ₹/g added to the MT5 rate for every shop (MT5 + box = shop base)
+
+
 def _set_live(state, px, prev):
+    prem = RATE_PREMIUM["silver" if state is SILVER_PRICE else "gold"]
     state["real"] = True
+    state["mt5"], state["mt5_open"] = r2(px), r2(prev)
     state["prev"] = state["base"]
-    state["base"] = r2(px)
-    state["open"] = r2(prev)
+    state["base"] = r2(px + prem)
+    state["open"] = r2(prev + prem)
     state["anchor"] = state["base"]
     state["updated_at"] = now_iso()
 
@@ -571,7 +576,8 @@ async def _mt5_stream(client):
                 t = asyncio.get_event_loop().time()
                 if t - last_save > 60:
                     last_save = t
-                    await _setting("last_live_rates", json.dumps({"g": PRICE["base"], "gp": PRICE["open"], "s": SILVER_PRICE["base"], "sp": SILVER_PRICE["open"], "at": now_iso()}))
+                    await _setting("last_live_rates", json.dumps({"g": PRICE.get("mt5", PRICE["base"]), "gp": PRICE.get("mt5_open", PRICE["open"]),
+                                                                  "s": SILVER_PRICE.get("mt5", SILVER_PRICE["base"]), "sp": SILVER_PRICE.get("mt5_open", SILVER_PRICE["open"]), "at": now_iso()}))
         finally:
             FEED_STREAM["on"] = False
 
@@ -874,6 +880,7 @@ def customer_dict(c: Customer):
         "wallet_balance": r2(c.wallet_balance or 0),
         "referred_by": c.referred_by,
         "mpin_reset_at": c.mpin_reset_at.isoformat() if getattr(c, "mpin_reset_at", None) else None,
+        "photo_url": ((c.profile or {}) if isinstance(getattr(c, "profile", None), dict) else {}).get("photo_url", ""),
         "created_at": c.created_at.isoformat() if c.created_at else "",
     }
 
@@ -1018,6 +1025,7 @@ class JewellerOnboard(BaseModel):
     password: str = Field(min_length=4)
     pan: str = ""
     aadhaar: str = ""
+    gstin: str = ""
     address: str = ""
     city: str = ""
     state: str = ""
@@ -1055,8 +1063,9 @@ class ProductCreate(BaseModel):
     grams: float = Field(gt=0)
     making_charges: float = 0
     making_pct: float = Field(default=12, ge=0, le=40)
-    purity: str = Field(default="22K", pattern="^(24K|22K|18K)$")
+    purity: str = Field(default="22K", pattern="^(24K|22K|18K|999)$")  # 999 = fine silver (coins)
     image_url: str = ""
+    images: List[str] = Field(default_factory=list, max_length=5)
     tag: str = ""
     description: str = ""
 
@@ -1195,8 +1204,19 @@ PURITIES = ("24K", "22K", "18K")
 PURITY_PCT = {"24K": 100.0, "22K": 22 / 24 * 100, "18K": 18 / 24 * 100}  # same factors as karat_rates()
 
 
+def product_images(p) -> list:
+    imgs = [u for u in (getattr(p, "images", None) or []) if u]
+    if p.image_url and p.image_url not in imgs:
+        imgs.insert(0, p.image_url)
+    return imgs[:5]
+
+
 def product_making(p, rate):
-    """rate = shop's 24K rate shown to customers (0 when rates hidden). 22K/18K use the karat rate."""
+    """rate = shop's 24K rate shown to customers (0 when rates hidden). 22K/18K use the karat rate; 999 = silver."""
+    if p.purity == "999":  # silver coin / article: priced from the shop's live silver rate
+        metal = (p.grams or 0) * (silver_rate(p.jeweller_id)[0] if rate else 0)
+        pct = p.making_pct if p.making_pct is not None else 12
+        return r2(metal), r2(metal * pct / 100), pct
     purity = p.purity if p.purity in PURITIES else "22K"
     if rate and purity != "24K":
         rate = karat_rates(p.jeweller_id)[purity]
@@ -1228,7 +1248,8 @@ async def list_products(request: Request, jeweller_id: str = "", category: str =
     rates = {}
     return [{
         "id": p.id, "name": p.name, "category": p.category, "grams": p.grams,
-        "making_charges": p.making_charges, "image_url": p.image_url, "tag": p.tag,
+        "making_charges": p.making_charges, "image_url": p.image_url, "tag": p.tag, "images": product_images(p),
+        "metal": "silver" if p.purity == "999" else "gold",
         "image": product_image_key(p),
         "description": p.description, "jeweller_id": p.jeweller_id,
         "gold_value": product_making(p, rates.setdefault(p.jeweller_id, shown_gold_rate(p.jeweller_id)))[0],
@@ -1250,14 +1271,15 @@ async def get_product(product_id: str, db: AsyncSession = Depends(get_db)):
     buy = shown_gold_rate(p.jeweller_id)
     return {
         "id": p.id, "name": p.name, "category": p.category, "grams": p.grams,
-        "making_charges": p.making_charges, "image_url": p.image_url, "tag": p.tag,
+        "making_charges": p.making_charges, "image_url": p.image_url, "tag": p.tag, "images": product_images(p),
+        "metal": "silver" if p.purity == "999" else "gold",
         "image": product_image_key(p),
         "description": p.description, "jeweller_id": p.jeweller_id,
         "gold_value": product_making(p, buy)[0], "making_pct": product_making(p, buy)[2],
         "making_amount": product_making(p, buy)[1], "total_price": r2(sum(product_making(p, buy)[:2])), "making_charges": product_making(p, buy)[1],
         "live_rate": buy, "purity": p.purity or "22K",
         "fine_grams": r4((p.grams or 0) * PURITY_PCT.get(p.purity, PURITY_PCT["22K"]) / 100),
-        "features": [{"24K": "24K 99.9% Pure Gold", "18K": "18K Gold (75%)"}.get(p.purity, "22K Gold (91.6%)"), "BIS Hallmarked",
+        "features": [{"24K": "24K 99.9% Pure Gold", "18K": "18K Gold (75%)", "999": "999 Fine Silver"}.get(p.purity, "22K Gold (91.6%)"), "BIS Hallmarked",
                       "Insured Delivery", "Lifetime Buyback Guarantee"],
     }
 
@@ -2715,6 +2737,13 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
     order_id = await _setting(f"rzp_map:{rzp_order}") if rzp_order else None
     if not order_id:
         return {"ok": True}
+    if order_id.startswith("sp:"):  # Gold Scheme instalment
+        if evt.get("event") in ("payment.captured", "order.paid", "payment.authorized") and ent.get("id"):
+            try:
+                await _confirm_scheme_rzp(db, order_id[3:], ent["id"])
+            except HTTPException as e:
+                logging.warning("Scheme webhook confirm failed for %s: %s", order_id, e.detail)
+        return {"ok": True}
     o = (await db.execute(select(Order).where(Order.id == order_id, Order.jeweller_id == jid))).scalar_one_or_none()
     if not o:
         return {"ok": True}
@@ -2755,6 +2784,8 @@ async def redeem(body: RedeemRequest, customer: Customer = Depends(get_current_c
         p = prod_result.scalar_one_or_none()
         if not p:
             raise HTTPException(404, "Product not found")
+        if p.purity == "999":
+            raise HTTPException(400, "Silver items can be bought at the store; they cannot be redeemed from your gold vault")
         grams, item = r4(p.grams * PURITY_PCT.get(p.purity, PURITY_PCT["22K"]) / 100), p.name  # 24K-equivalent fine gold
         making = product_making(p, gold_rate(customer.jeweller_id)[0])[1]
 
@@ -3270,7 +3301,7 @@ async def jeweller_login(body: JewellerLogin, request: Request, db: AsyncSession
 
 @api.get("/jeweller/me")
 async def jeweller_me(jeweller: Jeweller = Depends(get_current_jeweller)):
-    return jeweller_dict(jeweller)
+    return jeweller_dict(jeweller) | {"gstin": (await _json_setting(f"inv:{jeweller.id}")).get("gstin", "")}
 
 
 @api.get("/jeweller/dashboard")
@@ -3521,7 +3552,9 @@ async def jeweller_add_product(body: ProductCreate, jeweller: Jeweller = Depends
         id=str(uuid.uuid4()), jeweller_id=jeweller.id, name=body.name,
         category=body.category, grams=body.grams, making_charges=body.making_charges,
         making_pct=r2(body.making_pct), purity=body.purity,
-        image_url=body.image_url, tag=body.tag, description=body.description
+        image_url=(body.images[0] if body.images else body.image_url),
+        images=[u for u in (body.images or ([body.image_url] if body.image_url else [])) if u][:5],
+        tag=body.tag, description=body.description
     )
     await audit(db, "jeweller", jeweller, "product.add", body.name, {"grams": body.grams, "making_pct": body.making_pct}, jeweller.id)
     db.add(p)
@@ -3603,6 +3636,9 @@ async def master_onboard_jeweller(body: JewellerOnboard, admin: MasterAdmin = De
         raise HTTPException(400, "Password must be at least 6 characters")
     if body.pincode and not re.fullmatch(r"\d{6}", body.pincode.strip()):
         raise HTTPException(400, "Pincode must be 6 digits")
+    gstin = (body.gstin or "").strip().upper()
+    if not inv.GSTIN_RE.match(gstin) or not inv.gst_state(gstin):
+        raise HTTPException(400, "GSTIN is mandatory: enter the shop's 15-character GSTIN, e.g. 24ABCDE1234F1Z5")
     # Check uniqueness
     existing = await db.execute(select(Jeweller).where(or_(Jeweller.email == body.email.lower(), Jeweller.phone == norm_phone(body.phone))))
     if existing.scalar_one_or_none():
@@ -3621,6 +3657,8 @@ async def master_onboard_jeweller(body: JewellerOnboard, admin: MasterAdmin = De
         min_redemption_grams=body.min_redemption_grams,
     )
     db.add(j)
+    # GSTIN goes straight into the shop's invoice details (shown on every tax invoice)
+    await _setting(f"inv:{j.id}", json.dumps({"gstin": gstin, "state": inv.gst_state(gstin), "pan": gstin[2:12]}))
 
     # Add default products for the jeweller
     default_products = [
@@ -4285,7 +4323,7 @@ import requests as _requests
 from fastapi import UploadFile, File
 from starlette.concurrency import run_in_threadpool
 from fastapi import Response
-from models import Banner, Faq, Upload, AuditLog, Goal, SIP as Sip, Mt5Booking, ShopPayment
+from models import Banner, Faq, Upload, AuditLog, Goal, SIP as Sip, Mt5Booking, ShopPayment, GoldScheme, SchemeEnrollment, SchemePayment
 
 STORAGE_APP = "vaultra-digigold"
 UPLOADS_DIR = ROOT_DIR / "uploads"
@@ -4328,23 +4366,49 @@ async def audit(db, actor_type, actor, action, target="", detail=None, jeweller_
                     jeweller_id=jeweller_id, action=action, target=str(target)[:200], detail=detail or {}))
 
 
-async def _image_upload(file: UploadFile, owner: str, db):
+IMG_MAX_SIDE = 1600   # px; banners and product photos look sharp on any phone at this size
+IMG_WEBP_QUALITY = 82
+
+
+def to_webp(data: bytes, max_side: int = IMG_MAX_SIDE, fmt: str = "WEBP") -> bytes:
+    """Any photo the shop or customer uploads (JPG, PNG, WEBP, HEIC from iPhone, GIF, BMP, TIFF) is stored as a
+    resized WebP: 3-10x smaller, so the app loads fast and stays light. Transparency is kept for logos."""
+    from PIL import Image, ImageOps
+    try:
+        import pillow_heif  # iPhone HEIC / HEIF
+        pillow_heif.register_heif_opener()
+    except Exception:
+        pass
+    try:
+        im = Image.open(io.BytesIO(data))
+        im.seek(0)
+        im = ImageOps.exif_transpose(im)
+    except Exception:
+        raise HTTPException(400, "This file is not an image we can read. Use a photo (JPG, PNG, WEBP or HEIC)")
+    im.thumbnail((max_side, max_side), Image.LANCZOS)
+    has_alpha = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+    out = io.BytesIO()
+    if fmt == "JPEG":  # KYC selfies go to the verification provider, which expects JPEG
+        im.convert("RGB").save(out, "JPEG", quality=88)
+    else:
+        im.convert("RGBA" if has_alpha else "RGB").save(out, "WEBP", quality=IMG_WEBP_QUALITY, method=4)
+    return out.getvalue()
+
+
+async def _image_upload(file: UploadFile, owner: str, db, max_side: int = IMG_MAX_SIDE, fmt: str = "WEBP"):
     data = await file.read()
-    ct = file.content_type or ""
-    if ct not in ("image/jpeg", "image/png", "image/webp"):  # phones may omit the type: detect from bytes
-        ct = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg" if data[:3] == b"\xff\xd8\xff" else \
-            "image/webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else ""
-    if not ct:
-        raise HTTPException(400, "Use a JPG, PNG or WEBP image")
-    if len(data) > 5 * 1024 * 1024:
-        raise HTTPException(400, "Image must be under 5 MB")
-    ext = {"image/png": "png", "image/webp": "webp"}.get(ct, "jpg")
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(400, "Image must be under 20 MB")
+    if not data:
+        raise HTTPException(400, "The file is empty")
+    webp = await asyncio.to_thread(to_webp, data, max_side, fmt)
+    ct, ext = ("image/jpeg", "jpg") if fmt == "JPEG" else ("image/webp", "webp")
     path = f"{STORAGE_APP}/uploads/{owner}/{uuid.uuid4().hex}.{ext}"
-    res = await run_in_threadpool(_storage_put, path, data, ct)
-    u = Upload(owner=owner, path=res.get("path", path), content_type=ct, size=len(data))
+    res = await run_in_threadpool(_storage_put, path, webp, ct)
+    u = Upload(owner=owner, path=res.get("path", path), content_type=ct, size=len(webp))
     db.add(u)
     await db.commit()
-    return {"id": u.id, "url": f"/api/files/{u.id}"}
+    return {"id": u.id, "url": f"/api/files/{u.id}", "size": len(webp), "original_size": len(data)}
 
 
 @api.get("/files/{file_id}")
@@ -4363,7 +4427,7 @@ async def jp_upload(file: UploadFile = File(...), jeweller: Jeweller = Depends(g
 
 @api.post("/master/v3/upload")
 async def mp_upload(file: UploadFile = File(...), admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    return await _image_upload(file, "platform", db)
+    return await _image_upload(file, "platform", db, max_side=2048)  # App Studio splash is 1080x1920
 
 
 # ── App content (banners + FAQ) ───────────────────────────────────────────────
@@ -4386,7 +4450,8 @@ async def app_content(jeweller_id: str = "", tenant: str = "", db: AsyncSession 
             return own
         return (await db.execute(select(model).where(model.jeweller_id.is_(None), *extra).order_by(model.sort, model.created_at))).scalars().all()
     return {"banners": [banner_dict(b) for b in await pick(Banner, (Banner.is_active == True,))],
-            "faqs": [faq_dict(f) for f in await pick(Faq)]}
+            "faqs": [faq_dict(f) for f in await pick(Faq)],
+            "links": await shop_links(jid, (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()) if jid else {}}
 
 
 class BannerIn(BaseModel):
@@ -4503,21 +4568,26 @@ async def _catalogue(db, jid=None):
     out = []
     for p, shop in (await db.execute(q.order_by(Product.category, Product.created_at))).all():
         live = PRICE["base"]
-        purity = p.purity if p.purity in PURITIES else "22K"
-        rate = gold_rate(p.jeweller_id)[0] if purity == "24K" else karat_rates(p.jeweller_id)[purity]
+        silver = p.purity == "999"
+        purity = "999" if silver else (p.purity if p.purity in PURITIES else "22K")
+        if silver:
+            live = SILVER_PRICE["base"]
+        rate = silver_rate(p.jeweller_id)[0] if silver else (gold_rate(p.jeweller_id)[0] if purity == "24K" else karat_rates(p.jeweller_id)[purity])
         metal, making, pct = product_making(p, gold_rate(p.jeweller_id)[0])
+        ppct = 100.0 if silver else PURITY_PCT[purity]
         out.append({"id": p.id, "name": p.name, "category": p.category, "grams": r4(p.grams), "tag": p.tag,
                     "sku": "VLT-" + p.category[:3].upper() + "-" + p.id[:4].upper(), "shop": shop, "jeweller_id": p.jeweller_id,
-                    "image_url": p.image_url or f"/api/admin/assets/img-{product_image_key(p)}.jpg",
-                    "purity": purity, "purity_pct": round(PURITY_PCT[purity], 2), "description": p.description or "",
-                    "live_rate": r2(live), "commission_per_g": r2(rate - live * PURITY_PCT[purity] / 100) + 0.0, "buy_rate": rate,
+                    "image_url": p.image_url or f"/api/admin/assets/img-{product_image_key(p)}.jpg", "images": product_images(p),
+                    "metal": "silver" if silver else "gold",
+                    "purity": purity, "purity_pct": round(ppct, 2), "description": p.description or "",
+                    "live_rate": r2(live), "commission_per_g": r2(rate - live * ppct / 100) + 0.0, "buy_rate": rate,
                     "metal_value": metal, "making_pct": pct, "making_amount": making, "total_price": r2(metal + making)})
     return out
 
 
 class MakingIn(BaseModel):
     making_pct: float = Field(ge=0, le=40)
-    purity: Optional[str] = Field(default=None, pattern="^(24K|22K|18K)$")
+    purity: Optional[str] = Field(default=None, pattern="^(24K|22K|18K|999)$")
 
 
 @api.get("/jeweller/v3/catalogue")
@@ -5088,7 +5158,7 @@ async def mt5_dry_run(metal: str = "gold", grams: float = 0.0, admin: MasterAdmi
 # ─── KYC photo (private: only the customer's shop and Master can view) ────────
 @api.post("/kyc/photo")
 async def kyc_photo_upload(file: UploadFile = File(...), customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
-    return {"id": (await _image_upload(file, f"kyc:{customer.id}", db))["id"]}
+    return {"id": (await _image_upload(file, f"kyc:{customer.id}", db, fmt="JPEG"))["id"]}
 
 
 async def _kyc_photo(c, db):
@@ -5841,6 +5911,8 @@ class InvoiceDetailsBody(BaseModel):
 @api.put("/jeweller/v3/invoicing/details")
 async def jp_invoicing_details(body: InvoiceDetailsBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
     gstin, pan, prefix = body.gstin.strip().upper(), body.pan.strip().upper(), body.prefix.strip().upper()
+    if not gstin:
+        raise HTTPException(400, "GSTIN is mandatory for every shop — enter your 15-character GSTIN")
     if gstin and not inv.GSTIN_RE.match(gstin):
         raise HTTPException(400, "GSTIN must be 15 characters, e.g. 27ABCDE1234F1Z5")
     if gstin and not inv.gst_state(gstin):
@@ -6985,6 +7057,10 @@ async def startup():
     side = await _setting("rate_side")
     if side in RATE_SIDES:
         RATE_SIDE["v"] = side
+    try:
+        RATE_PREMIUM.update({k: float(v) for k, v in json.loads(await _setting("rate_premium") or "{}").items() if k in RATE_PREMIUM})
+    except (ValueError, TypeError):
+        pass
     saved = await _setting("last_live_rates")
     if saved:  # start from the last real MT5 price, not the demo default
         d = json.loads(saved)
@@ -6999,6 +7075,594 @@ async def startup():
     asyncio.create_task(push_worker())
     asyncio.create_task(contract_roller())
     logger.info("Vaultra DigiGold v2.0 started with PostgreSQL")
+
+
+# ═══════════════════ v4: Master price box, contact links, My Profile, Gold Schemes, product photos ═══════════════════
+
+# ── Master: fixed ₹/g added to the MT5 rate for EVERY shop (MT5 rate + box = shop base; shop margins go on top) ──
+class RatePremiumBody(BaseModel):
+    gold: float = Field(default=0, ge=0, le=5000)
+    silver: float = Field(default=0, ge=0, le=500)
+
+
+def _premium_payload():
+    return {"premium": dict(RATE_PREMIUM),
+            "gold": {"mt5": PRICE.get("mt5", r2(PRICE["base"] - RATE_PREMIUM["gold"])), "premium": RATE_PREMIUM["gold"], "base": PRICE["base"]},
+            "silver": {"mt5": SILVER_PRICE.get("mt5", r2(SILVER_PRICE["base"] - RATE_PREMIUM["silver"])), "premium": RATE_PREMIUM["silver"], "base": SILVER_PRICE["base"]}}
+
+
+@api.get("/master/v3/rate-premium")
+async def mp_rate_premium(admin: MasterAdmin = Depends(get_master_admin)):
+    return _premium_payload()
+
+
+@api.put("/master/v3/rate-premium")
+async def mp_rate_premium_put(body: RatePremiumBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    for metal, state, val in (("gold", PRICE, r2(body.gold)), ("silver", SILVER_PRICE, r2(body.silver))):
+        delta = r2(val - RATE_PREMIUM[metal])
+        RATE_PREMIUM[metal] = val
+        if delta:  # move the live price now, not only on the next tick
+            for k in ("base", "open", "prev", "anchor"):
+                if k in state and isinstance(state[k], (int, float)):
+                    state[k] = r2(state[k] + delta)
+    await _setting("rate_premium", json.dumps(RATE_PREMIUM))
+    await audit(db, "master", admin, "rates.premium", "platform", dict(RATE_PREMIUM))
+    await db.commit()
+    schedule_broadcast()
+    return _premium_payload()
+
+
+# ── Contact & social links (Contact button in the app) ──
+LINK_KEYS = ("phone", "whatsapp", "email", "website", "instagram", "facebook", "youtube", "x")
+
+
+class ShopLinksBody(BaseModel):
+    phone: str = Field(default="", max_length=15)
+    whatsapp: str = Field(default="", max_length=15)
+    email: str = Field(default="", max_length=200)
+    website: str = Field(default="", max_length=300)
+    instagram: str = Field(default="", max_length=300)
+    facebook: str = Field(default="", max_length=300)
+    youtube: str = Field(default="", max_length=300)
+    x: str = Field(default="", max_length=300)
+
+
+async def shop_links(jid: str, j: Optional[Jeweller] = None) -> dict:
+    raw = await _json_setting(f"links:{jid}")
+    out = {k: (raw.get(k) or "").strip() for k in LINK_KEYS}
+    if j is not None:  # fall back to the shop's own phone so Call / WhatsApp always work
+        digits = re.sub(r"\D", "", j.phone or "")[-10:]
+        out["phone"] = out["phone"] or digits
+        out["whatsapp"] = out["whatsapp"] or digits
+        out["email"] = out["email"] or (j.support_email or "")
+    return out
+
+
+def _clean_url(v: str, label: str) -> str:
+    v = (v or "").strip()
+    if not v:
+        return ""
+    if not re.match(r"^https?://", v, re.I):
+        v = "https://" + v
+    if not re.fullmatch(r"https?://[^\s/$.?#][^\s]*\.[^\s]{2,}", v, re.I):
+        raise HTTPException(400, f"{label}: enter a full link, e.g. https://instagram.com/yourshop")
+    return v
+
+
+@api.get("/jeweller/v3/links")
+async def jp_links(jeweller: Jeweller = Depends(get_current_jeweller)):
+    return {"links": await shop_links(jeweller.id), "defaults": await shop_links(jeweller.id, jeweller)}
+
+
+@api.put("/jeweller/v3/links")
+async def jp_links_put(body: ShopLinksBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    rec = {}
+    for k in ("phone", "whatsapp"):
+        d = re.sub(r"\D", "", getattr(body, k))
+        if d and len(d[-10:]) != 10:
+            raise HTTPException(400, f"{k.capitalize()} number must be 10 digits")
+        rec[k] = d[-10:] if d else ""
+    rec["email"] = clean_email(body.email, label="Email") if body.email.strip() else ""
+    for k, label in (("website", "Website"), ("instagram", "Instagram"), ("facebook", "Facebook"), ("youtube", "YouTube"), ("x", "X (Twitter)")):
+        rec[k] = _clean_url(getattr(body, k), label)
+    await _setting(f"links:{jeweller.id}", json.dumps(rec))
+    await audit(db, "jeweller", jeweller, "links.saved", jeweller.id, {k: bool(v) for k, v in rec.items()}, jeweller.id)
+    await db.commit()
+    return {"links": rec, "defaults": await shop_links(jeweller.id, jeweller)}
+
+
+@api.get("/tenant/{jid}/links")
+async def tenant_links(jid: str, db: AsyncSession = Depends(get_db)):
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid, Jeweller.status == "active"))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Store not found")
+    return {"links": await shop_links(jid, j), "business_name": j.business_name}
+
+
+# ── My Profile: photo, address, PAN card and bank details ──
+IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
+PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+
+
+class ProfileBody(BaseModel):
+    first_name: Optional[str] = Field(default=None, max_length=100)
+    last_name: Optional[str] = Field(default=None, max_length=100)
+    email: Optional[str] = Field(default=None, max_length=200)
+    address: Optional[str] = Field(default=None, max_length=300)
+    city: Optional[str] = Field(default=None, max_length=80)
+    state: Optional[str] = Field(default=None, max_length=60)
+    pincode: Optional[str] = Field(default=None, max_length=6)
+    country: Optional[str] = Field(default=None, max_length=40)
+    pan_number: Optional[str] = Field(default=None, max_length=10)
+    bank_name: Optional[str] = Field(default=None, max_length=100)
+    bank_branch: Optional[str] = Field(default=None, max_length=100)
+    bank_account: Optional[str] = Field(default=None, max_length=20)
+    bank_ifsc: Optional[str] = Field(default=None, max_length=11)
+
+
+def profile_public(c: Customer) -> dict:
+    p = dict(c.profile) if isinstance(getattr(c, "profile", None), dict) else {}
+    out = {k: p.get(k, "") for k in ("photo_url", "address", "city", "state", "pincode", "pan_number", "bank_name", "bank_branch", "bank_account", "bank_ifsc")}
+    out["country"] = p.get("country") or "India"
+    out["has_pan_card"] = bool(p.get("pan_card_id"))
+    out["has_cheque"] = bool(p.get("cheque_id"))
+    req = [c.first_name, c.email, out["address"], out["city"], out["state"], out["pincode"]]
+    out["complete"] = all(bool((x or "").strip()) for x in req)
+    return out
+
+
+@api.get("/me/profile")
+async def my_profile(customer: Customer = Depends(get_current_customer)):
+    return customer_dict(customer) | {"profile": profile_public(customer)}
+
+
+@api.put("/me/profile")
+async def my_profile_put(body: ProfileBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    p = dict(customer.profile) if isinstance(customer.profile, dict) else {}
+    if body.first_name is not None:
+        full = body.first_name.strip()
+        if body.last_name is None and " " in full:  # one "First Last" box in the app
+            full, ln = full.split(" ", 1)
+            customer.last_name = ln.strip()
+        if len(full) < 2:
+            raise HTTPException(400, "Enter your name")
+        customer.first_name = full
+    if body.last_name is not None:
+        customer.last_name = body.last_name.strip()
+    if body.email is not None:
+        customer.email = clean_email(body.email, label="Email") if body.email.strip() else ""
+    if body.pincode is not None and body.pincode.strip() and not re.fullmatch(r"\d{6}", body.pincode.strip()):
+        raise HTTPException(400, "Pincode must be 6 digits")
+    pan = (body.pan_number or "").strip().upper() if body.pan_number is not None else None
+    if pan and not PAN_RE.match(pan):
+        raise HTTPException(400, "Enter a valid PAN, e.g. ABCDE1234F")
+    acct = re.sub(r"\s", "", body.bank_account or "") if body.bank_account is not None else None
+    if acct and not re.fullmatch(r"\d{9,18}", acct):
+        raise HTTPException(400, "Bank account number must be 9 to 18 digits")
+    ifsc = (body.bank_ifsc or "").strip().upper() if body.bank_ifsc is not None else None
+    if ifsc and not IFSC_RE.match(ifsc):
+        raise HTTPException(400, "Enter a valid IFSC code, e.g. HDFC0001234")
+    for k in ("address", "city", "state", "pincode", "country", "bank_name", "bank_branch"):
+        v = getattr(body, k)
+        if v is not None:
+            p[k] = v.strip()
+    if pan is not None:
+        p["pan_number"] = pan
+    if acct is not None:
+        p["bank_account"] = acct
+    if ifsc is not None:
+        p["bank_ifsc"] = ifsc
+    customer.profile = p
+    await db.commit()
+    await db.refresh(customer)
+    return customer_dict(customer) | {"profile": profile_public(customer)}
+
+
+@api.post("/me/upload")
+async def my_upload(kind: str = "photo", file: UploadFile = File(...), customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """kind: photo (shown in the app) | pan | cheque (private: only the customer's shop and Master can open them)."""
+    if kind not in ("photo", "pan", "cheque"):
+        raise HTTPException(400, "Unknown document type")
+    owner = f"cust:{customer.id}" if kind == "photo" else f"kyc:doc:{customer.id}"
+    res = await _image_upload(file, owner, db, max_side=800 if kind == "photo" else 1600)
+    p = dict(customer.profile) if isinstance(customer.profile, dict) else {}
+    if kind == "photo":
+        p["photo_url"] = res["url"]
+    else:
+        p[f"{'pan_card' if kind == 'pan' else 'cheque'}_id"] = res["id"]
+    customer.profile = p
+    await db.commit()
+    return {"ok": True, "kind": kind, "url": res["url"] if kind == "photo" else "", "profile": profile_public(customer)}
+
+
+@api.get("/jeweller/v3/customers/{cid}/profile")
+async def jp_customer_profile(cid: str, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    c = (await db.execute(select(Customer).where(Customer.id == cid, Customer.jeweller_id == jeweller.id))).scalar_one_or_none()
+    if not c:
+        raise HTTPException(404, "Customer not found")
+    return {"profile": profile_public(c)}
+
+
+@api.get("/jeweller/v3/customers/{cid}/doc/{kind}")
+async def jp_customer_doc(cid: str, kind: str, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    c = (await db.execute(select(Customer).where(Customer.id == cid, Customer.jeweller_id == jeweller.id))).scalar_one_or_none()
+    fid = ((c.profile or {}) if c else {}).get({"pan": "pan_card_id", "cheque": "cheque_id"}.get(kind, "-"))
+    u = (await db.execute(select(Upload).where(Upload.id == fid))).scalar_one_or_none() if fid else None
+    if not u:
+        raise HTTPException(404, "Document not uploaded")
+    data, ct = await run_in_threadpool(_storage_get, u.path)
+    return Response(content=data, media_type=u.content_type or ct, headers={
+        "Cache-Control": "private, no-store", "Content-Disposition": f'inline; filename="{kind}-{c.wallet_id}.webp"'})
+
+
+# ── Gold Schemes: shop's own monthly instalment plans ──
+class SchemeBody(BaseModel):
+    name: str = Field(min_length=3, max_length=120)
+    tagline: str = Field(default="", max_length=160)
+    banner_url: str = Field(default="", max_length=500)
+    min_installment: float = Field(ge=100, le=1000000)
+    installment_step: float = Field(default=500, ge=1, le=100000)
+    months: int = Field(ge=1, le=60)
+    benefit_pct: float = Field(default=0, ge=0, le=2000)
+    redeem_days: int = Field(default=30, ge=0, le=730)
+    benefits: List[str] = Field(default_factory=list)
+    steps: List[str] = Field(default_factory=list)
+    terms: List[str] = Field(default_factory=list)
+    is_active: bool = True
+
+
+def _clean_points(items, label, max_items=30, max_len=600):
+    out = [re.sub(r"\s+", " ", str(x or "")).strip() for x in (items or [])]
+    out = [x for x in out if x][:max_items]
+    if any(len(x) > max_len for x in out):
+        raise HTTPException(400, f"Each {label} point must be under {max_len} characters")
+    return out
+
+
+def scheme_quote(installment: float, months: int, benefit_pct: float) -> dict:
+    total = r2(installment * months)
+    benefit = r2(installment * benefit_pct / 100)
+    return {"installment": r2(installment), "months": months, "total_payment": total, "benefit": benefit,
+            "benefit_pct": benefit_pct, "worth": r2(total + benefit)}
+
+
+def scheme_dict(s: GoldScheme) -> dict:
+    return {"id": s.id, "jeweller_id": s.jeweller_id, "name": s.name, "tagline": s.tagline or "", "banner_url": s.banner_url or "",
+            "min_installment": r2(s.min_installment), "installment_step": r2(s.installment_step or 1), "months": s.months,
+            "benefit_pct": r2(s.benefit_pct or 0), "redeem_days": s.redeem_days or 0,
+            "benefits": s.benefits or [], "steps": s.steps or [], "terms": s.terms or [], "is_active": bool(s.is_active),
+            "sort": s.sort or 0, "example": scheme_quote(s.min_installment, s.months, s.benefit_pct or 0),
+            "created_at": s.created_at.isoformat() if s.created_at else ""}
+
+
+def enrollment_dict(e: SchemeEnrollment, c: Optional[Customer] = None) -> dict:
+    q = scheme_quote(e.installment, e.months, e.benefit_pct or 0)
+    out = {"id": e.id, "scheme_id": e.scheme_id, "account_no": e.account_no, "installment": r2(e.installment), "months": e.months,
+           "benefit_pct": r2(e.benefit_pct or 0), "paid_count": e.paid_count or 0, "paid_total": r2(e.paid_total or 0),
+           "remaining": max(0, e.months - (e.paid_count or 0)), "status": e.status, "scheme": e.snapshot or {},
+           "benefit": q["benefit"], "worth": q["worth"], "total_payment": q["total_payment"],
+           "created_at": e.created_at.isoformat() if e.created_at else ""}
+    if c is not None:
+        out["customer"] = {"id": c.id, "name": _cname(c), "phone": c.phone, "wallet_id": c.wallet_id}
+    return out
+
+
+def _validate_scheme(body: SchemeBody) -> dict:
+    if body.min_installment % body.installment_step:
+        raise HTTPException(400, "Minimum instalment must be a multiple of the instalment step")
+    return {"name": body.name.strip(), "tagline": body.tagline.strip(), "banner_url": body.banner_url.strip(),
+            "min_installment": r2(body.min_installment), "installment_step": r2(body.installment_step), "months": body.months,
+            "benefit_pct": r2(body.benefit_pct), "redeem_days": body.redeem_days, "is_active": body.is_active,
+            "benefits": _clean_points(body.benefits, "benefit"), "steps": _clean_points(body.steps, "how it works"),
+            "terms": _clean_points(body.terms, "terms", 60, 2000)}
+
+
+def _tenant_id(request: Request, jeweller_id: str = "") -> str:
+    return jeweller_id or request.headers.get("x-tenant-id", "")
+
+
+@api.get("/schemes")
+async def public_schemes(request: Request, jeweller_id: str = "", db: AsyncSession = Depends(get_db)):
+    jid = _tenant_id(request, jeweller_id)
+    if not jid:
+        return {"schemes": []}
+    rows = (await db.execute(select(GoldScheme).where(GoldScheme.jeweller_id == jid, GoldScheme.is_active == True)
+                             .order_by(GoldScheme.sort, GoldScheme.created_at))).scalars().all()
+    return {"schemes": [scheme_dict(s) for s in rows]}
+
+
+@api.get("/schemes/{sid}")
+async def public_scheme(sid: str, installment: float = 0, db: AsyncSession = Depends(get_db)):
+    s = (await db.execute(select(GoldScheme).where(GoldScheme.id == sid, GoldScheme.is_active == True))).scalar_one_or_none()
+    if not s:
+        raise HTTPException(404, "Scheme not found")
+    amt = installment if installment >= s.min_installment else s.min_installment
+    return scheme_dict(s) | {"quote": scheme_quote(amt, s.months, s.benefit_pct or 0)}
+
+
+class EnrollBody(BaseModel):
+    installment: float = Field(gt=0, le=1000000)
+
+
+@api.post("/schemes/{sid}/enroll")
+async def scheme_enroll(sid: str, body: EnrollBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    s = (await db.execute(select(GoldScheme).where(GoldScheme.id == sid, GoldScheme.is_active == True))).scalar_one_or_none()
+    if not s or s.jeweller_id != customer.jeweller_id:
+        raise HTTPException(404, "Scheme not found")
+    amt = r2(body.installment)
+    if amt < s.min_installment:
+        raise HTTPException(400, f"Minimum monthly instalment is ₹{s.min_installment:,.0f}")
+    step = s.installment_step or 1
+    if round(amt / step, 6) != int(round(amt / step, 6)):
+        raise HTTPException(400, f"Instalment must be in multiples of ₹{step:,.0f}")
+    active = (await db.execute(select(func.count()).select_from(SchemeEnrollment).where(
+        SchemeEnrollment.customer_id == customer.id, SchemeEnrollment.status == "active"))).scalar() or 0
+    if active >= 10:
+        raise HTTPException(400, "You already have 10 active schemes")
+    e = SchemeEnrollment(id=str(uuid.uuid4()), scheme_id=s.id, jeweller_id=s.jeweller_id, customer_id=customer.id,
+                         account_no=f"GS{now_utc().astimezone(inv.IST).strftime('%y%m')}{secrets.randbelow(900000) + 100000}",
+                         installment=amt, months=s.months, benefit_pct=s.benefit_pct or 0,
+                         snapshot={"name": s.name, "banner_url": s.banner_url, "tagline": s.tagline, "terms": s.terms or [],
+                                   "redeem_days": s.redeem_days})
+    db.add(e)
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=customer.id, type="scheme", title="Scheme started",
+                        message=f"You joined {s.name} - ₹{amt:,.0f} x {s.months} months. Pay your first instalment to begin."))
+    await db.commit()
+    return enrollment_dict(e)
+
+
+@api.get("/me/schemes")
+async def my_schemes(customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.customer_id == customer.id, SchemeEnrollment.status != "cancelled")
+                             .order_by(desc(SchemeEnrollment.created_at)))).scalars().all()
+    return {"enrollments": [enrollment_dict(e) for e in rows]}
+
+
+def _sp_sig(pid: str) -> str:
+    return _order_sig("sp:" + pid)
+
+
+@api.post("/me/schemes/{eid}/pay")
+async def scheme_pay(eid: str, request: Request, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """Next monthly instalment, paid online through the shop's own payment gateway."""
+    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == eid, SchemeEnrollment.customer_id == customer.id))).scalar_one_or_none()
+    if not e or e.status != "active":
+        raise HTTPException(404, "Active scheme not found")
+    if (e.paid_count or 0) >= e.months:
+        raise HTTPException(400, "All instalments are already paid")
+    cfg = await _pay_cfg(e.jeweller_id)
+    if not cfg and not ALLOW_MOCK_PAYMENTS:
+        raise HTTPException(503, "Online payments are not set up for this store yet. Please pay at the store.")
+    sp = SchemePayment(id=str(uuid.uuid4()), enrollment_id=e.id, jeweller_id=e.jeweller_id, customer_id=customer.id,
+                       installment_no=(e.paid_count or 0) + 1, amount=e.installment, method="razorpay" if cfg else "mock")
+    db.add(sp)
+    await db.commit()
+    out = {"payment_id": sp.id, "amount": r2(sp.amount), "installment_no": sp.installment_no, "provider": sp.method}
+    if cfg:
+        rzp = await _rzp_call(cfg, "POST", "/orders", {"amount": int(round(sp.amount * 100)), "currency": "INR", "receipt": ("sp" + sp.id)[:40],
+                                                      "notes": {"scheme_payment": sp.id, "enrollment": e.id, "customer_id": customer.id}})
+        await _setting(f"rzp_order:sp:{sp.id}", rzp["id"])
+        await _setting(f"rzp_map:{rzp['id']}", f"sp:{sp.id}")
+        out["checkout_url"] = f"{_public_base(request)}/api/payments/scheme/{sp.id}?sig={_sp_sig(sp.id)}"
+    return out
+
+
+async def _mark_scheme_paid(db, sp: SchemePayment, method: str, reference: str, note: str = ""):
+    if sp.status == "paid":
+        return
+    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == sp.enrollment_id))).scalar_one()
+    sp.status, sp.method, sp.reference, sp.note, sp.paid_at = "paid", method, (reference or "")[:120], (note or "")[:200], now_utc()
+    e.paid_count = (e.paid_count or 0) + 1
+    e.paid_total = r2((e.paid_total or 0) + sp.amount)
+    if e.paid_count >= e.months:
+        e.status = "matured"
+    name = (e.snapshot or {}).get("name", "Gold Scheme")
+    msg = (f"Instalment {e.paid_count}/{e.months} of ₹{sp.amount:,.0f} received for {name}." +
+           (f" Plan complete! Visit the store to buy jewellery worth ₹{scheme_quote(e.installment, e.months, e.benefit_pct)['worth']:,.0f}." if e.status == "matured" else ""))
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=e.customer_id, type="scheme", title="Scheme payment received", message=msg))
+    await db.commit()
+
+
+@api.post("/me/schemes/payments/{pid}/mock-confirm")
+async def scheme_mock_confirm(pid: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    sp = (await db.execute(select(SchemePayment).where(SchemePayment.id == pid, SchemePayment.customer_id == customer.id))).scalar_one_or_none()
+    if not sp or sp.method != "mock" or not ALLOW_MOCK_PAYMENTS:
+        raise HTTPException(404, "Payment not found")
+    await _mark_scheme_paid(db, sp, "mock", "test-" + sp.id[:8])
+    return {"ok": True, "status": "paid"}
+
+
+@api.get("/payments/scheme/{pid}", response_class=HTMLResponse)
+async def scheme_checkout_page(pid: str, request: Request, sig: str = "", db: AsyncSession = Depends(get_db)):
+    if not hmac.compare_digest(sig, _sp_sig(pid)):
+        raise HTTPException(403, "Invalid payment link")
+    sp = (await db.execute(select(SchemePayment).where(SchemePayment.id == pid))).scalar_one_or_none()
+    if not sp:
+        raise HTTPException(404, "Payment not found")
+    base = _public_base(request)
+    if sp.status == "paid":
+        return _pay_page("Paid", "<h2>Already paid ✓</h2><p>You can close this screen.</p>")
+    cfg = await _pay_cfg(sp.jeweller_id)
+    rzp_order = await _setting(f"rzp_order:sp:{sp.id}")
+    if not cfg or not rzp_order:
+        return _pay_page("Unavailable", "<h2>Payment unavailable</h2><p>The store's payment gateway is not active right now.</p>")
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == sp.jeweller_id))).scalar_one()
+    c = (await db.execute(select(Customer).where(Customer.id == sp.customer_id))).scalar_one()
+    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == sp.enrollment_id))).scalar_one()
+    desc_ = f"{(e.snapshot or {}).get('name', 'Gold Scheme')} - instalment {sp.installment_no}/{e.months}"
+    opts = {"key": cfg["key_id"], "amount": int(round(sp.amount * 100)), "currency": "INR", "order_id": rzp_order,
+            "name": j.app_name or j.business_name, "description": desc_, "prefill": {"contact": c.phone or "", "name": _cname(c)},
+            "callback_url": f"{base}/api/payments/scheme/{sp.id}/callback?sig={sig}", "redirect": True, "theme": {"color": "#B8860B"}}
+    cancel = f"{base}/api/payments/result?status=cancelled"
+    return _pay_page("Secure Payment", f"""<h2>{html_escape(j.app_name or j.business_name)}</h2><p>{html_escape(desc_)}</p>
+<div class="amt">₹{sp.amount:,.2f}</div><p>Secured by Razorpay</p><button id="pay">Pay now</button>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>var o={json.dumps(opts)};o.modal={{ondismiss:function(){{location.href={json.dumps(cancel)};}}}};
+var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
+
+
+async def _confirm_scheme_rzp(db, pid: str, payment_id: str) -> bool:
+    sp = (await db.execute(select(SchemePayment).where(SchemePayment.id == pid))).scalar_one_or_none()
+    if not sp:
+        return False
+    if sp.status == "paid":
+        return True
+    cfg = await _pay_cfg(sp.jeweller_id)
+    rzp_order = await _setting(f"rzp_order:sp:{sp.id}")
+    if not cfg or not rzp_order:
+        return False
+    pay = await _rzp_call(cfg, "GET", f"/payments/{payment_id}")
+    amount = int(round(sp.amount * 100))
+    if pay.get("order_id") != rzp_order or int(pay.get("amount", 0)) != amount:
+        return False
+    if pay.get("status") == "authorized":
+        pay = await _rzp_call(cfg, "POST", f"/payments/{payment_id}/capture", {"amount": amount, "currency": "INR"})
+    if pay.get("status") != "captured":
+        return False
+    await _mark_scheme_paid(db, sp, pay.get("method") or "razorpay", payment_id)
+    return True
+
+
+@api.post("/payments/scheme/{pid}/callback")
+async def scheme_rzp_callback(pid: str, request: Request, sig: str = "", db: AsyncSession = Depends(get_db)):
+    base = _public_base(request)
+    fail = Response(status_code=303, headers={"Location": f"{base}/api/payments/result?status=failed"})
+    if not hmac.compare_digest(sig, _sp_sig(pid)):
+        return fail
+    form = await request.form()
+    pid_, roid, rsig = form.get("razorpay_payment_id", ""), form.get("razorpay_order_id", ""), form.get("razorpay_signature", "")
+    sp = (await db.execute(select(SchemePayment).where(SchemePayment.id == pid))).scalar_one_or_none()
+    cfg = await _pay_cfg(sp.jeweller_id) if sp else None
+    if not (sp and cfg and pid_ and roid and rsig) or roid != await _setting(f"rzp_order:sp:{pid}"):
+        return fail
+    expected = hmac.new(cfg["key_secret"].encode(), f"{roid}|{pid_}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, rsig):
+        return fail
+    try:
+        ok = await _confirm_scheme_rzp(db, pid, pid_)
+    except HTTPException:
+        ok = False
+    return Response(status_code=303, headers={"Location": f"{base}/api/payments/result?status={'success' if ok else 'pending'}"})
+
+
+# shop panel: schemes, enrolments, offline instalments
+@api.get("/jeweller/v3/schemes")
+async def jp_schemes(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(GoldScheme).where(GoldScheme.jeweller_id == jeweller.id).order_by(GoldScheme.sort, GoldScheme.created_at))).scalars().all()
+    counts = dict((await db.execute(select(SchemeEnrollment.scheme_id, func.count()).where(
+        SchemeEnrollment.jeweller_id == jeweller.id, SchemeEnrollment.status != "cancelled").group_by(SchemeEnrollment.scheme_id))).all())
+    return {"schemes": [scheme_dict(s) | {"members": counts.get(s.id, 0)} for s in rows]}
+
+
+@api.post("/jeweller/v3/schemes")
+async def jp_scheme_add(body: SchemeBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    n = (await db.execute(select(func.count()).select_from(GoldScheme).where(GoldScheme.jeweller_id == jeweller.id))).scalar() or 0
+    if n >= 20:
+        raise HTTPException(400, "You can have up to 20 schemes")
+    s = GoldScheme(id=str(uuid.uuid4()), jeweller_id=jeweller.id, sort=n, **_validate_scheme(body))
+    db.add(s)
+    await audit(db, "jeweller", jeweller, "scheme.add", s.name, {"months": s.months, "benefit_pct": s.benefit_pct}, jeweller.id)
+    await db.commit()
+    return scheme_dict(s)
+
+
+@api.put("/jeweller/v3/schemes/{sid}")
+async def jp_scheme_edit(sid: str, body: SchemeBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    s = (await db.execute(select(GoldScheme).where(GoldScheme.id == sid, GoldScheme.jeweller_id == jeweller.id))).scalar_one_or_none()
+    if not s:
+        raise HTTPException(404, "Scheme not found")
+    for k, v in _validate_scheme(body).items():  # members keep the terms they joined with (snapshot)
+        setattr(s, k, v)
+    await audit(db, "jeweller", jeweller, "scheme.edit", s.name, {"months": s.months, "benefit_pct": s.benefit_pct}, jeweller.id)
+    await db.commit()
+    return scheme_dict(s)
+
+
+@api.delete("/jeweller/v3/schemes/{sid}")
+async def jp_scheme_delete(sid: str, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    s = (await db.execute(select(GoldScheme).where(GoldScheme.id == sid, GoldScheme.jeweller_id == jeweller.id))).scalar_one_or_none()
+    if not s:
+        raise HTTPException(404, "Scheme not found")
+    members = (await db.execute(select(func.count()).select_from(SchemeEnrollment).where(SchemeEnrollment.scheme_id == sid))).scalar() or 0
+    if members:
+        s.is_active = False  # keep history for existing members; just hide it from the app
+    else:
+        await db.delete(s)
+    await audit(db, "jeweller", jeweller, "scheme.delete", s.name, {"members": members}, jeweller.id)
+    await db.commit()
+    return {"ok": True, "hidden": bool(members)}
+
+
+@api.get("/jeweller/v3/scheme-enrollments")
+async def jp_scheme_members(scheme_id: str = "", status: str = "", jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    q = select(SchemeEnrollment, Customer).join(Customer, Customer.id == SchemeEnrollment.customer_id).where(SchemeEnrollment.jeweller_id == jeweller.id)
+    if scheme_id:
+        q = q.where(SchemeEnrollment.scheme_id == scheme_id)
+    if status:
+        q = q.where(SchemeEnrollment.status == status)
+    rows = (await db.execute(q.order_by(desc(SchemeEnrollment.created_at)).limit(1000))).all()
+    return {"enrollments": [enrollment_dict(e, c) for e, c in rows]}
+
+
+class SchemeCashBody(BaseModel):
+    method: str = Field(default="cash", pattern="^(cash|upi_in_store|card_in_store|bank_transfer)$")
+    reference: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=200)
+
+
+@api.post("/jeweller/v3/scheme-enrollments/{eid}/payments")
+async def jp_scheme_record_payment(eid: str, body: SchemeCashBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Instalment paid at the shop counter."""
+    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == eid, SchemeEnrollment.jeweller_id == jeweller.id))).scalar_one_or_none()
+    if not e or e.status != "active":
+        raise HTTPException(404, "Active enrolment not found")
+    sp = SchemePayment(id=str(uuid.uuid4()), enrollment_id=e.id, jeweller_id=e.jeweller_id, customer_id=e.customer_id,
+                       installment_no=(e.paid_count or 0) + 1, amount=e.installment, method=body.method)
+    db.add(sp)
+    await db.flush()
+    await audit(db, "jeweller", jeweller, "scheme.payment", e.account_no, {"amount": e.installment, "method": body.method}, jeweller.id)
+    await _mark_scheme_paid(db, sp, body.method, body.reference, body.note)
+    return enrollment_dict(e)
+
+
+class SchemeStatusBody(BaseModel):
+    status: str = Field(pattern="^(redeemed|cancelled|active)$")
+
+
+@api.put("/jeweller/v3/scheme-enrollments/{eid}/status")
+async def jp_scheme_status(eid: str, body: SchemeStatusBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == eid, SchemeEnrollment.jeweller_id == jeweller.id))).scalar_one_or_none()
+    if not e:
+        raise HTTPException(404, "Enrolment not found")
+    e.status = body.status
+    await audit(db, "jeweller", jeweller, "scheme.status", e.account_no, {"status": body.status}, jeweller.id)
+    await db.commit()
+    return enrollment_dict(e)
+
+
+@api.get("/jeweller/v3/scheme-enrollments/{eid}/payments")
+async def jp_scheme_payments(eid: str, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(SchemePayment).where(SchemePayment.enrollment_id == eid, SchemePayment.jeweller_id == jeweller.id,
+                                                         SchemePayment.status == "paid").order_by(SchemePayment.installment_no))).scalars().all()
+    return {"payments": [{"no": p.installment_no, "amount": r2(p.amount), "method": p.method, "reference": p.reference,
+                          "paid_at": p.paid_at.isoformat() if p.paid_at else ""} for p in rows]}
+
+
+# ── Product photos (up to 5) ──
+class ProductImagesBody(BaseModel):
+    images: List[str] = Field(default_factory=list, max_length=5)
+
+
+@api.put("/jeweller/v3/products/{pid}/images")
+async def jp_product_images(pid: str, body: ProductImagesBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    p = (await db.execute(select(Product).where(Product.id == pid, Product.jeweller_id == jeweller.id))).scalar_one_or_none()
+    if not p:
+        raise HTTPException(404, "Product not found")
+    imgs = [u.strip() for u in body.images if u and u.strip()][:5]
+    p.images, p.image_url = imgs, (imgs[0] if imgs else "")
+    await audit(db, "jeweller", jeweller, "product.images", p.name, {"count": len(imgs)}, jeweller.id)
+    await db.commit()
+    return {"ok": True, "images": product_images(p)}
 
 
 app.include_router(api)

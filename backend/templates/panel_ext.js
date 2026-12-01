@@ -527,7 +527,7 @@ function vInvoicing() {
       <button class="btn sm primary" id="iv-save" onclick="invSave()">Save invoice details</button></div>
     <div class="grid g3" style="margin-top:12px">
       <div class="field"><label>Legal business name</label>${inp('iv_legal', d.legal_name, 'As on your GST certificate', 'maxlength="200"')}</div>
-      <div class="field"><label>GSTIN</label>${inp('iv_gstin', d.gstin, '27ABCDE1234F1Z5', 'maxlength="15" style="text-transform:uppercase"')}</div>
+      <div class="field"><label>GSTIN * <span class="sub">(mandatory)</span></label>${inp('iv_gstin', d.gstin, '27ABCDE1234F1Z5', 'maxlength="15" style="text-transform:uppercase"')}</div>
       <div class="field"><label>PAN</label>${inp('iv_pan', d.pan, 'ABCDE1234F', 'maxlength="10" style="text-transform:uppercase"')}</div>
       <div class="field" style="grid-column:span 2"><label>Address on invoice</label>${inp('iv_addr', d.address, 'Shop no., street, city, state, pincode', 'maxlength="400"')}</div>
       <div class="field"><label>State <span class="sub">(taken from GSTIN when added)</span></label>${inp('iv_state', d.state, 'e.g. Maharashtra', 'maxlength="60"')}</div>
@@ -564,7 +564,7 @@ async function invSave() {
   const body = { legal_name: ivVal('iv_legal'), address: ivVal('iv_addr'), gstin: ivVal('iv_gstin').toUpperCase(), pan: ivVal('iv_pan').toUpperCase(), state: ivVal('iv_state'),
     phone: ivVal('iv_phone'), email: ivVal('iv_mail'), prefix: ivVal('iv_prefix').toUpperCase(), hsn_gold: ivVal('iv_hsn_g'), hsn_silver: ivVal('iv_hsn_s'), terms: ivVal('iv_terms'), signatory: ivVal('iv_sign') };
   const b = $('#iv-save'); b.disabled = true;
-  try { S.inv = await api('/jeweller/v3/invoicing/details', { method: 'PUT', body }); toast('Invoice details saved'); render(); } catch (e) { toast(e.message, true); b.disabled = false; }
+  try { S.inv = await api('/jeweller/v3/invoicing/details', { method: 'PUT', body }); if (S.me) S.me.gstin = (S.inv.details || {}).gstin || body.gstin; toast('Invoice details saved'); render(); } catch (e) { toast(e.message, true); b.disabled = false; }
 }
 function mailBody() {
   return { preset: ivVal('em_preset'), host: ivVal('em_host'), port: Number(ivVal('em_port') || 587), security: ivVal('em_port') === '465' ? 'ssl' : 'starttls',
