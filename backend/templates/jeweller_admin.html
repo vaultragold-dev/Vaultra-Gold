@@ -523,7 +523,7 @@ async function saveStore() {
 }
 
 /* ── settings ─────────────────────────── */
-async function loadSettings() { try { S.settings = await api('/jeweller/v3/settings'); } catch (e) { toast(e.message, true); } if (S.tab === 'settings') render(); }
+async function loadSettings() { try { S.settings = await api('/jeweller/v3/settings'); } catch (e) { toast(e.message, true); } if (S.tab === 'settings' || S.tab === 'store') render(); }
 function vSettings() {
   const head = `<div class="page-head"><div><h2>Settings</h2><p>Your shop details, app access and redemption rules.</p></div></div>`;
   const s = S.settings; if (!s) return head + loading;
