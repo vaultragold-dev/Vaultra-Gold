@@ -5,6 +5,7 @@ import { Pressable, Switch, Text, View } from "react-native";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { ScreenHeader } from "@/src/components/Header";
 import { Card } from "@/src/components/ui";
+import { haptic } from "@/src/components/tools/haptics";
 import { t } from "@/src/i18n";
 import { useAppLock } from "@/src/store/AppLock";
 import { colors, fonts, themed } from "@/src/theme";
@@ -25,7 +26,7 @@ export default function Security() {
             </View>
             <Text style={[styles.badge, { color: hasPin ? colors.success : colors.warning }]}>{hasPin ? t("on") : t("off")}</Text>
           </View>
-          <Pressable style={[styles.row, styles.divider]} onPress={startChangePin} testID="security-change-pin">
+          <Pressable style={[styles.row, styles.divider]} onPress={() => { haptic.tap(); startChangePin(); }} testID="security-change-pin">
             <View style={styles.icon}><KeyRound size={20} color={colors.brandDeep} /></View>
             <Text style={[styles.title, { flex: 1 }]}>{hasPin ? t("change_mpin") : t("set_mpin")}</Text>
           </Pressable>
@@ -35,7 +36,7 @@ export default function Security() {
               <Text style={styles.title}>{t("enable_biometric")}</Text>
               <Text style={styles.sub}>{bioSupported ? "Uses the fingerprint / face unlock set up on this phone" : "Not available on this device"}</Text>
             </View>
-            <Switch value={bioEnabled} disabled={!bioSupported} onValueChange={(v) => setBioEnabled(v)} trackColor={{ true: colors.brandPrimary, false: colors.borderStrong }} testID="security-bio-switch" />
+            <Switch value={bioEnabled} disabled={!bioSupported} onValueChange={(v) => { haptic.select(); setBioEnabled(v); }} trackColor={{ true: colors.brandPrimary, false: colors.borderStrong }} testID="security-bio-switch" />
           </View>
         </Card>
       </View>

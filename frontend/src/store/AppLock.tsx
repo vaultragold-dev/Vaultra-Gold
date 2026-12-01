@@ -6,10 +6,11 @@
 import { usePathname, useRouter } from "expo-router";
 import { Delete, Fingerprint, LockKeyhole, ShieldCheck } from "lucide-react-native";
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, Vibration, View } from "react-native";
+import { Animated, AppState, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
+import { haptic } from "@/src/components/tools/haptics";
 import { LiquidGlass } from "@/src/components/Glass";
 import { LogoMark } from "@/src/components/Header";
 import { t } from "@/src/i18n";
@@ -162,6 +163,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const onUnlocked = () => {
+    haptic.success();
     unlockedRef.current = true;
     setMode("none");
   };
@@ -239,15 +241,37 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
     }
   }, [bioEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const shake = useRef(new Animated.Value(0)).current;
+  const runShake = () => {
+    shake.setValue(0);
+    Animated.sequence([
+      Animated.timing(shake, { toValue: 1, duration: 50, easing: Easing.linear, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: -1, duration: 70, easing: Easing.linear, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 0.75, duration: 60, easing: Easing.linear, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: -0.5, duration: 55, easing: Easing.linear, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 0.25, duration: 45, easing: Easing.linear, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 0, duration: 40, easing: Easing.linear, useNativeDriver: true }),
+    ]).start();
+  };
+  const shakeX = shake.interpolate({ inputRange: [-1, 1], outputRange: [-14, 14] });
+
+  const del = () => {
+    if (!value.length) return;
+    haptic.del();
+    setValue((v) => v.slice(0, -1));
+  };
+
   const press = (d: string) => {
     if (value.length >= 4) return;
+    haptic.tap();
     const next = value + d;
     setValue(next);
     setErr("");
     if (next.length === 4) {
       setTimeout(() => {
         onSubmit(next, (msg) => {
-          Vibration.vibrate(120);
+          haptic.error();
+          runShake();
           setValue("");
           if (mode === "unlock") {
             const a = attempts + 1;
@@ -317,11 +341,11 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
           <Text style={[styles.title, veryCompact && { fontSize: 19, marginTop: 8 }]} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.15}>{title}</Text>
           <Text style={[styles.sub, veryCompact && { fontSize: 13 }]} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.15}>{sub}</Text>
           {mode !== "unlock" && !compact ? <Text style={styles.hint} numberOfLines={2} maxFontSizeMultiplier={1.15}>{t("mpin_hint")}</Text> : null}
-          <View style={[styles.dots, veryCompact ? { marginTop: 12, gap: 14 } : compact ? { marginTop: 16 } : null]}>
+          <Animated.View style={[styles.dots, veryCompact ? { marginTop: 12, gap: 14 } : compact ? { marginTop: 16 } : null, { transform: [{ translateX: shakeX }] }]} testID="pin-dots">
             {[0, 1, 2, 3].map((i) => (
               <View key={i} style={[styles.dot, veryCompact && { width: 14, height: 14, borderRadius: 7 }, i < value.length && styles.dotOn]} />
             ))}
-          </View>
+          </Animated.View>
           <Text style={[styles.err, veryCompact && { marginTop: 8, minHeight: 16 }]} maxFontSizeMultiplier={1.15}>{err}</Text>
         </View>
 
@@ -332,7 +356,7 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
                 <Pressable
                   key={k || `blank-${r}`}
                   disabled={!k}
-                  onPress={() => (k === "del" ? setValue((v) => v.slice(0, -1)) : k === "bio" ? onBiometric() : press(k))}
+                  onPress={() => (k === "del" ? del() : k === "bio" ? (haptic.tap(), onBiometric()) : press(k))}
                   style={({ pressed }) => [
                     { width: keySize, height: keySize, borderRadius: keySize / 2 },
                     !k && { opacity: 0 },

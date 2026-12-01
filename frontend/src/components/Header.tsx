@@ -1,7 +1,7 @@
 import { useRouter } from "expo-router";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { ArrowLeft, Bell, Coins, Menu, User } from "lucide-react-native";
+import { ArrowLeft, Bell, Coins, Heart, Menu, ShoppingBag } from "lucide-react-native";
 import React, { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -9,8 +9,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Glass, LiquidGlass } from "@/src/components/Glass";
 import { SideMenu } from "@/src/components/SideMenu";
 import { grams, inr } from "@/src/format";
-import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
+import { useShopList } from "@/src/store/ShopList";
 import { colors, fonts, themed } from "@/src/theme";
 
 export function PulseDot({ color = colors.success, size = 7 }: { color?: string; size?: number }) {
@@ -115,80 +115,85 @@ export function LogoMark({ size = 36 }: { size?: number }) {
   );
 }
 
-export function HomeHeader({ onSelectMetal }: { onSelectMetal?: (metal: "gold" | "silver") => void } = {}) {
+function CountBadge({ n, testID }: { n: number; testID?: string }) {
+  if (!n) return null;
+  return (
+    <View style={styles.badge} testID={testID} pointerEvents="none">
+      <Text style={styles.badgeText}>{n > 9 ? "9+" : n}</Text>
+    </View>
+  );
+}
+
+function HeadIcon({ onPress, testID, label, children, count }: { onPress: () => void; testID: string; label: string; children: React.ReactNode; count?: number }) {
+  return (
+    <Pressable onPress={onPress} hitSlop={4} testID={testID} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => [{ position: "relative" }, pressed && { opacity: 0.8, transform: [{ scale: 0.94 }] }]}>
+      <Glass layer={3} radius={13} style={styles.iconSmall}>
+        {children}
+      </Glass>
+      <CountBadge n={count ?? 0} testID={`${testID}-count`} />
+    </Pressable>
+  );
+}
+
+/**
+ * Home header (Kalamandir structure, royal look):
+ * menu ☰ left · shop logo + name centred (tap = scroll to top) · bag, wishlist, bell right.
+ */
+export function HomeHeader({ onLogoPress }: { onSelectMetal?: (metal: "gold" | "silver") => void; onLogoPress?: () => void } = {}) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { token, vault, user, unreadNotifs, tenantName, price } = useApp();
+  const { token, unreadNotifs, tenantName } = useApp();
+  const { bagCount, wishlistCount } = useShopList();
   const [menu, setMenu] = useState(false);
-  const g = vault?.user.gold_grams ?? 0;
-  const displayName = user?.first_name || user?.name?.split(" ")[0] || "Profile";
 
   return (
-    <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
-      <View style={styles.headRow}>
-        {/* Layer 3 Transparent White-Icon Squircle Menu Button */}
-        <Pressable onPress={() => setMenu(true)} hitSlop={6} testID="header-menu-button">
-          <Glass layer={3} radius={14} style={styles.iconSquircle}>
-            <Menu size={19} color={colors.gold} strokeWidth={1.8} />
-          </Glass>
-        </Pressable>
-        <LogoMark size={34} />
-        <View style={{ flex: 1 }}>
-          {token && user ? <Text style={styles.eyebrow} numberOfLines={1}>{tenantName || "Digital Gold"}</Text> : null}
-          <Text style={styles.brand} numberOfLines={2}>
-            {token && user ? (
-              <>{t("hi")}, {displayName}</>
-            ) : (
-              <>{tenantName || "Digital Gold"}</>
-            )}
-          </Text>
-        </View>
-        {/* Layer 3 Transparent White-Icon Notification Squircle */}
-        {token ? (
-          <Pressable
-            testID="header-notification-bell"
-            onPress={() => router.push("/notifications")}
-            hitSlop={6}
-            style={{ position: "relative" }}
-          >
-            <Glass layer={3} radius={14} style={styles.iconSquircle}>
-              <Bell size={18} color={colors.gold} strokeWidth={1.8} />
+    <View style={[styles.header, styles.homeHeader, { paddingTop: insets.top + 6 }]}>
+      <View style={styles.homeRow}>
+        <View style={styles.side}>
+          <Pressable onPress={() => setMenu(true)} hitSlop={6} testID="header-menu-button" accessibilityLabel="Open menu">
+            <Glass layer={3} radius={13} style={styles.iconSmall}>
+              <Menu size={19} color={colors.gold} strokeWidth={1.8} />
             </Glass>
-            {unreadNotifs > 0 && (
-              <View style={styles.badge}>
-                <Text style={styles.badgeText}>{unreadNotifs > 9 ? "9+" : unreadNotifs}</Text>
-              </View>
-            )}
           </Pressable>
-        ) : null}
-        {/* Layer 3 Active Transparent White-Icon Profile Pill */}
-        <Pressable
-          testID="header-profile-button"
-          onPress={() => router.push(token ? "/profile" : "/login")}
-        >
-          <Glass layer={token ? "3active" : 3} radius={14} style={styles.profileWrap} contentStyle={styles.profileContent}>
-            <User size={15} color={colors.gold} strokeWidth={1.9} />
-            <Text style={styles.profileText} numberOfLines={1}>
-              {token ? displayName : t("sign_in")}
-            </Text>
-          </Glass>
+        </View>
+        <Pressable onPress={onLogoPress} style={styles.centerBrand} testID="header-brand" accessibilityRole="button" accessibilityLabel={`${tenantName || "Home"}, scroll to top`}>
+          <LogoMark size={32} />
+          <Text style={styles.brandCenter} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+            {tenantName || "Digital Gold"}
+          </Text>
         </Pressable>
+        <View style={[styles.side, styles.sideRight]}>
+          <HeadIcon testID="header-bag-button" label="Bag" count={bagCount} onPress={() => router.push("/cart" as any)}>
+            <ShoppingBag size={17} color={colors.gold} strokeWidth={1.8} />
+          </HeadIcon>
+          <HeadIcon testID="header-wishlist-button" label="Wishlist" count={wishlistCount} onPress={() => router.push("/wishlist" as any)}>
+            <Heart size={17} color={colors.gold} strokeWidth={1.8} />
+          </HeadIcon>
+          <HeadIcon testID="header-notification-bell" label="Notifications" count={token ? unreadNotifs : 0} onPress={() => router.push(token ? "/notifications" : "/login")}>
+            <Bell size={17} color={colors.gold} strokeWidth={1.8} />
+          </HeadIcon>
+        </View>
       </View>
-      <View style={styles.pillsRow}>
-        <LiveTicker onSelect={onSelectMetal} />
-      </View>
-      {token ? (
-        <Pressable testID="vault-balance-pill" onPress={() => router.push("/vault")} style={({ pressed }) => [{ marginTop: 8 }, pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }]}>
-          <LiquidGlass layer={1} radius={999} style={{ height: 38 }} innerStyle={styles.balancePill}>
-            <Coins size={14} color={colors.gold} strokeWidth={1.8} />
-            <Text style={styles.balanceLabel}>My vault</Text>
-            <Text style={styles.balanceGrams}>{grams(g)}</Text>
-            <Text style={styles.balanceInr} numberOfLines={1}>{price?.has_live === false ? "Rates paused" : `≈ ${inr(vault?.current_value ?? 0)}`}</Text>
-          </LiquidGlass>
-        </Pressable>
-      ) : null}
       <SideMenu visible={menu} onClose={() => setMenu(false)} />
     </View>
+  );
+}
+
+/** Compact "My vault  0.1234 g  ≈ ₹x" pill (logged-in customers). */
+export function VaultPill({ style }: { style?: any }) {
+  const router = useRouter();
+  const { token, vault, price } = useApp();
+  if (!token) return null;
+  const g = vault?.user.gold_grams ?? 0;
+  return (
+    <Pressable testID="vault-balance-pill" onPress={() => router.push("/vault")} style={({ pressed }) => [style, pressed && { opacity: 0.9, transform: [{ scale: 0.985 }] }]}>
+      <LiquidGlass layer={1} radius={999} style={{ height: 38 }} innerStyle={styles.balancePill}>
+        <Coins size={14} color={colors.gold} strokeWidth={1.8} />
+        <Text style={styles.balanceLabel}>My vault</Text>
+        <Text style={styles.balanceGrams} numberOfLines={1}>{grams(g)}</Text>
+        <Text style={styles.balanceInr} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{price?.has_live === false ? "Rates paused" : `≈ ${inr(vault?.current_value ?? 0)}`}</Text>
+      </LiquidGlass>
+    </Pressable>
   );
 }
 
@@ -217,6 +222,13 @@ export function ScreenHeader({ title, subtitle, right, showBack = false }: { tit
 
 const styles = themed(() => ({
   headRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  homeHeader: { paddingHorizontal: 12, paddingBottom: 10 },
+  homeRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  side: { flexDirection: "row", alignItems: "center" },
+  sideRight: { justifyContent: "flex-end", gap: 6 },
+  centerBrand: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 },
+  brandCenter: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 17, lineHeight: 22, color: colors.ink, letterSpacing: 0.2 },
+  iconSmall: { width: 34, height: 34 },
   iconSquircle: { width: 42, height: 42 },
   logoMark: { alignItems: "center", justifyContent: "center" },
   eyebrow: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 2, color: colors.gold, textTransform: "uppercase" },

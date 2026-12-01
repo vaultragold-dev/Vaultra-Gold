@@ -1,163 +1,150 @@
-import { useRouter } from "expo-router";
-import { Coins, RefreshCw, Store, Vault } from "lucide-react-native";
+import { Coins } from "lucide-react-native";
 import React from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { Glass, LiquidGlass } from "@/src/components/Glass";
+import { LiquidGlass } from "@/src/components/Glass";
 import { GoldFill } from "@/src/components/ui";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, themed } from "@/src/theme";
 
+const fmt0 = (n?: number) => (n ? `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}` : "—");
+const fmt2 = (n?: number) => (n ? `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—");
+
 /**
- * 3-Layer Spatial Glass Live Rates & Quick Actions Panel (Exact match to user reference):
- *  - Layer 1: Outer ultra-clear glass shell (3%)
- *  - Layer 2 Deep: Clean flicker-free recessed Gold 24K & Silver 999 cards (NO animated coin/ring)
- *  - Layer 3: 4 Transparent White-Icon Squircle Tiles (Buy / SIP / Vault / Store)
+ * "Current Gold / Silver Rate" card (Kalamandir structure, royal look).
+ * Two halves side by side: Gold 24K per gram (big) with 22K under it · Silver 999 per gram (big) with the 1 kg price.
+ * Every number shrinks to fit (adjustsFontSizeToFit) so both prices stay fully visible on a 360px phone.
+ * Tapping a half opens the Buy box with that metal selected.
  */
 export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver") => void } = {}) {
-  const router = useRouter();
   const { price } = useApp();
+  const show = !!price && price.has_live !== false;
   const live = !!price?.live;
-  const paused = !!price?.offline || !!price?.rates_hidden;
+  const paused = !!price?.offline || !!price?.rates_hidden || price?.has_live === false;
   const goldUp = (price?.change_pct ?? 0) >= 0;
   const silverUp = (price?.silver?.change_pct ?? 0) >= 0;
-  const fmtGold = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
-  const fmtSilver = (n: number) => `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  const quickTiles = [
-    { id: "buy", label: "Buy", Icon: Coins, active: true, onPress: () => onSelect?.("gold") },
-    { id: "sip", label: "SIP", Icon: RefreshCw, active: false, onPress: () => router.push("/sip") },
-    { id: "vault", label: "Vault", Icon: Vault, active: false, onPress: () => router.push("/vault") },
-    { id: "store", label: "Store", Icon: Store, active: false, onPress: () => router.push("/jewellery") },
-  ];
+  const g24 = show ? price?.buy : undefined;
+  const g22 = show ? price?.karats?.["22K"] : undefined;
+  const s999 = show ? price?.silver?.buy : undefined;
 
   return (
-    <LiquidGlass layer={1} radius={28} style={styles.outerWrap} innerStyle={styles.outerInner} testID="price-cards">
-      {/* Layer 2 Deep: Gold 24K & Silver 999 Recessed Metric Cards (zero animations = zero flicker) */}
+    <LiquidGlass layer={1} radius={26} style={styles.outerWrap} innerStyle={styles.outerInner} testID="price-cards">
+      <View style={styles.titleRow}>
+        <View style={styles.titleLeft}>
+          <Coins size={17} color={colors.gold} strokeWidth={1.8} />
+          <Text style={styles.title} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+            Current Gold / Silver Rate
+          </Text>
+        </View>
+        <View style={styles.livePill}>
+          <View style={[styles.liveDot, { backgroundColor: paused ? colors.error : live ? colors.success : colors.mutedLight }]} />
+          <Text style={styles.liveText}>{paused ? "PAUSED" : "LIVE"}</Text>
+        </View>
+      </View>
+
       <View style={styles.row}>
+        {/* Gold */}
         <Pressable
-          style={({ pressed }) => [styles.press, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.half, pressed && styles.pressed]}
           onPress={() => onSelect?.("gold")}
           disabled={!onSelect}
           testID="price-card-gold-buy"
+          accessibilityRole="button"
+          accessibilityLabel={`Gold 24K ${fmt0(g24)} per gram. Buy gold`}
         >
-          <LiquidGlass layer="2deep" radius={20} innerStyle={styles.cardInner}>
-            <View style={styles.topRow}>
-              <View style={styles.dotLabel}>
-                <View style={[styles.staticDot, { backgroundColor: live ? colors.success : colors.mutedLight }]} />
-                <Text style={styles.metalTag} testID="gold-rate-source" numberOfLines={1}>
-                  GOLD 24K
-                </Text>
-              </View>
-              {!paused ? (
-                <Text style={[styles.trendText, { color: goldUp ? colors.success : colors.error }]} numberOfLines={1}>
-                  {goldUp ? "▲" : "▼"}{Math.abs(price?.change_pct ?? 0).toFixed(1)}%
-                </Text>
-              ) : null}
-            </View>
-
-            <Text style={styles.price} testID="gold-price-card" numberOfLines={1}>
-              {price && price.has_live !== false ? fmtGold(price.buy) : "—"}
-              <Text style={styles.perGram}>/g</Text>
+          <View style={styles.labelRow}>
+            <Text style={styles.metalTag} testID="gold-rate-source" numberOfLines={1}>GOLD 24K</Text>
+            {!paused ? (
+              <Text style={[styles.trend, { color: goldUp ? colors.success : colors.error }]} numberOfLines={1}>
+                {goldUp ? "▲" : "▼"}{Math.abs(price?.change_pct ?? 0).toFixed(1)}%
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.priceRow}>
+            <Text style={styles.price} testID="gold-price-card" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
+              {fmt0(g24)}
             </Text>
-
-            <View style={styles.buyPillActive}>
-              <GoldFill radius={12} />
-              <Text style={[styles.buyPillText, styles.buyPillTextGold]}>{paused ? t("rates_paused") : "Buy Gold →"}</Text>
-            </View>
-          </LiquidGlass>
+            <Text style={styles.perGram}>/g</Text>
+          </View>
+          <Text style={styles.sub} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} testID="gold-22k-price">
+            22K  <Text style={styles.subValue}>{fmt0(g22)}</Text>/g
+          </Text>
+          <View style={styles.buyGold}>
+            <GoldFill radius={11} />
+            <Text style={styles.buyGoldText} numberOfLines={1}>{paused ? t("rates_paused") : "Buy Gold →"}</Text>
+          </View>
         </Pressable>
 
+        <View style={styles.vDivider} />
+
+        {/* Silver */}
         <Pressable
-          style={({ pressed }) => [styles.press, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.half, pressed && styles.pressed]}
           onPress={() => onSelect?.("silver")}
           disabled={!onSelect}
           testID="price-card-silver-buy"
+          accessibilityRole="button"
+          accessibilityLabel={`Silver 999 ${fmt2(s999)} per gram. Buy silver`}
         >
-          <LiquidGlass layer="2deep" radius={20} innerStyle={styles.cardInner}>
-            <View style={styles.topRow}>
-              <View style={styles.dotLabel}>
-                <View style={[styles.staticDot, { backgroundColor: live ? colors.success : colors.mutedLight }]} />
-                <Text style={styles.metalTag} numberOfLines={1}>
-                  SILVER 999
-                </Text>
-              </View>
-              {!paused ? (
-                <Text style={[styles.trendText, { color: silverUp ? colors.success : colors.error }]} numberOfLines={1}>
-                  {silverUp ? "▲" : "▼"}{Math.abs(price?.silver?.change_pct ?? 0).toFixed(1)}%
-                </Text>
-              ) : null}
-            </View>
-
-            <Text style={[styles.price, { color: colors.silverTone }]} testID="silver-price-card" numberOfLines={1}>
-              {price?.silver && price.has_live !== false ? fmtSilver(price.silver.buy) : "—"}
-              <Text style={styles.perGram}>/g</Text>
+          <View style={styles.labelRow}>
+            <Text style={[styles.metalTag, { color: colors.silverTone }]} numberOfLines={1}>SILVER 999</Text>
+            {!paused ? (
+              <Text style={[styles.trend, { color: silverUp ? colors.success : colors.error }]} numberOfLines={1}>
+                {silverUp ? "▲" : "▼"}{Math.abs(price?.silver?.change_pct ?? 0).toFixed(1)}%
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.priceRow}>
+            <Text style={[styles.price, { color: colors.silverTone }]} testID="silver-price-card" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
+              {fmt2(s999)}
             </Text>
-
-            <View style={styles.buyPill}>
-              <Text style={styles.buyPillText}>{paused ? t("rates_paused") : "Buy Silver →"}</Text>
-            </View>
-          </LiquidGlass>
+            <Text style={styles.perGram}>/g</Text>
+          </View>
+          <Text style={styles.sub} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+            1 kg  <Text style={styles.subValue}>{s999 ? fmt0(s999 * 1000) : "—"}</Text>
+          </Text>
+          <View style={styles.buySilver}>
+            <Text style={styles.buySilverText} numberOfLines={1}>{paused ? t("rates_paused") : "Buy Silver →"}</Text>
+          </View>
         </Pressable>
-      </View>
-
-      {/* Layer 3: 4 Transparent White-Icon Squircle Tiles (Buy / SIP / Vault / Store) */}
-      <View style={styles.tileRow}>
-        {quickTiles.map(({ id, label, Icon, active, onPress }) => (
-          <Pressable
-            key={id}
-            onPress={onPress}
-            testID={`quick-tile-${id}`}
-            style={({ pressed }) => [styles.tilePress, pressed && styles.pressed]}
-          >
-            <Glass layer={active ? "3active" : 3} radius={16} style={styles.tileBox} contentStyle={styles.tileContent}>
-              <Icon size={20} color={colors.gold} strokeWidth={1.7} />
-              <Text style={styles.tileLabel} numberOfLines={1}>{label}</Text>
-            </Glass>
-          </Pressable>
-        ))}
       </View>
     </LiquidGlass>
   );
 }
 
 const styles = themed(() => ({
-  outerWrap: { marginHorizontal: 16, marginTop: 4, marginBottom: 4 },
-  outerInner: { padding: 10, gap: 10 },
-  row: { flexDirection: "row", gap: 10 },
-  press: { flex: 1 },
-  pressed: { opacity: 0.9, transform: [{ scale: 0.98 }] },
-  cardInner: { padding: 13, gap: 10, justifyContent: "space-between" },
-  topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4 },
-  dotLabel: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 },
-  staticDot: { width: 5, height: 5, borderRadius: 2.5, opacity: 0.85 },
-  metalTag: { fontFamily: fonts.bold, fontSize: 9.5, letterSpacing: 1.5, color: colors.gold },
-  trendText: { fontFamily: fonts.bold, fontSize: 10.5, letterSpacing: -0.1, fontVariant: ["tabular-nums"] },
-  price: { fontFamily: fonts.displayBold, fontSize: 23, letterSpacing: -0.3, color: colors.goldBright, fontVariant: ["tabular-nums"] },
+  outerWrap: { marginHorizontal: 16, marginTop: 16 },
+  outerInner: { paddingTop: 12, paddingBottom: 12, paddingHorizontal: 12 },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingBottom: 10,
+    marginBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth * 2,
+    borderBottomColor: colors.goldHairSoft,
+  },
+  titleLeft: { flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1 },
+  title: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 16, color: colors.ink, letterSpacing: 0.1 },
+  livePill: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
+  liveDot: { width: 6, height: 6, borderRadius: 3 },
+  liveText: { fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1.2, color: colors.muted },
+  row: { flexDirection: "row", alignItems: "stretch" },
+  half: { flex: 1, minWidth: 0, gap: 6, paddingHorizontal: 4 },
+  vDivider: { width: StyleSheet.hairlineWidth * 2, backgroundColor: colors.goldHairSoft, marginHorizontal: 8 },
+  pressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
+  labelRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4 },
+  metalTag: { flexShrink: 1, fontFamily: fonts.bold, fontSize: 10, letterSpacing: 1.3, color: colors.gold },
+  trend: { fontFamily: fonts.bold, fontSize: 10, fontVariant: ["tabular-nums"] },
+  priceRow: { flexDirection: "row", alignItems: "baseline", gap: 2 },
+  price: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 25, color: colors.goldBright, letterSpacing: -0.3, fontVariant: ["tabular-nums"] },
   perGram: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.muted },
-  buyPillActive: {
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: colors.gold,
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  buyPill: {
-    paddingVertical: 7,
-    borderRadius: 12,
-    backgroundColor: colors.layer3Fill,
-    borderWidth: 1,
-    borderColor: colors.layer3Border,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  buyPillText: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.ink, letterSpacing: 0.1 },
-  buyPillTextGold: { fontFamily: fonts.bold, color: colors.onGold, letterSpacing: 0.2 },
-  tileRow: { flexDirection: "row", gap: 8 },
-  tilePress: { flex: 1 },
-  tileBox: { height: 66 },
-  tileContent: { flexDirection: "column", gap: 5, paddingVertical: 8 },
-  tileLabel: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.ink, letterSpacing: 0.2 },
+  sub: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.muted, letterSpacing: 0.2 },
+  subValue: { fontFamily: fonts.bold, color: colors.ink },
+  buyGold: { marginTop: 2, height: 32, borderRadius: 11, overflow: "hidden", backgroundColor: colors.gold, alignItems: "center", justifyContent: "center" },
+  buyGoldText: { fontFamily: fonts.bold, fontSize: 11.5, color: colors.onGold, letterSpacing: 0.2 },
+  buySilver: { marginTop: 2, height: 32, borderRadius: 11, borderWidth: 1, borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill, alignItems: "center", justifyContent: "center" },
+  buySilverText: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.ink, letterSpacing: 0.1 },
 }));

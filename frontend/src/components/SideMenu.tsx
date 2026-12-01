@@ -2,7 +2,7 @@ import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import {
-  BadgeCheck, Bell, ChevronDown, ChevronRight, ChevronUp, Gem, HelpCircle, Languages, LockKeyhole, LogIn, MapPin, Moon, Phone, Power, RefreshCw, Sun, Users, Vault, X,
+  BadgeCheck, Bell, Calculator, ChevronDown, ChevronRight, ChevronUp, CircleDot, Gem, HelpCircle, Languages, LockKeyhole, LogIn, MapPin, Moon, Phone, Power, RefreshCw, Ruler, Sun, Users, Vault, X,
 } from "lucide-react-native";
 import React from "react";
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -40,6 +40,12 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
     { key: "vault", label: t("my_vault"), icon: Vault, to: "/vault" },
     { key: "jewellery", label: t("catalogue"), icon: Gem, to: "/jewellery" },
     { key: "sip", label: t("auto_sip"), icon: RefreshCw, to: "/sip" },
+  ];
+
+  const toolItems: Item[] = [
+    { key: "ring-sizer", label: "Ring Sizer", icon: Ruler, to: "/tools/ring-sizer" },
+    { key: "bangle-sizer", label: "Bangle Sizer", icon: CircleDot, to: "/tools/bangle-sizer" },
+    { key: "rate-calculator", label: "Jewellery Rate Calculator", icon: Calculator, to: "/tools/rate-calculator" },
   ];
 
   const accountItems: Item[] = [
@@ -177,6 +183,14 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
             {/* Grouped Card 1: Vault / Catalogue / SIP */}
             <View style={styles.groupCard}>
               {coreItems.map(renderGroupRow)}
+            </View>
+
+            {/* Grouped Card: Jewellery Tools */}
+            <View>
+              <Text style={styles.groupLabel}>JEWELLERY TOOLS</Text>
+              <View style={styles.groupCard}>
+                {toolItems.map(renderGroupRow)}
+              </View>
             </View>
 
             {/* Grouped Card 2: Refer / Store / Notifs / KYC / App Lock */}
@@ -327,6 +341,7 @@ const styles = themed(() => ({
   rowLabel: { fontFamily: fonts.medium, fontSize: 14.5, color: colors.ink },
   hint: { fontFamily: fonts.semibold, fontSize: 11, color: colors.warning },
   storeLabel: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.1, color: "rgba(255,255,255,0.68)" },
+  groupLabel: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.3, color: colors.goldBright, marginLeft: 6, marginBottom: 5 },
   storeName: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink, marginTop: 1 },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider, paddingTop: 12, marginTop: "auto", alignItems: "center", gap: 6 },
   footMuted: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },

@@ -1,5 +1,5 @@
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { CalendarClock, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { CalendarClock, Crown, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
 import React, { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -12,6 +12,7 @@ import { ScreenHeader } from "@/src/components/Header";
 import { useToast } from "@/src/components/Toast";
 import { Button, Card, Sheet, StatusBadge } from "@/src/components/ui";
 import { grams, inr, shortDate } from "@/src/format";
+import { MySchemeCard, SchemeBanner, payInstalment, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
@@ -46,6 +47,52 @@ export default function SipScreen() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // ── Gold Schemes (shop instalment plans) ──
+  const [schemes, setSchemes] = useState<Scheme[]>([]);
+  const [schemesLoaded, setSchemesLoaded] = useState(false);
+  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [payingId, setPayingId] = useState<string | null>(null);
+
+  const loadSchemes = useCallback(async () => {
+    const jobs: Promise<unknown>[] = [];
+    if (tenant) {
+      jobs.push(
+        api<{ schemes: Scheme[] }>(`/schemes?jeweller_id=${encodeURIComponent(tenant)}`, { auth: "none" })
+          .then((r) => setSchemes(r?.schemes || []))
+          .catch(() => {})
+      );
+    }
+    if (token) {
+      jobs.push(
+        api<{ enrollments: Enrollment[] }>("/me/schemes")
+          .then((r) => setEnrollments(r?.enrollments || []))
+          .catch(() => {})
+      );
+    } else setEnrollments([]);
+    await Promise.all(jobs);
+    setSchemesLoaded(true);
+  }, [tenant, token]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadSchemes();
+    }, [loadSchemes])
+  );
+
+  const payScheme = async (e: Enrollment) => {
+    setPayingId(e.id);
+    try {
+      const r = await payInstalment(e.id);
+      await loadSchemes();
+      if (r.provider === "mock") toast("success", "Instalment paid", `Instalment ${r.installment_no} of ${e.months} · ${inr(r.amount, 0)}`);
+      else toast("info", "Payment submitted", "Your plan updates as soon as the bank confirms");
+    } catch (err: any) {
+      toast("error", "Could not start payment", err.message);
+    } finally {
+      setPayingId(null);
+    }
+  };
 
   const yearly = amount * PER_YEAR[freq];
   const rate = metal === "silver" ? price?.silver?.buy : price?.buy;
@@ -83,7 +130,7 @@ export default function SipScreen() {
       <ScreenHeader title="Auto SIP" subtitle={`Build your ${metal} savings on autopilot`} showBack />
       <KeyboardAwareScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: bottomChrome + 24, gap: 16 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await Promise.all([load(), loadSchemes()]); setRefreshing(false); }} />}
       >
         <LiquidGlass layer={1} radius={28} innerStyle={{ padding: 10 }} testID="sip-create-card">
           <LiquidGlass layer={2} radius={22} innerStyle={{ padding: 16 }}>
@@ -176,6 +223,28 @@ export default function SipScreen() {
             </Card>
           ))
         )}
+
+        {/* ── Gold Schemes ── */}
+        {enrollments.length > 0 ? (
+          <>
+            <Text style={styles.section}>My Schemes</Text>
+            {enrollments.map((e) => (
+              <MySchemeCard key={e.id} e={e} paying={payingId === e.id} onPay={() => payScheme(e)} testID={`my-scheme-${e.id}`} />
+            ))}
+          </>
+        ) : null}
+        {schemes.length > 0 || !schemesLoaded ? (
+          <View style={styles.schemesHead}>
+            <Crown size={20} color={colors.goldBright} strokeWidth={1.8} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.section, { marginTop: 0 }]}>Gold Schemes</Text>
+              <Text style={styles.sipMeta}>Pay monthly, get a special benefit on your jewellery</Text>
+            </View>
+          </View>
+        ) : null}
+        {schemes.map((s) => (
+          <SchemeBanner key={s.id} scheme={s} onPress={() => router.push({ pathname: "/scheme/[id]", params: { id: s.id } })} testID={`scheme-card-${s.id}`} />
+        ))}
       </KeyboardAwareScrollView>
       <Sheet visible={!!cancelId} onClose={() => setCancelId(null)} title="Cancel this SIP?" testID="sip-cancel-sheet">
         <Text style={styles.emptyText}>Your accumulated gold stays safe in your vault. The UPI AutoPay mandate will be revoked.</Text>
@@ -213,6 +282,7 @@ const styles = themed(() => ({
   proj: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: colors.layer2DeepFill, borderWidth: 1, borderColor: colors.layer2DeepBorder, borderRadius: 16, padding: 12, marginVertical: 16 },
   projText: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.ink },
   section: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.2, color: colors.onSurface, marginTop: 8 },
+  schemesHead: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 12 },
   empty: { alignItems: "center", gap: 8, padding: 24 },
   emptyText: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, textAlign: "center" },
   sipHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6 },

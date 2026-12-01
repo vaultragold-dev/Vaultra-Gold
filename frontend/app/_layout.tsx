@@ -33,6 +33,8 @@ function ThemedStack() {
         <Stack.Screen name="referral" />
         <Stack.Screen name="notifications" />
         <Stack.Screen name="product-detail" />
+        <Stack.Screen name="wishlist" />
+        <Stack.Screen name="cart" />
         <Stack.Screen name="store-locator" />
         <Stack.Screen name="security" />
         <Stack.Screen name="checkout" options={{ presentation: "modal" }} />

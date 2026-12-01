@@ -9,6 +9,7 @@ import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { api } from "@/src/api";
 import { LogoMark } from "@/src/components/Header";
 import { useToast } from "@/src/components/Toast";
+import { haptic } from "@/src/components/tools/haptics";
 import { Button } from "@/src/components/ui";
 import { cleanPhoneInput, formatDobInput, isValidDob, isValidEmail } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
@@ -67,6 +68,7 @@ export default function Login() {
       });
 
       setAuthToken(r.access_token);
+      haptic.success();
       await signIn(r.access_token, r.user);
 
       // If user is brand new or has default name, move to registration step to fill details
@@ -80,6 +82,7 @@ export default function Login() {
       if (router.canGoBack()) router.back();
       else router.replace("/");
     } catch (e: any) {
+      haptic.error();
       setErr(e.message);
     } finally {
       setBusy(false);
@@ -183,7 +186,12 @@ export default function Login() {
             <TextInput
               testID="login-otp-input"
               value={otp}
-              onChangeText={(t) => setOtp(t.replace(/\D/g, "").slice(0, 6))}
+              onChangeText={(t) => {
+                const next = t.replace(/\D/g, "").slice(0, 6);
+                if (next.length > otp.length) haptic.tap();
+                else if (next.length < otp.length) haptic.del();
+                setOtp(next);
+              }}
               keyboardType="number-pad"
               placeholder="••••••"
               placeholderTextColor={colors.mutedLight}

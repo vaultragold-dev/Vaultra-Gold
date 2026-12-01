@@ -1,8 +1,9 @@
 import { Image } from "expo-image";
+import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
-import { ArrowUpRight, Coins, ShieldCheck, Store } from "lucide-react-native";
+import { ArrowUpRight, Coins, Heart, ShieldCheck, Store } from "lucide-react-native";
 import React, { useState } from "react";
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
 import { api } from "@/src/api";
 import { IMAGES } from "@/src/assets";
@@ -10,12 +11,69 @@ import { useToast } from "@/src/components/Toast";
 import { Button, Row, Sheet } from "@/src/components/ui";
 import { grams, inr, TENANT_NAME } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
+import { isSilver, purityOf, useShopList } from "@/src/store/ShopList";
+import { tenantConfig } from "@/src/tenantConfig";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
 /** Space kept around a photo that is shown whole (framed-print mode). */
 const MOUNT = 12;
 
-export type Product = { id: string; name: string; category: string; grams: number; making_charges: number; image: string; tag: string; image_url?: string; total_price?: number; making_pct?: number };
+export type Product = {
+  id: string;
+  name: string;
+  category: string;
+  grams: number;
+  making_charges: number;
+  image: string;
+  tag: string;
+  image_url?: string;
+  images?: string[];
+  metal?: "gold" | "silver" | string;
+  purity?: string;
+  fine_grams?: number;
+  total_price?: number;
+  making_pct?: number;
+};
+
+/** Relative API file URLs (`/api/files/...`) -> absolute URL on the backend (same rule as the banner carousel). */
+export function absUrl(u?: string): string {
+  if (!u) return "";
+  if (/^(https?:|data:|file:)/i.test(u)) return u;
+  const base = (process.env.EXPO_PUBLIC_BACKEND_URL || tenantConfig?.apiBaseUrl || "https://master.vaultragold.com")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/api$/, "");
+  return `${base}${u.startsWith("/") ? "" : "/"}${u}`;
+}
+
+/** All photos of a product (up to 5): `images`, else `image_url`, else the bundled placeholder. */
+export function productImages(p: { images?: string[]; image_url?: string; image?: string }): any[] {
+  const list = (Array.isArray(p.images) ? p.images : []).filter(Boolean).slice(0, 5).map((u) => ({ uri: absUrl(u) }));
+  if (list.length) return list;
+  if (p.image_url) return [{ uri: absUrl(p.image_url) }];
+  return [IMAGES[p.image || ""] || IMAGES["ring"] || Object.values(IMAGES)[0]];
+}
+
+/** Round heart toggle used on cards and the product page. */
+export function WishHeart({ product, size = 32, testID }: { product: any; size?: number; testID?: string }) {
+  const { inWishlist, toggleWishlist } = useShopList();
+  const on = inWishlist(product.id);
+  return (
+    <Pressable
+      hitSlop={8}
+      testID={testID || `wish-${product.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={on ? "Remove from wishlist" : "Add to wishlist"}
+      onPress={() => {
+        if (Platform.OS !== "web") Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        toggleWishlist(product);
+      }}
+      style={({ pressed }) => [styles.heart, { width: size, height: size, borderRadius: size / 2 }, on && styles.heartOn, pressed && { transform: [{ scale: 0.9 }] }]}
+    >
+      <Heart size={size * 0.5} color={on ? "#F43F5E" : colors.goldBright} fill={on ? "#F43F5E" : "transparent"} strokeWidth={2} />
+    </Pressable>
+  );
+}
 
 /** "ANTIQUE NECKLACE" -> "Antique Necklace"; names the shop typed in mixed case are left exactly as they are. */
 export function prettyName(name: string) {
@@ -67,33 +125,37 @@ export function ShowcaseImage({ source, style, children }: { source: any; style?
   );
 }
 
-export function ProductCard({ p, width }: { p: Product; width: number; onRedeem?: (p: Product) => void }) {
+export function ProductCard({ p, width, compact, showHeart = true }: { p: Product; width: number; onRedeem?: (p: Product) => void; compact?: boolean; showHeart?: boolean }) {
   const router = useRouter();
-  const purity = (p as any).purity || "22K";
-  const imgSrc = p.image_url
-    ? { uri: p.image_url.startsWith("/") ? (process.env.EXPO_PUBLIC_BACKEND_URL || "") + p.image_url : p.image_url }
-    : IMAGES[p.image];
+  const silver = isSilver(p);
+  const purity = purityOf(p);
+  const imgSrc = productImages(p)[0];
 
   return (
     <Pressable
       style={({ pressed }) => [{ width }, pressed && styles.cardPressed]}
       testID={`product-card-${p.id}`}
       accessibilityRole="button"
-      accessibilityLabel={`${p.name}, ${purity}, ${p.grams} grams`}
+      accessibilityLabel={`${p.name}, ${silver ? "silver" : "gold"} ${purity}, ${p.grams} grams`}
       onPress={() => router.push({ pathname: "/product-detail", params: { id: p.id } })}
     >
       <View style={styles.card}>
-        <ShowcaseImage source={imgSrc} style={styles.imgFrame}>
+        <ShowcaseImage source={imgSrc} style={[styles.imgFrame, compact && { aspectRatio: 1 }]}>
           {p.tag ? (
             <View style={styles.tag}>
               <Text style={styles.tagText} numberOfLines={1}>{p.tag.toUpperCase()}</Text>
             </View>
           ) : null}
+          {showHeart ? (
+            <View style={styles.heartPos}>
+              <WishHeart product={p} size={compact ? 28 : 32} />
+            </View>
+          ) : null}
         </ShowcaseImage>
 
-        <View style={styles.body2}>
-          <Text style={styles.spec} numberOfLines={1}>
-            {purity}  ·  {p.grams} g
+        <View style={[styles.body2, compact && { paddingHorizontal: 10, paddingTop: 9, paddingBottom: 10 }]}>
+          <Text style={[styles.spec, silver && { color: colors.silverTone }]} numberOfLines={1}>
+            {silver ? `SILVER ${purity}` : `${purity} GOLD`}  ·  {p.grams} g
           </Text>
           <Text style={styles.name} numberOfLines={2}>
             {prettyName(p.name)}
@@ -223,6 +285,15 @@ const styles = themed(() => ({
     paddingVertical: 3,
   },
   tagText: { fontFamily: fonts.bold, fontSize: 8.5, color: colors.goldBright, letterSpacing: 1.3 },
+  heartPos: { position: "absolute", top: 8, right: 8 },
+  heart: {
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(14,11,10,0.62)",
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderColor: colors.goldHair,
+  },
+  heartOn: { borderColor: "rgba(244,63,94,0.7)" },
   body2: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: 12, flex: 1, borderTopWidth: StyleSheet.hairlineWidth * 2, borderTopColor: colors.goldHairSoft },
   spec: { fontFamily: fonts.bold, fontSize: 9.5, letterSpacing: 1.4, color: colors.gold },
   name: { fontFamily: fonts.display, fontSize: 15.5, lineHeight: 20, height: 40, color: colors.ink, letterSpacing: 0.1, marginTop: 5 },
