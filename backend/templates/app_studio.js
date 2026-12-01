@@ -109,10 +109,18 @@ function studioPickPreset(key) {
   if (!P) return;
   Object.assign(S.draft, { theme_preset: key, primary_color: P.primaryColor, secondary_color: P.secondaryColor,
     accent_color: P.accentColor, background_color: P.backgroundColor, text_color: '#FFFFFF' });
+  if (P.style === 'glass') S.previewScheme = S.previewScheme || 'light';
   render();
 }
 function studioPickFont(key) {
   S.draft.app_font = key;
+  render();
+}
+function studioPickFontPart(part, id) {
+  const [b, x] = studioFontIds(S.draft);
+  const pair = part === 'body' ? [id, x] : [b, id];
+  const hit = Object.entries(((S.studio && S.studio.fonts) || {}).pairs || {}).find(([, p]) => p.body === pair[0] && p.display === pair[1]);
+  S.draft.app_font = hit ? hit[0] : pair.join('|');
   render();
 }
 
@@ -924,8 +932,25 @@ function studioInk(d) {
   return _HEX6.test(t) && _rgbHsl(..._hexRgb(t))[2] >= 0.62 ? t.toUpperCase() : '#FFFFFF';
 }
 
+function glassPhoneTheme(P, d) {
+  const g = P.glass || {};
+  const dark = S.previewScheme === 'dark';
+  const bg = dark ? (g.dark || ['#66778A', '#4B5A6A', '#313C48']) : (g.light || ['#F1EDE6', '#E6E0D6', '#D8D0C3']);
+  const acc = (d.primary_color && _HEX6.test(d.primary_color)) ? d.primary_color : (g.accent || '#9A8A60');
+  return {
+    ...P, glassStyle: true, dark,
+    ink: dark ? '#FFFFFF' : '#1B1A17', inkCustom: !dark, textColor: dark ? '#FFFFFF' : '#1B1A17', customBackdrop: '',
+    bgA: bg[0], bgB: bg[1], bgC: bg[2],
+    bgGradient: dark ? `radial-gradient(120% 55% at 15% 0%,rgba(255,255,255,.16),transparent 55%),linear-gradient(165deg, ${bg[0]} 0%, ${bg[1]} 55%, ${bg[2]} 100%)`
+      : `radial-gradient(120% 55% at 10% 0%,rgba(255,255,255,.9),transparent 55%),linear-gradient(165deg, ${bg[0]} 0%, ${bg[1]} 55%, ${bg[2]} 100%)`,
+    primary: acc, secondary: dark ? 'rgba(255,255,255,0.35)' : (g.soft || acc), brandPrimary: acc,
+  };
+}
+
 function getPhoneTheme(d, presets) {
   const pKey = d.theme_preset || 'wine_maroon';
+  const P0 = (presets && presets[pKey]) || {};
+  if (P0.style === 'glass') return glassPhoneTheme(P0, d);
   const P = Object.assign({
     primaryColor: '#D4AF37',
     secondaryColor: '#AA820A',
@@ -996,21 +1021,42 @@ function getPhoneTheme(d, presets) {
   };
 }
 
-/* App font styles (body text + display numerals), loaded from /api/fonts for a live preview */
+/* App fonts: any body font + any heading font from the library, loaded from /api/fonts for a live preview */
 function ensureStudioFonts() {
   if (!S.studio || !S.studio.fonts || typeof document === 'undefined' || document.getElementById('studio-font-faces')) return;
-  const css = Object.values(S.studio.fonts).flatMap((f) => Object.entries(f.files || {}).map(([k, url]) => {
-    const [fam, w] = k.split('|');
-    return `@font-face{font-family:'${fam}';font-weight:${w};font-style:normal;font-display:swap;src:url(${url}) format('truetype')}`;
-  })).join('\n');
+  const lib = S.studio.fonts.fonts || {};
+  const css = Object.values(lib).flatMap((f) => Object.entries(f.files || {}).map(([w, url]) =>
+    `@font-face{font-family:'${f.name}';font-weight:${w};font-style:normal;font-display:swap;src:url(${url}) format('truetype')}`)).join('\n');
   const st = document.createElement('style');
   st.id = 'studio-font-faces';
   st.textContent = css;
   document.head.appendChild(st);
 }
+function studioFontIds(d) {
+  const cat = (S.studio && S.studio.fonts) || {};
+  const pairs = cat.pairs || {}, lib = cat.fonts || {};
+  const v = (d && d.app_font) || 'classic';
+  if (pairs[v]) return [pairs[v].body, pairs[v].display];
+  const [b, x] = String(v).split('|');
+  return lib[b] && lib[x] ? [b, x] : ['inter', 'playfair-display'];
+}
 function studioFont(d) {
-  const all = (S.studio && S.studio.fonts) || {};
-  return all[(d && d.app_font) || 'classic'] || all.classic || { body: 'Inter', display: 'Playfair Display', label: 'Classic Luxe' };
+  const lib = ((S.studio && S.studio.fonts) || {}).fonts || {};
+  const [b, x] = studioFontIds(d);
+  return { body: (lib[b] || {}).name || 'Inter', display: (lib[x] || {}).name || 'Playfair Display' };
+}
+
+/* Light frosted glass (reference image 1): black text, white translucent cards with bright rims and soft shadows */
+function lightGlassHtml(h) {
+  return h
+    .replace(/([;"\s])color:#fff(?![0-9a-f])/gi, '$1color:#1B1A17')
+    .replace(/color:rgba\(255,\s*255,\s*255,\s*0?\.(\d+)\)/gi, (m, a) => `color:rgba(27,26,23,${Math.min(0.75, Number('0.' + a) * 0.85).toFixed(2)})`)
+    .replace(/color:#cbd5e1/gi, 'color:#55524B').replace(/color:#94A3B8/gi, 'color:#6B665C')
+    .replace(/background:rgba\(255,\s*255,\s*255,\s*0?\.(\d+)\)/gi, (m, a) => `background:rgba(255,255,255,${Math.min(0.72, 0.36 + Number('0.' + a) * 1.4).toFixed(2)})`)
+    .replace(/background:rgba\(0,\s*0,\s*0,\s*0?\.(\d+)\)/gi, 'background:rgba(255,255,255,0.40)')
+    .replace(/border:1px solid rgba\(255,\s*255,\s*255,\s*0?\.\d+\)/gi, 'border:1px solid rgba(255,255,255,0.85)')
+    .replace(/border:1\.5px solid rgba\(255,\s*255,\s*255,\s*0?\.\d+\)/gi, 'border:1.5px solid rgba(255,255,255,0.9)')
+    .replace(/box-shadow:0 4px 14px rgba\(0,0,0,0\.16\)/g, 'box-shadow:0 10px 26px -12px rgba(60,50,30,0.30)');
 }
 
 function phone(small) {
@@ -1371,6 +1417,8 @@ function phone(small) {
     <!-- iOS Home Indicator -->
     <div style="position:absolute;bottom:2px;left:50%;transform:translateX(-50%);width:70px;height:3px;background:rgba(255,255,255,0.6);border-radius:99px;z-index:30"></div>
   </div>`;
+  if (th.glassStyle && !th.dark) return lightGlassHtml(homeHtml);
+  if (th.glassStyle) return homeHtml;
   // The jeweller's text colour replaces the default white text everywhere in the preview (as in the app)
   return th.inkCustom ? homeHtml.replace(/([;"\s])color:#fff(?![0-9a-f])/gi, `$1color:${th.ink}`) : homeHtml;
 }
@@ -1560,18 +1608,32 @@ function vStudio() {
       render();
     };
 
-    const themes = Object.entries(s.presets).map(([key, P]) => {
+    const themeBtn = ([key, P]) => {
       const pv = getPhoneTheme({ theme_preset: key, primary_color: P.primaryColor, secondary_color: P.secondaryColor, accent_color: P.accentColor, background_color: P.backgroundColor }, s.presets);
       return `<button class="theme-opt ${d.theme_preset === key ? 'on' : ''}" onclick="studioPickPreset('${key}')" data-testid="theme-${key}">
-      <div class="sw"><i style="background:${pv.bgGradient};width:34px" title="App background"></i>${[P.primaryColor, P.secondaryColor, P.accentColor].map((c) => `<i style="background:${c}"></i>`).join('')}</div><b>${P.label}</b><span>Radius ${P.cardRadius} · ${P.homeLayout.slice(0, 3).map((x) => SECTION_LABEL[x]).join(' → ')}</span></button>`;
-    }).join('');
+      <div class="sw">${P.style === 'glass'
+        ? `<i style="background:linear-gradient(160deg,${P.glass.light[0]},${P.glass.light[2]});width:30px" title="Light mode"></i><i style="background:linear-gradient(160deg,${P.glass.dark[0]},${P.glass.dark[2]});width:30px" title="Dark mode"></i><i style="background:${P.glass.accent}"></i>`
+        : `<i style="background:${pv.bgGradient};width:34px" title="App background"></i>${[P.primaryColor, P.secondaryColor, P.accentColor].map((c) => `<i style="background:${c}"></i>`).join('')}`}</div><b>${P.label}</b><span>${P.style === 'glass' ? 'Light frosted glass · dark slate glass' : `Radius ${P.cardRadius} · ${P.homeLayout.slice(0, 3).map((x) => SECTION_LABEL[x]).join(' → ')}`}</span></button>`;
+    };
+    const groups = {};
+    Object.entries(s.presets).forEach(([key, P]) => { const g = P.group || 'Royal Velvet (dark)'; (groups[g] = groups[g] || []).push([key, P]); });
+    const groupOrder = ['Light & Premium Glass', 'Royal Velvet (dark)'];
+    const themes = Object.keys(groups).sort((x, y) => groupOrder.indexOf(x) - groupOrder.indexOf(y)).map((g) => `<div style="grid-column:1/-1;margin:${g === groupOrder[0] ? 0 : 10}px 0 2px;font-weight:700;font-size:12.5px;color:#334155">${g === 'Light & Premium Glass' ? '✨ Light & Premium Glass <span class="sub" style="font-weight:400">— frosted light glass with black text, slate glass with white text in dark mode</span>' : '👑 Royal Velvet (dark) <span class="sub" style="font-weight:400">— deep velvet with champagne gold</span>'}</div>${groups[g].map(themeBtn).join('')}`).join('');
 
-    const curFont = d.app_font || 'classic';
-    const fontCards = Object.entries(s.fonts || {}).map(([key, f]) => `<button class="theme-opt ${curFont === key ? 'on' : ''}" onclick="studioPickFont('${key}')" data-testid="font-${key}">
-      <div style="font-family:'${f.display}',Georgia,serif;font-size:21px;font-weight:700;line-height:1.15">12,537.00</div>
-      <b style="font-family:'${f.body}',sans-serif;font-weight:600">${esc(f.label)}</b>
-      <span style="font-family:'${f.body}',sans-serif">${esc(f.body)} + ${esc(f.display)}</span>
-      <span>${esc(f.note)}</span></button>`).join('');
+    const fcat = s.fonts || {}, flib = fcat.fonts || {}, fpairs = fcat.pairs || {};
+    const [curBody, curDisp] = studioFontIds(d);
+    const fontOpts = (cur) => { const by = {}; Object.entries(flib).forEach(([id, f]) => { (by[f.group] = by[f.group] || []).push([id, f]); });
+      return Object.entries(by).map(([g, list]) => `<optgroup label="${esc(g)}">${list.map(([id, f]) => `<option value="${id}" ${id === cur ? 'selected' : ''} style="font-family:'${f.name}'">${esc(f.name)}</option>`).join('')}</optgroup>`).join(''); };
+    const curPair = Object.entries(fpairs).find(([, p]) => p.body === curBody && p.display === curDisp);
+    const fontCards = `<div class="grid g3" style="align-items:end">
+        <div class="field"><label>Body font (all text)</label><select class="select" id="st_font_body" onchange="studioPickFontPart('body',this.value)" data-testid="font-body">${fontOpts(curBody)}</select></div>
+        <div class="field"><label>Heading font (prices &amp; titles)</label><select class="select" id="st_font_disp" onchange="studioPickFontPart('display',this.value)" data-testid="font-display">${fontOpts(curDisp)}</select></div>
+        <div class="field"><label>Ready pairing</label><select class="select" onchange="if(this.value)studioPickFont(this.value)" data-testid="font-pair"><option value="">— choose a pairing —</option>${Object.entries(fpairs).map(([k, p]) => `<option value="${k}" ${curPair && curPair[0] === k ? 'selected' : ''}>${esc(p.label)} · ${esc((flib[p.body] || {}).name || '')} + ${esc((flib[p.display] || {}).name || '')}</option>`).join('')}</select></div>
+      </div>
+      <div style="margin-top:10px;padding:14px;border:1px solid #e2e8f0;border-radius:12px;background:#fff">
+        <div style="font-family:'${(flib[curDisp] || {}).name}',Georgia,serif;font-size:26px;font-weight:700;line-height:1.15">₹12,537.00 <span style="font-size:15px">Gold 24K</span></div>
+        <div style="font-family:'${(flib[curBody] || {}).name}',sans-serif;font-size:14px;margin-top:4px;color:#334155">Buy 24K digital gold from ₹100 · BIS Hallmarked jewellery · Auto SIP every month</div>
+      </div>`;
 
     const presetP = s.presets[d.theme_preset] || {};
     const activePrimary = d.primary_color || presetP.primaryColor;
@@ -1614,9 +1676,9 @@ function vStudio() {
       </div>
 
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;margin-top:14px">
-        <h4 style="margin:0 0 4px 0;font-size:13px;color:#0f172a">3. 🔤 Font Style</h4>
-        <div class="sub" style="margin-bottom:10px">First font for all text, second for big prices & headings. Each jeweller can have a different style.</div>
-        <div class="themes">${fontCards}</div>
+        <h4 style="margin:0 0 4px 0;font-size:13px;color:#0f172a">3. 🔤 Fonts</h4>
+        <div class="sub" style="margin-bottom:10px">36 fonts — pick any body font and any heading font (or a ready pairing). Each jeweller can have its own.</div>
+        ${fontCards}
       </div>
 
       <div class="note" style="margin-top:12px;font-size:12px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:8px 10px;color:#92400E">
@@ -1814,6 +1876,9 @@ function vStudio() {
               <button class="btn ${!isBuildPhoneActive(a.id) && S.phonePreviewTab === 'splash' ? 'primary' : 'ghost'} pv-tab-btn" data-tab="splash" onclick="setPhoneTab('splash')" style="font-size:10.5px;padding:3px 8px">Splash</button>
             </div>
           </div>
+          ${((s.presets[d.theme_preset] || {}).style === 'glass') ? `<div style="display:flex;gap:4px;margin-bottom:8px" data-testid="preview-scheme">
+            <button class="btn sm ${S.previewScheme !== 'dark' ? 'primary' : ''}" onclick="S.previewScheme='light';refreshStudioPreview();render()">☀️ Light mode</button>
+            <button class="btn sm ${S.previewScheme === 'dark' ? 'primary' : ''}" onclick="S.previewScheme='dark';refreshStudioPreview();render()">🌙 Dark mode</button></div>` : ''}
           <div id="studio-preview">${phone()}</div>
           <div class="sub" style="margin-top:10px">Connected to <code>https://master.vaultragold.com</code></div>
         </div>

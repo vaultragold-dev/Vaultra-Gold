@@ -38,7 +38,7 @@ class Jeweller(Base):
     accent_color = Column(String(7), default="")
     background_color = Column(String(7), default="")
     text_color = Column(String(7), default="")
-    app_font = Column(String(30), default="")  # App Studio font style key (white_label.FONT_PAIRS)
+    app_font = Column(String(60), default="")  # App Studio font style key (white_label.FONT_PAIRS)
     store_lat = Column(Float, nullable=True)
     store_lng = Column(Float, nullable=True)
     store_hours = Column(String(120), default="")

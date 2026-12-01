@@ -6361,7 +6361,7 @@ class AppStudioUpdate(BaseModel):
     accent_color: str = ""
     background_color: str = ""
     text_color: str = ""
-    app_font: str = ""
+    app_font: str = Field(default="", max_length=60)
     store_lat: Optional[float] = None
     store_lng: Optional[float] = None
     store_hours: str = Field(default="", max_length=120)
@@ -6400,9 +6400,10 @@ async def ms_update(jid: str, body: AppStudioUpdate, request: Request, admin: Ma
         if val:
             setattr(j, field, val.upper())
     if body.app_font:
-        if body.app_font not in wl.FONT_PAIRS:
-            raise HTTPException(400, "Unknown font style")
-        j.app_font = body.app_font
+        ok = body.app_font in wl.FONT_PAIRS or ("|" in body.app_font and all(x in wl.FONT_LIBRARY for x in body.app_font.split("|", 1)))
+        if not ok:
+            raise HTTPException(400, "Unknown font")
+        j.app_font = wl.font_key(body.app_font)
     j.store_lat, j.store_lng = body.store_lat, body.store_lng
     j.store_hours = (body.store_hours or "").strip()
     j.logo_url, j.splash_url, j.app_version = body.logo_url, body.splash_url, body.app_version

@@ -47,6 +47,30 @@ THEME_PRESETS = {
         "homeLayout": ["prices", "banners", "trending", "karats", "sip", "buy", "categories", "promos"],
     },
 }
+for _p in THEME_PRESETS.values():
+    _p.setdefault("style", "velvet")
+    _p.setdefault("group", "Royal Velvet (dark)")
+
+# "Light & Premium Glass": frosted light glass with black text in light mode, slate glass with white text in dark mode.
+# light = background gradient (top, middle, bottom) in light mode; dark = same in dark mode; accent = buttons/icons.
+_GLASS_LAYOUT = ["prices", "banners", "trending", "buy", "karats", "categories", "sip", "promos"]
+GLASS_PRESETS = {
+    "glass_pearl": ("Pearl Stone", ["#F1EDE6", "#E6E0D6", "#D8D0C3"], ["#66778A", "#4B5A6A", "#313C48"], "#9A8A60", "#C9B892"),
+    "glass_sage": ("Sage Mist", ["#EDF0EA", "#E0E5DB", "#CED6C8"], ["#5B6D62", "#45544B", "#2C3731"], "#6E8064", "#A9B99B"),
+    "glass_champagne": ("Champagne Sand", ["#F6EFE3", "#ECE1CF", "#DDCDB4"], ["#6E6150", "#54493C", "#382F27"], "#B08D57", "#E2C68F"),
+    "glass_rose": ("Rose Quartz", ["#F5ECEA", "#EBDCD9", "#DCC8C4"], ["#6E575C", "#544146", "#382A2E"], "#A8656F", "#E3B3B8"),
+    "glass_ivory": ("Ivory Gold", ["#F8F3E8", "#EFE6D2", "#E1D4B6"], ["#615946", "#4A4336", "#302C23"], "#B8892B", "#E8C979"),
+    "glass_mist": ("Mist Blue", ["#EDF1F4", "#DFE6EC", "#CBD5DE"], ["#5E6F80", "#475665", "#2E3945"], "#5F7488", "#A9BCCD"),
+    "glass_lavender": ("Lavender Haze", ["#F1EEF5", "#E5DFEE", "#D3CAE2"], ["#655E78", "#4D475D", "#322E3E"], "#7E6A9E", "#C1B2DA"),
+    "glass_terracotta": ("Terracotta Clay", ["#F6EEE8", "#EDDDD2", "#DFC6B6"], ["#6E5A4F", "#54443B", "#382D27"], "#B5694A", "#E5B49C"),
+    "glass_onyx": ("Silver Onyx", ["#F2F2F1", "#E4E4E2", "#D2D2CF"], ["#5C5F63", "#45474B", "#2C2E31"], "#6F7378", "#C9CCD0"),
+}
+for _k, (_n, _l, _d, _acc, _soft) in GLASS_PRESETS.items():
+    THEME_PRESETS[_k] = {
+        "label": _n, "style": "glass", "group": "Light & Premium Glass", "primaryColor": _acc, "secondaryColor": _soft,
+        "accentColor": _d[1], "backgroundColor": _l[0], "font": "Inter", "cardRadius": 22, "homeLayout": _GLASS_LAYOUT,
+        "glass": {"light": _l, "dark": _d, "accent": _acc, "soft": _soft},
+    }
 DEFAULT_PRESET = "royal_gold"
 
 # App font styles a jeweller can pick. "body" is used for all normal text, "display" for big prices and headings.
@@ -55,42 +79,87 @@ DEFAULT_PRESET = "royal_gold"
 APP_FONT_DIR = FONT_DIR / "app"
 FONT_BODY_WEIGHTS = (400, 500, 600, 700, 800)
 FONT_DISPLAY_WEIGHTS = (500, 600, 700)
-FONT_PAIRS = {
-    "classic": {"label": "Classic Luxe", "body": "Inter", "body_id": "inter", "display": "Playfair Display", "display_id": "playfair-display",
-                "note": "Clean modern text with elegant serif prices (default)"},
-    "royal": {"label": "Royal Heritage", "body": "Poppins", "body_id": "poppins", "display": "Cinzel", "display_id": "cinzel",
-              "note": "Rounded friendly text with Roman-inscription headings"},
-    "modern": {"label": "Modern Elegant", "body": "Montserrat", "body_id": "montserrat", "display": "Cormorant Garamond", "display_id": "cormorant-garamond",
-               "note": "Bold geometric text with fine couture serif"},
-    "boutique": {"label": "Soft Boutique", "body": "DM Sans", "body_id": "dm-sans", "display": "Lora", "display_id": "lora",
-                 "note": "Light airy text with warm book-style serif"},
+# id -> (family name, available weights, group). Files: backend/fonts/app/<id>-<weight>.ttf (served at /api/fonts/<file>)
+FONT_LIBRARY = {
+    "inter": ("Inter", (400, 500, 600, 700, 800), "Sans"), "poppins": ("Poppins", (400, 500, 600, 700, 800), "Sans"),
+    "montserrat": ("Montserrat", (400, 500, 600, 700, 800), "Sans"), "dm-sans": ("DM Sans", (400, 500, 600, 700, 800), "Sans"),
+    "manrope": ("Manrope", (400, 500, 600, 700, 800), "Sans"), "outfit": ("Outfit", (400, 500, 600, 700, 800), "Sans"),
+    "plus-jakarta-sans": ("Plus Jakarta Sans", (400, 500, 600, 700, 800), "Sans"), "urbanist": ("Urbanist", (400, 500, 600, 700, 800), "Sans"),
+    "jost": ("Jost", (400, 500, 600, 700, 800), "Sans"), "raleway": ("Raleway", (400, 500, 600, 700, 800), "Sans"),
+    "nunito": ("Nunito", (400, 500, 600, 700, 800), "Sans"), "lato": ("Lato", (400, 700, 900), "Sans"),
+    "work-sans": ("Work Sans", (400, 500, 600, 700, 800), "Sans"), "josefin-sans": ("Josefin Sans", (400, 500, 600, 700), "Sans"),
+    "mulish": ("Mulish", (400, 500, 600, 700, 800), "Sans"), "hind": ("Hind", (400, 500, 600, 700), "Sans · Hindi friendly"),
+    "mukta": ("Mukta", (400, 500, 600, 700, 800), "Sans · Hindi friendly"),
+    "playfair-display": ("Playfair Display", (400, 500, 600, 700, 800), "Serif & luxury"), "cinzel": ("Cinzel", (400, 500, 600, 700, 800), "Serif & luxury"),
+    "cormorant-garamond": ("Cormorant Garamond", (400, 500, 600, 700), "Serif & luxury"), "cormorant": ("Cormorant", (400, 500, 600, 700), "Serif & luxury"),
+    "lora": ("Lora", (400, 500, 600, 700), "Serif & luxury"), "bodoni-moda": ("Bodoni Moda", (400, 500, 600, 700, 800), "Serif & luxury"),
+    "eb-garamond": ("EB Garamond", (400, 500, 600, 700, 800), "Serif & luxury"), "libre-baskerville": ("Libre Baskerville", (400, 700), "Serif & luxury"),
+    "philosopher": ("Philosopher", (400, 700), "Serif & luxury"), "marcellus": ("Marcellus", (400,), "Display"),
+    "prata": ("Prata", (400,), "Display"), "dm-serif-display": ("DM Serif Display", (400,), "Display"),
+    "italiana": ("Italiana", (400,), "Display"), "yeseva-one": ("Yeseva One", (400,), "Display"),
+    "gilda-display": ("Gilda Display", (400,), "Display"), "tenor-sans": ("Tenor Sans", (400,), "Display"),
+    "forum": ("Forum", (400,), "Display"), "cinzel-decorative": ("Cinzel Decorative", (400, 700), "Display"),
+    "abril-fatface": ("Abril Fatface", (400,), "Display"),
+}
+FONT_PAIRS = {  # ready pairings (also the old App Studio keys)
+    "classic": ("Classic Luxe", "inter", "playfair-display"), "royal": ("Royal Heritage", "poppins", "cinzel"),
+    "modern": ("Modern Elegant", "montserrat", "cormorant-garamond"), "boutique": ("Soft Boutique", "dm-sans", "lora"),
+    "editorial": ("Fashion Editorial", "jost", "bodoni-moda"), "temple": ("Temple Gold", "mukta", "marcellus"),
+    "minimal": ("Minimal Glass", "manrope", "italiana"), "couture": ("Bold Couture", "urbanist", "abril-fatface"),
+    "heritage": ("Heritage Serif", "lato", "eb-garamond"), "royal_deco": ("Royal Deco", "raleway", "cinzel-decorative"),
 }
 DEFAULT_FONT = "classic"
 
 
+def font_choice(key):
+    """'body|display' (any two library fonts) or a pairing key -> (body_id, display_id)."""
+    key = (key or "").strip()
+    if key in FONT_PAIRS:
+        return FONT_PAIRS[key][1], FONT_PAIRS[key][2]
+    if "|" in key:
+        b, d = key.split("|", 1)
+        if b in FONT_LIBRARY and d in FONT_LIBRARY:
+            return b, d
+    return FONT_PAIRS[DEFAULT_FONT][1], FONT_PAIRS[DEFAULT_FONT][2]
+
+
 def font_key(key):
-    return key if key in FONT_PAIRS else DEFAULT_FONT
+    """Normalised stored value: a pairing key when it matches one, else 'body|display'."""
+    b, d = font_choice(key)
+    for k, (_, pb, pd) in FONT_PAIRS.items():
+        if (pb, pd) == (b, d):
+            return k
+    return f"{b}|{d}"
+
+
+def _nearest(weights, w):
+    return min(weights, key=lambda x: (abs(x - w), -x))
 
 
 def font_catalog():
-    """For the App Studio picker: label, families and the files the browser needs for a live preview."""
-    out = {}
-    for k, f in FONT_PAIRS.items():
-        out[k] = {"label": f["label"], "note": f["note"], "body": f["body"], "display": f["display"],
-                  "files": {**{f"{f['body']}|{w}": f"/api/fonts/{f['body_id']}-{w}.ttf" for w in FONT_BODY_WEIGHTS},
-                            **{f"{f['display']}|{w}": f"/api/fonts/{f['display_id']}-{w}.ttf" for w in FONT_DISPLAY_WEIGHTS}}}
-    return out
+    """For App Studio: every font with its files (browser preview) + the ready pairings."""
+    fonts = {fid: {"name": n, "group": g, "files": {str(w): f"/api/fonts/{fid}-{w}.ttf" for w in ws}} for fid, (n, ws, g) in FONT_LIBRARY.items()}
+    pairs = {k: {"label": lbl, "body": b, "display": d} for k, (lbl, b, d) in FONT_PAIRS.items()}
+    return {"fonts": fonts, "pairs": pairs}
+
+
+def font_families(key):
+    b, d = font_choice(key)
+    return {"body": FONT_LIBRARY[b][0], "display": FONT_LIBRARY[d][0]}
 
 
 def font_files(key, api_base):
-    """App font name -> absolute URL, e.g. {"Poppins-400": "https://.../api/fonts/poppins-400.ttf"}. Empty for the
-    built-in classic pair. The app maps body 400/500/600/700/800 and display 500/600/700 onto its text styles."""
-    key = font_key(key)
-    if key == DEFAULT_FONT:
+    """App font name -> absolute URL, e.g. {"Poppins-400": "https://.../api/fonts/poppins-400.ttf"}. Empty for the built-in
+    classic pair. Missing weights use the nearest file, so every font works for every text style."""
+    b, d = font_choice(key)
+    if (b, d) == (FONT_PAIRS[DEFAULT_FONT][1], FONT_PAIRS[DEFAULT_FONT][2]):
         return {}
-    f, base = FONT_PAIRS[key], (api_base or "").rstrip("/")
-    files = {f"{f['body'].replace(' ', '')}-{w}": f"{base}/api/fonts/{f['body_id']}-{w}.ttf" for w in FONT_BODY_WEIGHTS}
-    files.update({f"{f['display'].replace(' ', '')}-{w}": f"{base}/api/fonts/{f['display_id']}-{w}.ttf" for w in FONT_DISPLAY_WEIGHTS})
+    base = (api_base or "").rstrip("/")
+    files = {}
+    for fid, weights in ((b, FONT_BODY_WEIGHTS), (d, FONT_DISPLAY_WEIGHTS)):
+        name, have, _ = FONT_LIBRARY[fid]
+        for w in weights:
+            files[f"{name.replace(' ', '')}-{w}"] = f"{base}/api/fonts/{fid}-{_nearest(have, w)}.ttf"
     return files
 
 
@@ -216,9 +285,10 @@ def tenant_config(j, api_base, logo_bytes=None, splash_bytes=None):
                   "splashBackground": splash_bg,
                   "backdropColor": custom_backdrop(j, p),
                   "font": font_key(getattr(j, "app_font", "")),
-                  "fontFamilies": {"body": FONT_PAIRS[font_key(getattr(j, "app_font", ""))]["body"],
-                                   "display": FONT_PAIRS[font_key(getattr(j, "app_font", ""))]["display"]},
+                  "fontFamilies": font_families(getattr(j, "app_font", "")),
                   "fontFiles": font_files(getattr(j, "app_font", ""), api_base),
+                  "style": p.get("style", "velvet"),
+                  **({"glass": p["glass"], "defaultScheme": "light"} if p.get("style") == "glass" else {}),
                   "cardRadius": p["cardRadius"]},
         "homeLayout": p["homeLayout"],
         "assets": {"logoUrl": abs_url(j.logo_url, api_base), "splashUrl": abs_url(j.splash_url, api_base),
