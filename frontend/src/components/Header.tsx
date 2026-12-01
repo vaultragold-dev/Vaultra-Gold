@@ -157,8 +157,7 @@ export function HomeHeader({ onLogoPress }: { onSelectMetal?: (metal: "gold" | "
           </Pressable>
         </View>
         <Pressable onPress={onLogoPress} style={styles.centerBrand} testID="header-brand" accessibilityRole="button" accessibilityLabel={`${tenantName || "Home"}, scroll to top`}>
-          <LogoMark size={32} />
-          <Text style={styles.brandCenter} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+          <Text style={styles.brandCenter} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72}>
             {tenantName || "Digital Gold"}
           </Text>
         </Pressable>
@@ -226,8 +225,8 @@ const styles = themed(() => ({
   homeRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   side: { flexDirection: "row", alignItems: "center" },
   sideRight: { justifyContent: "flex-end", gap: 6 },
-  centerBrand: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 },
-  brandCenter: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 17, lineHeight: 22, color: colors.ink, letterSpacing: 0.2 },
+  centerBrand: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
+  brandCenter: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 19, lineHeight: 24, color: colors.ink, letterSpacing: 0.35, textAlign: "center" },
   iconSmall: { width: 34, height: 34 },
   iconSquircle: { width: 42, height: 42 },
   logoMark: { alignItems: "center", justifyContent: "center" },

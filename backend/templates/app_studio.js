@@ -467,23 +467,11 @@ function renderBuildPhoneShell(id, info) {
   const credKey = (d.store_creds_key || cur.store_creds_key || '').trim();
   const ph = info.phonePhase;
   const onCls = (minPh) => ph >= minPh ? 'on' : '';
-  const logoMark = d.logo_url
-    ? `<img src="${esc(d.logo_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:8px">`
-    : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;border-radius:8px">${esc(initials(name || 'G'))}</div>`;
   const iconContent = d.logo_url
     ? `<img src="${esc(d.logo_url)}" style="width:100%;height:100%;object-fit:cover">`
-    : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;font-size:20px;font-weight:800;display:flex;align-items:center;justify-content:center">${esc(initials(name || 'G'))}</div>`;
+    : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#FFFFFF;font-size:20px;font-weight:800;display:flex;align-items:center;justify-content:center">${esc(initials(name || 'G'))}</div>`;
 
-  return `<div class="phone pa-shell" data-build-phone="1" data-tenant="${esc(id)}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:'${studioFont(d).body}',Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
-    <div class="pa-wire ${ph >= 2 ? 'off' : ''}" id="pa-wire"><div class="pa-grid"></div></div>
-    <div class="pa-scan" id="pa-scan" style="${info.isRunning && ph < 8 ? '' : 'display:none'}"></div>
-
-    <!-- Dynamic Island -->
-    <div style="position:absolute;top:6px;left:50%;transform:translateX(-50%);width:74px;height:18px;background:#000;border-radius:20px;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:0 7px">
-      <div style="width:7px;height:7px;border-radius:50%;background:#09090b"></div>
-      <div style="width:5px;height:5px;border-radius:50%;background:#1e1b4b;opacity:0.7"></div>
-    </div>
-
+  const innerUi = applyPreviewTone(`
     <!-- Status Bar -->
     <div style="display:flex;justify-content:space-between;align-items:center;color:rgba(255,255,255,0.92);font-size:9px;font-weight:700;padding:8px 14px 4px;z-index:15;position:relative">
       <span>9:41</span>
@@ -504,14 +492,13 @@ function renderBuildPhoneShell(id, info) {
     <!-- Body -->
     <div style="flex:1;overflow:hidden;padding:24px 0 54px;display:flex;flex-direction:column;gap:5px;position:relative;z-index:5">
 
-      <!-- Phase 1 & 2: Header Identity & Logo -->
+      <!-- Phase 1 & 2: Header Identity (clean name on Home; logo lives in side menu) -->
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 10px">
         <div style="display:flex;align-items:center;gap:6px;min-width:0">
           <div class="pa-pc ${onCls(2)}" data-min-phase="2" style="width:26px;height:26px;border-radius:9px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;flex-shrink:0">☰</div>
-          <div class="pa-pc ${onCls(2)}" data-min-phase="2" style="width:26px;height:26px;border-radius:9px;box-shadow:0 2px 6px rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.25);overflow:hidden;flex-shrink:0">${logoMark}</div>
           <div class="pa-pc ${onCls(1)}" data-min-phase="1" style="display:flex;flex-direction:column;line-height:1.15;min-width:0">
-            <b style="font-size:11px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:118px"><span id="pa-typed-name">${ph >= 2 ? esc(name) : ''}</span><span class="pa-caret" id="pa-caret" style="${ph >= 2 ? 'display:none' : ''}"></span></b>
-            <span style="font-size:6.5px;color:${th.primary};font-weight:700;letter-spacing:0.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:124px">${esc(d.bundle_id || 'com.vaultra.app')} · v${ver}</span>
+            <b style="font-size:12px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:138px"><span id="pa-typed-name">${ph >= 2 ? esc(name) : ''}</span><span class="pa-caret" id="pa-caret" style="${ph >= 2 ? 'display:none' : ''}"></span></b>
+            <span style="font-size:6.5px;color:${th.primary};font-weight:700;letter-spacing:0.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:142px">${esc(d.bundle_id || 'com.vaultra.app')} · v${ver}</span>
           </div>
         </div>
         <div class="pa-pc ${onCls(2)}" data-min-phase="2" style="display:flex;align-items:center;gap:4px;flex-shrink:0">
@@ -533,7 +520,7 @@ function renderBuildPhoneShell(id, info) {
             <div style="flex:1;background:rgba(0,0,0,0.24);border:1px solid rgba(255,255,255,0.18);border-radius:13px;padding:7px">
               <div style="display:flex;justify-content:space-between;font-size:7px;color:#fff;font-weight:800"><span>GOLD 24K</span><span style="color:#10B981">▲0.8%</span></div>
               <div style="font-size:12px;font-weight:900;color:#fff;margin:4px 0 5px">₹${gPrice}<span style="font-size:7px;opacity:0.75">/g</span></div>
-              <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;border-radius:10px;text-align:center;font-size:7.5px;font-weight:800;padding:3.5px 5px">Buy Gold →</div>
+              <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#FFFFFF;border-radius:10px;text-align:center;font-size:7.5px;font-weight:800;padding:3.5px 5px">Buy Gold →</div>
             </div>
             <div style="flex:1;background:rgba(0,0,0,0.24);border:1px solid rgba(255,255,255,0.18);border-radius:13px;padding:7px">
               <div style="display:flex;justify-content:space-between;font-size:7px;color:#cbd5e1;font-weight:800"><span>SILVER 999</span><span style="color:#10B981">▲1.2%</span></div>
@@ -556,7 +543,7 @@ function renderBuildPhoneShell(id, info) {
       <div class="pa-pc ${onCls(4)}" data-min-phase="4">
         <div style="background:linear-gradient(135deg,rgba(255,255,255,0.13) 0%,rgba(255,255,255,0.05) 100%);border:1px solid rgba(255,255,255,0.24);border-radius:14px;padding:7px 9px;margin:2px 10px;display:flex;align-items:center;justify-content:space-between;color:#fff">
           <div><div style="font-size:6.5px;color:${th.primary};font-weight:800">FESTIVE OFFER</div><div style="font-size:9px;font-weight:800">0% Making on Gold Coins</div></div>
-          <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;border-radius:7px;font-size:7.5px;font-weight:800;padding:3.5px 7px">Explore →</div>
+          <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#FFFFFF;border-radius:7px;font-size:7.5px;font-weight:800;padding:3.5px 7px">Explore →</div>
         </div>
         <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.18);border-radius:14px;padding:7px 9px;margin:2px 10px;font-size:7.5px;color:#fff">
           <div style="display:flex;justify-content:space-between;margin-bottom:4px"><span style="font-weight:800;color:${th.primary}">LIVE KARAT RATES</span><span style="font-size:6.5px;color:#10B981;font-weight:700">● HALLMARKED</span></div>
@@ -578,21 +565,36 @@ function renderBuildPhoneShell(id, info) {
           <div style="flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.2);border-radius:7px;padding:2.5px 0;text-align:center;font-size:7px">₹2,000</div>
           <div style="flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.2);border-radius:7px;padding:2.5px 0;text-align:center;font-size:7px">₹5,000</div>
         </div>
-        <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;border-radius:10px;padding:5px;text-align:center;font-size:8px;font-weight:800">Proceed to Buy →</div>
+        <div style="background:linear-gradient(135deg,${th.primary},${th.secondary});color:#FFFFFF;border-radius:10px;padding:5px;text-align:center;font-size:8px;font-weight:800">Proceed to Buy →</div>
       </div>
     </div>
 
-    <!-- Phase 6: Security Signing Badge + Glass Dock -->
-    <div class="pa-seal pa-pc ${onCls(6)}" data-min-phase="6">
-      <span>🔐 ${info.platform === 'ios' ? 'App Store Signed' : 'Release Keystore Signed'}</span>
-      <span style="font-family:monospace;font-size:7.5px;color:#A7F3D0">${esc(credKey || 'AUTO-KEY')}</span>
-    </div>
+    <!-- Phase 6: Glass Dock -->
     <div class="pa-pc ${onCls(6)}" data-min-phase="6" style="position:absolute;bottom:6px;left:8px;right:8px;height:40px;background:rgba(255,255,255,0.12);backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,0.28);border-radius:24px;display:flex;align-items:center;justify-content:space-around;padding:0 3px;z-index:25">
       <div style="display:flex;flex-direction:column;align-items:center;color:#fff"><span style="font-size:11px">🏠</span><span style="font-size:6px;font-weight:800;color:${th.primary}">Home</span></div>
       <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">🏛️</span><span style="font-size:6px">Vault</span></div>
       <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">💎</span><span style="font-size:6px">Jewels</span></div>
       <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">🔄</span><span style="font-size:6px">SIP</span></div>
       <div style="display:flex;flex-direction:column;align-items:center;color:rgba(255,255,255,0.7)"><span style="font-size:11px">👤</span><span style="font-size:6px">Profile</span></div>
+    </div>
+  `, th);
+
+  return `<div class="phone pa-shell" data-build-phone="1" data-tenant="${esc(id)}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:'${studioFont(d).body}',Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+    <div class="pa-wire ${ph >= 2 ? 'off' : ''}" id="pa-wire"><div class="pa-grid"></div></div>
+    <div class="pa-scan" id="pa-scan" style="${info.isRunning && ph < 8 ? '' : 'display:none'}"></div>
+
+    <!-- Dynamic Island -->
+    <div style="position:absolute;top:6px;left:50%;transform:translateX(-50%);width:74px;height:18px;background:#000;border-radius:20px;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:0 7px">
+      <div style="width:7px;height:7px;border-radius:50%;background:#09090b"></div>
+      <div style="width:5px;height:5px;border-radius:50%;background:#1e1b4b;opacity:0.7"></div>
+    </div>
+
+    ${innerUi}
+
+    <!-- Phase 6: Security Signing Badge -->
+    <div class="pa-seal pa-pc ${onCls(6)}" data-min-phase="6">
+      <span>🔐 ${info.platform === 'ios' ? 'App Store Signed' : 'Release Keystore Signed'}</span>
+      <span style="font-family:monospace;font-size:7.5px;color:#A7F3D0">${esc(credKey || 'AUTO-KEY')}</span>
     </div>
 
     <!-- Phase 7: Compiling Bar -->
@@ -1046,7 +1048,11 @@ function studioFont(d) {
   return { body: (lib[b] || {}).name || 'Inter', display: (lib[x] || {}).name || 'Playfair Display' };
 }
 
-/* Light frosted glass (reference image 1): black text, white translucent cards with bright rims and soft shadows */
+function applyPreviewTone(h, th) {
+  if (th.glassStyle && !th.dark) return lightGlassHtml(h);
+  if (th.glassStyle) return h;
+  return th.inkCustom ? h.replace(/([;"\s])color:#fff(?![0-9a-f])/gi, `$1color:${th.ink}`) : h;
+}
 function lightGlassHtml(h) {
   return h
     .replace(/([;"\s])color:#fff(?![0-9a-f])/gi, '$1color:#1B1A17')
@@ -1173,10 +1179,6 @@ function phone(small) {
   const gPrice = fmt0(goldBuy);
   const sPrice = fmt2(silverBuy);
 
-  const logoMark = d.logo_url
-    ? `<img src="${esc(d.logo_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:8px">`
-    : `<div style="width:100%;height:100%;background:linear-gradient(135deg,${th.primary},${th.secondary});color:#fff;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;border-radius:8px">${esc(initials(name || 'G'))}</div>`;
-
   const homeHtml = `<div class="phone ${small ? 'sm' : ''}" style="width:280px;height:575px;border-radius:38px;border:8px solid #16140F;box-shadow:0 22px 50px rgba(0,0,0,0.45);position:relative;display:flex;flex-direction:column;overflow:hidden;background:${th.bgGradient};font-family:'${fnt.body}',Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
     
     <!-- iPhone Dynamic Island -->
@@ -1199,13 +1201,12 @@ function phone(small) {
     <!-- Scrollable Screen Body (Simulates Live Mobile App Scrolling) -->
     <div class="phone-screen-scroll" style="flex:1;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;-ms-overflow-style:none;padding-bottom:54px;display:flex;flex-direction:column;gap:5px">
       
-      <!-- Top Liquid Glass App Header -->
+      <!-- Top Liquid Glass App Header (clean shop name on Home; logo is in side menu) -->
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 10px 4px;position:relative;z-index:10">
-        <div style="display:flex;align-items:center;gap:6px">
-          <div style="width:26px;height:26px;border-radius:9px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px">☰</div>
-          <div style="width:26px;height:26px;border-radius:9px;box-shadow:0 2px 6px rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.25);overflow:hidden">${logoMark}</div>
-          <div style="display:flex;flex-direction:column;line-height:1.15">
-            <b style="font-size:11px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:96px;${dispFF}">${name}</b>
+        <div style="display:flex;align-items:center;gap:7px;min-width:0">
+          <div style="width:26px;height:26px;border-radius:9px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;flex-shrink:0">☰</div>
+          <div style="display:flex;flex-direction:column;line-height:1.15;min-width:0">
+            <b style="font-size:12px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:128px;${dispFF}">${name}</b>
             <span style="font-size:6.5px;color:${th.primary};font-weight:700;letter-spacing:0.5px">24K 999.0 DIGITAL GOLD</span>
           </div>
         </div>
@@ -1417,10 +1418,7 @@ function phone(small) {
     <!-- iOS Home Indicator -->
     <div style="position:absolute;bottom:2px;left:50%;transform:translateX(-50%);width:70px;height:3px;background:rgba(255,255,255,0.6);border-radius:99px;z-index:30"></div>
   </div>`;
-  if (th.glassStyle && !th.dark) return lightGlassHtml(homeHtml);
-  if (th.glassStyle) return homeHtml;
-  // The jeweller's text colour replaces the default white text everywhere in the preview (as in the app)
-  return th.inkCustom ? homeHtml.replace(/([;"\s])color:#fff(?![0-9a-f])/gi, `$1color:${th.ink}`) : homeHtml;
+  return applyPreviewTone(homeHtml, th);
 }
 
 
