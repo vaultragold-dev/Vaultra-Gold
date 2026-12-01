@@ -3,6 +3,7 @@
 // Auto-adapts (both at build time AND live at runtime) to every white-label jeweller's chosen colours.
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Font from "expo-font";
+import * as SystemUI from "expo-system-ui";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Platform, StyleSheet, type ImageStyle, type TextStyle, type ViewStyle } from "react-native";
 
@@ -477,7 +478,7 @@ function buildGlassPalettes(tt: Partial<TenantTheme>): { light: ThemeColors; dar
     goldHairSoft: rgbaOf(acc, 0.22),
     goldFill: rgbaOf(acc, 0.14),
     rimLight: w(0.85),
-    dockFill: w(0.72),
+    dockFill: Platform.OS === "android" ? w(0.86) : w(0.72),
     glow: rgbaOf(acc, 0.14),
     vignette: "rgba(60,50,30,0.10)",
     bgA: L[0],
@@ -579,7 +580,7 @@ function buildGlassPalettes(tt: Partial<TenantTheme>): { light: ThemeColors; dar
     goldHairSoft: w(0.16),
     goldFill: w(0.12),
     rimLight: w(0.4),
-    dockFill: rgbaOf(D[2], 0.86),
+    dockFill: rgbaOf(D[2], Platform.OS === "android" ? 0.92 : 0.86),
     glow: w(0.08),
     vignette: "rgba(0,0,0,0.22)",
     bgA: D[0],
@@ -761,6 +762,7 @@ const listeners = new Set<() => void>();
 
 function syncLiveColors() {
   Object.assign(colors, currentScheme === "dark" ? palettes.dark : palettes.light);
+  if (Platform.OS !== "web") SystemUI.setBackgroundColorAsync(colors.bgA).catch(() => {});
   themeVersion++;
 }
 

@@ -5,6 +5,36 @@
 //    With an empty tenantId (base app, never published) only the hardening is applied.
 const fs = require("fs");
 const path = require("path");
+const { withAndroidStyles } = require("expo/config-plugins");
+
+/**
+ * Disable Android OS / OEM Force-Dark (Xiaomi HyperOS/MIUI, ColorOS, OneUI) so Light Glass
+ * palettes are never auto-inverted into dark brown + white text when the phone is in System Dark Mode.
+ * Our own in-app Dark Mode (Slate Glass / Velvet) is controlled inside React Native (`ThemeProvider`).
+ */
+function withNoForceDark(cfg) {
+  const normalized = {
+    ...cfg,
+    userInterfaceStyle: "light",
+    android: { ...(cfg.android || {}), userInterfaceStyle: "light" },
+  };
+  return withAndroidStyles(normalized, (c) => {
+    const res = c.modResults.resources || (c.modResults.resources = {});
+    res.$ = { "xmlns:tools": "http://schemas.android.com/tools", ...(res.$ || {}) };
+    const styles = res.style || (res.style = []);
+    let appTheme = styles.find((s) => s.$?.name === "AppTheme");
+    if (!appTheme) {
+      appTheme = { $: { name: "AppTheme", parent: "Theme.AppCompat.Light.NoActionBar" }, item: [] };
+      styles.push(appTheme);
+    } else {
+      appTheme.$.parent = "Theme.AppCompat.Light.NoActionBar";
+      appTheme.item = appTheme.item || [];
+    }
+    appTheme.item = appTheme.item.filter((it) => it.$?.name !== "android:forceDarkAllowed");
+    appTheme.item.push({ $: { name: "android:forceDarkAllowed", "tools:targetApi": "29" }, _: "false" });
+    return c;
+  });
+}
 
 module.exports = ({ config }) => {
   let t = {};
@@ -39,9 +69,9 @@ module.exports = ({ config }) => {
   const common = {
     ...config,
     ios: { ...config.ios, buildNumber, infoPlist },
-    android: { ...config.android, versionCode, usesCleartextTraffic: plainHttp },
+    android: { ...config.android, versionCode, usesCleartextTraffic: plainHttp, userInterfaceStyle: "light" },
   };
-  if (!branded) return common;
+  if (!branded) return withNoForceDark(common);
 
   const asset = (file, fallback) => (fs.existsSync(path.join(__dirname, "tenant-assets", file)) ? `./tenant-assets/${file}` : fallback);
   const bg = (t.theme && t.theme.accentColor) || "#000000";
@@ -76,7 +106,7 @@ module.exports = ({ config }) => {
     return p;
   });
 
-  return {
+  return withNoForceDark({
     ...common,
     name: appName,
     slug: t.slug || common.slug,
@@ -99,5 +129,5 @@ module.exports = ({ config }) => {
     },
     plugins: push ? [...plugins, ["expo-notifications", { color: (t.theme && t.theme.primaryColor) || "#D4AF37" }]] : plugins,
     extra: { ...common.extra, tenant: { tenantId: t.tenantId, appName: t.appName, versionCode, push } },
-  };
+  });
 };
