@@ -4,6 +4,7 @@ import React from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { Glass, LiquidGlass } from "@/src/components/Glass";
+import { GoldFill } from "@/src/components/ui";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, themed } from "@/src/theme";
@@ -44,7 +45,7 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
           <LiquidGlass layer="2deep" radius={20} innerStyle={styles.cardInner}>
             <View style={styles.topRow}>
               <View style={styles.dotLabel}>
-                <View style={[styles.staticDot, { backgroundColor: live ? "#FFFFFF" : colors.mutedLight }]} />
+                <View style={[styles.staticDot, { backgroundColor: live ? colors.success : colors.mutedLight }]} />
                 <Text style={styles.metalTag} testID="gold-rate-source" numberOfLines={1}>
                   GOLD 24K
                 </Text>
@@ -62,7 +63,8 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
             </Text>
 
             <View style={styles.buyPillActive}>
-              <Text style={styles.buyPillText}>{paused ? t("rates_paused") : "Buy Gold →"}</Text>
+              <GoldFill radius={12} />
+              <Text style={[styles.buyPillText, styles.buyPillTextGold]}>{paused ? t("rates_paused") : "Buy Gold →"}</Text>
             </View>
           </LiquidGlass>
         </Pressable>
@@ -76,7 +78,7 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
           <LiquidGlass layer="2deep" radius={20} innerStyle={styles.cardInner}>
             <View style={styles.topRow}>
               <View style={styles.dotLabel}>
-                <View style={[styles.staticDot, { backgroundColor: live ? "#FFFFFF" : colors.mutedLight }]} />
+                <View style={[styles.staticDot, { backgroundColor: live ? colors.success : colors.mutedLight }]} />
                 <Text style={styles.metalTag} numberOfLines={1}>
                   SILVER 999
                 </Text>
@@ -88,7 +90,7 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
               ) : null}
             </View>
 
-            <Text style={styles.price} testID="silver-price-card" numberOfLines={1}>
+            <Text style={[styles.price, { color: colors.silverTone }]} testID="silver-price-card" numberOfLines={1}>
               {price?.silver && price.has_live !== false ? fmtSilver(price.silver.buy) : "—"}
               <Text style={styles.perGram}>/g</Text>
             </Text>
@@ -110,7 +112,7 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
             style={({ pressed }) => [styles.tilePress, pressed && styles.pressed]}
           >
             <Glass layer={active ? "3active" : 3} radius={16} style={styles.tileBox} contentStyle={styles.tileContent}>
-              <Icon size={20} color="#FFFFFF" strokeWidth={1.7} />
+              <Icon size={20} color={colors.gold} strokeWidth={1.7} />
               <Text style={styles.tileLabel} numberOfLines={1}>{label}</Text>
             </Glass>
           </Pressable>
@@ -130,16 +132,15 @@ const styles = themed(() => ({
   topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4 },
   dotLabel: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 },
   staticDot: { width: 5, height: 5, borderRadius: 2.5, opacity: 0.85 },
-  metalTag: { fontFamily: fonts.semibold, fontSize: 10, letterSpacing: 0.8, color: "rgba(255,255,255,0.74)" },
+  metalTag: { fontFamily: fonts.bold, fontSize: 9.5, letterSpacing: 1.5, color: colors.gold },
   trendText: { fontFamily: fonts.bold, fontSize: 10.5, letterSpacing: -0.1, fontVariant: ["tabular-nums"] },
-  price: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.3, color: "#FFFFFF", fontVariant: ["tabular-nums"] },
-  perGram: { fontFamily: fonts.medium, fontSize: 11.5, color: "rgba(255,255,255,0.68)" },
+  price: { fontFamily: fonts.displayBold, fontSize: 23, letterSpacing: -0.3, color: colors.goldBright, fontVariant: ["tabular-nums"] },
+  perGram: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.muted },
   buyPillActive: {
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderRadius: 12,
-    backgroundColor: colors.layer3ActiveFill,
-    borderWidth: 1,
-    borderColor: colors.layer3ActiveBorder,
+    backgroundColor: colors.gold,
+    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -152,10 +153,11 @@ const styles = themed(() => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  buyPillText: { fontFamily: fonts.semibold, fontSize: 11.5, color: "#FFFFFF", letterSpacing: 0.1 },
+  buyPillText: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.ink, letterSpacing: 0.1 },
+  buyPillTextGold: { fontFamily: fonts.bold, color: colors.onGold, letterSpacing: 0.2 },
   tileRow: { flexDirection: "row", gap: 8 },
   tilePress: { flex: 1 },
   tileBox: { height: 66 },
   tileContent: { flexDirection: "column", gap: 5, paddingVertical: 8 },
-  tileLabel: { fontFamily: fonts.semibold, fontSize: 11.5, color: "#FFFFFF", letterSpacing: 0.2 },
+  tileLabel: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.ink, letterSpacing: 0.2 },
 }));

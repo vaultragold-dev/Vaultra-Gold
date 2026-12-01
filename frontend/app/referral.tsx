@@ -168,7 +168,7 @@ export default function ReferralScreen() {
               <Button
                 title={t("share_link")}
                 size="lg"
-                icon={<Share2 size={18} color={colors.onBrandPrimary} />}
+                icon={<Share2 size={18} color={colors.onGold} />}
                 onPress={shareLink}
                 style={{ marginTop: 16 }}
                 testID="referral-share-button"

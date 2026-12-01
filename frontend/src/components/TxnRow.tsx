@@ -25,7 +25,7 @@ export function TxnRow({ t, onPress, dark }: { t: any; onPress?: () => void; dar
   return (
     <Pressable testID={`txn-row-${t.id}`} onPress={onPress} style={[styles.row, { borderBottomColor: dark ? colors.adminBorder : colors.divider }]}>
       <View style={[styles.icon, { backgroundColor: dark ? colors.adminGoldTint : colors.layer3Fill, borderWidth: 1, borderColor: dark ? colors.adminBorder : colors.layer3Border }]}>
-        <Icon size={17} color="#FFFFFF" strokeWidth={1.8} />
+        <Icon size={17} color={colors.gold} strokeWidth={1.8} />
       </View>
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={[styles.title, { color: fg }]} numberOfLines={1}>

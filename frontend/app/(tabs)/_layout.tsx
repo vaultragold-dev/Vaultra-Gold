@@ -15,7 +15,9 @@ function GlassBar() {
       {Platform.OS !== "android" ? (
         <BlurView intensity={20} tint={colors.glassTint as any} style={StyleSheet.absoluteFill} />
       ) : null}
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.layer1FillB }]} />
+      {/* Solid velvet dock: content never shows through, with or without blur (Android has none) */}
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.dockFill }]} />
+      <View pointerEvents="none" style={styles.dockRim} />
     </View>
   );
 }
@@ -26,7 +28,7 @@ function TabIcon({ Icon, focused }: { Icon: any; color: any; focused: boolean })
     <View style={[styles.iconLens, focused && styles.iconLensOn]}>
       <Icon
         size={19}
-        color={focused ? "#FFFFFF" : "rgba(255,255,255,0.68)"}
+        color={focused ? colors.goldBright : colors.mutedLight}
         strokeWidth={focused ? 2.0 : 1.7}
       />
     </View>
@@ -40,8 +42,8 @@ export default function TabLayout() {
       screenOptions={{
         headerShown: false,
         sceneStyle: { backgroundColor: "transparent" },
-        tabBarActiveTintColor: "#FFFFFF",
-        tabBarInactiveTintColor: "rgba(255,255,255,0.64)",
+        tabBarActiveTintColor: colors.goldBright,
+        tabBarInactiveTintColor: colors.mutedLight,
         tabBarLabelStyle: { fontFamily: fonts.semibold, fontSize: 10.5, lineHeight: 13, letterSpacing: 0.3, marginTop: 1 },
         tabBarBackground: () => <GlassBar />,
         tabBarItemStyle: { paddingTop: 4, paddingBottom: 3 },
@@ -76,9 +78,10 @@ const styles = themed(() => ({
     borderRadius: 34,
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: colors.layer1Border,
+    borderColor: colors.goldHair,
     ...(Platform.OS === "web" ? ({ backdropFilter: "blur(22px) saturate(135%)" } as any) : null),
   },
+  dockRim: { position: "absolute", left: 34, right: 34, top: 0, height: 1, backgroundColor: colors.rimLight },
   iconLens: {
     width: 50,
     height: 30,

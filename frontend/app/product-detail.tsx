@@ -1,5 +1,3 @@
-import { Image } from "expo-image";
-import { LinearGradient } from "expo-linear-gradient";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, Check, Coins, Shield, Star, Truck } from "lucide-react-native";
 import React, { useEffect, useState } from "react";
@@ -11,7 +9,7 @@ import { LiquidGlass } from "@/src/components/Glass";
 import { api } from "@/src/api";
 import { IMAGES } from "@/src/assets";
 import { useToast } from "@/src/components/Toast";
-import { RedeemSheet } from "@/src/components/Product";
+import { prettyName, RedeemSheet, ShowcaseImage } from "@/src/components/Product";
 import { Button } from "@/src/components/ui";
 import { grams, inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
@@ -93,7 +91,7 @@ export default function ProductDetailScreen() {
         <Pressable onPress={() => router.back()} style={styles.backBtn} testID="product-back-button">
           <ArrowLeft size={22} color={colors.onSurface} />
         </Pressable>
-        <Text style={styles.headerTitle} numberOfLines={1}>{product.name}</Text>
+        <Text style={styles.headerTitle} numberOfLines={1}>{prettyName(product.name)}</Text>
         <View style={{ width: 44 }} />
       </View>
 
@@ -101,35 +99,22 @@ export default function ProductDetailScreen() {
         {/* Full-bleed 4-side-curved Liquid Glass Image Showcase (no white padding/border) */}
         <View style={styles.heroWrap}>
           <LiquidGlass radius={26} intensity={68} showArc={false} innerStyle={{ padding: 6 }}>
-            <View style={[styles.imageContainer, { height: Math.min(imgW - 44, 380) }]}>
-              <Image
-                source={imgSrc(product.image)}
-                style={StyleSheet.absoluteFill}
-                contentFit="cover"
-                transition={300}
-              />
-              <LinearGradient
-                pointerEvents="none"
-                colors={["transparent", "rgba(0,0,0,0.45)"]}
-                start={{ x: 0.5, y: 0.55 }}
-                end={{ x: 0.5, y: 1 }}
-                style={styles.heroVignette}
-              />
+            <ShowcaseImage source={imgSrc(product.image)} style={[styles.imageContainer, { height: Math.min((imgW - 44) / 0.9, 520) }]}>
               {product.tag ? (
                 <View style={styles.tagBadge}>
-                  <Text style={styles.tagText}>{product.tag}</Text>
+                  <Text style={styles.tagText}>{product.tag.toUpperCase()}</Text>
                 </View>
               ) : null}
               <View style={styles.heroWeight}>
                 <Text style={styles.heroWeightText}>{grams(product.grams, 1)} · {purity}</Text>
               </View>
-            </View>
+            </ShowcaseImage>
           </LiquidGlass>
         </View>
 
         {/* Product Info */}
         <View style={styles.info}>
-          <Text style={styles.productName}>{product.name}</Text>
+          <Text style={styles.productName}>{prettyName(product.name)}</Text>
           <View style={styles.categoryRow}>
             <View style={styles.categoryBadge}>
               <Text style={styles.categoryText}>{product.category.toUpperCase()}</Text>
@@ -209,7 +194,7 @@ export default function ProductDetailScreen() {
             }
             setTarget({ kind: "product", product });
           }}
-          icon={<Coins size={18} color={colors.onBrandPrimary} />}
+          icon={<Coins size={18} color={colors.onGold} />}
           style={{ flex: 1 }}
           testID="product-redeem-button"
         />
@@ -243,19 +228,18 @@ const styles = themed(() => ({
     backgroundColor: colors.surfaceInverse,
     overflow: "hidden",
   },
-  heroVignette: { position: "absolute", left: 0, right: 0, bottom: 0, height: "38%" },
   tagBadge: {
     position: "absolute",
     top: 12,
     left: 12,
-    backgroundColor: "rgba(15,18,28,0.62)",
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(255,243,196,0.35)",
-    borderRadius: radius.pill,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    backgroundColor: "rgba(14,11,10,0.66)",
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderColor: colors.goldHair,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
-  tagText: { fontFamily: fonts.bold, fontSize: 11, color: colors.goldSheen, letterSpacing: 0.5 },
+  tagText: { fontFamily: fonts.bold, fontSize: 10, color: colors.goldBright, letterSpacing: 1.4 },
   heroWeight: {
     position: "absolute",
     bottom: 12,
@@ -265,7 +249,7 @@ const styles = themed(() => ({
     paddingHorizontal: 10,
     paddingVertical: 4,
   },
-  heroWeightText: { fontFamily: fonts.bold, fontSize: 11, color: "#FFFFFF", letterSpacing: 0.2 },
+  heroWeightText: { fontFamily: fonts.bold, fontSize: 11, color: colors.ink, letterSpacing: 0.2 },
   info: { paddingHorizontal: 16 },
   productName: { fontFamily: fonts.displayBold, fontSize: 26, letterSpacing: -0.3, color: colors.onSurface, marginBottom: 8 },
   categoryRow: { flexDirection: "row", gap: 8, marginBottom: 16 },

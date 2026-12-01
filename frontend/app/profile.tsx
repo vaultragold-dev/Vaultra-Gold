@@ -156,7 +156,7 @@ export default function Profile() {
           <LogoMark size={64} />
           <Text style={styles.guestTitle}>Welcome to {tenantName || "Digital Gold"}</Text>
           <Text style={styles.guestSub}>Sign in or create an account to buy, sell and store 24K gold securely.</Text>
-          <Button title="Log in or Sign up" size="lg" onPress={() => router.push("/login")} style={{ alignSelf: "stretch", marginTop: 24 }} testID="profile-signin-button" icon={<User size={18} color={colors.onBrandPrimary} />} />
+          <Button title="Log in or Sign up" size="lg" onPress={() => router.push("/login")} style={{ alignSelf: "stretch", marginTop: 24 }} testID="profile-signin-button" icon={<User size={18} color={colors.onGold} />} />
           <Text style={styles.guestHint}>By continuing, you agree to our Terms of Use and Privacy Policy</Text>
         </View>
       </View>
@@ -260,7 +260,7 @@ export default function Profile() {
                   {photoBlocked ? <Button title="Open Settings" size="sm" variant="gold" onPress={() => Linking.openSettings()} testID="kyc-photo-settings" /> : null}
                 </View>
               </View>
-              <Button title="Submit KYC" loading={busy} disabled={busy} onPress={submitKyc} style={{ marginTop: 16 }} testID="kyc-submit-button" icon={<ShieldCheck size={18} color={colors.onBrandPrimary} />} />
+              <Button title="Submit KYC" loading={busy} disabled={busy} onPress={submitKyc} style={{ marginTop: 16 }} testID="kyc-submit-button" icon={<ShieldCheck size={18} color={colors.onGold} />} />
             </>
           )}
         </Card>

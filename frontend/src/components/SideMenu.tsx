@@ -70,7 +70,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
             <Text style={[styles.hint, it.hint === t("verified") && { color: colors.success }]}>· {it.hint}</Text>
           ) : null}
         </View>
-        <Icon size={18} color="#FFFFFF" strokeWidth={1.7} />
+        <Icon size={18} color={colors.gold} strokeWidth={1.7} />
       </Pressable>
     );
   };
@@ -114,7 +114,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
               <Text style={styles.brandSub}>Official Store App</Text>
             </View>
             <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8} testID="side-menu-close">
-              <X size={18} color="#FFFFFF" strokeWidth={1.9} />
+              <X size={18} color={colors.gold} strokeWidth={1.9} />
             </Pressable>
           </View>
 
@@ -129,7 +129,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
             {/* Standalone Pill Card 1: Profile / Welcome */}
             <Pressable style={({ pressed }) => [styles.groupCard, styles.profileRow, pressed && styles.rowPressed]} onPress={() => go(token ? "/profile" : "/login")} testID="side-menu-profile">
               <View style={styles.avatar}>
-                {token ? <Text style={styles.avatarText}>{initials}</Text> : <LogIn size={18} color="#FFFFFF" strokeWidth={1.8} />}
+                {token ? <Text style={styles.avatarText}>{initials}</Text> : <LogIn size={18} color={colors.gold} strokeWidth={1.8} />}
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.profileName} numberOfLines={1}>{token ? name : "Welcome"}</Text>
@@ -138,7 +138,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                   <Text style={styles.walletId}>ID: {user.wallet_id}</Text>
                 ) : null}
               </View>
-              <ChevronRight size={18} color="#FFFFFF" strokeWidth={1.8} />
+              <ChevronRight size={18} color={colors.gold} strokeWidth={1.8} />
             </Pressable>
 
             {/* Standalone Pill Card 2: Store Switcher (like SharePlay pill in reference photo) */}
@@ -149,7 +149,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                     <Text style={styles.storeLabel}>YOUR JEWELLER</Text>
                     <Text style={styles.storeName} numberOfLines={1}>{tenantName || "Choose jeweller"}</Text>
                   </View>
-                  {pickOpen ? <ChevronUp size={18} color="#FFFFFF" strokeWidth={1.8} /> : <ChevronDown size={18} color="#FFFFFF" strokeWidth={1.8} />}
+                  {pickOpen ? <ChevronUp size={18} color={colors.gold} strokeWidth={1.8} /> : <ChevronDown size={18} color={colors.gold} strokeWidth={1.8} />}
                 </Pressable>
                 {pickOpen
                   ? stores.map(([id, storeTitle]) => (
@@ -191,7 +191,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                   <Text style={styles.rowLabel}>{t("dark_mode")}</Text>
                   <Text style={[styles.hint, { color: scheme === "dark" ? colors.success : colors.muted }]}>· {scheme === "dark" ? t("on") : t("off")}</Text>
                 </View>
-                {scheme === "dark" ? <Sun size={18} color="#FFFFFF" strokeWidth={1.7} /> : <Moon size={18} color="#FFFFFF" strokeWidth={1.7} />}
+                {scheme === "dark" ? <Sun size={18} color={colors.gold} strokeWidth={1.7} /> : <Moon size={18} color={colors.gold} strokeWidth={1.7} />}
               </Pressable>
 
               <Pressable onPress={() => setLangOpen((v) => !v)} style={({ pressed }) => [styles.groupRow, styles.rowDiv, pressed && styles.rowPressed]} testID="side-menu-language">
@@ -199,7 +199,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                   <Text style={styles.rowLabel}>{t("language")}</Text>
                   <Text style={[styles.hint, { color: "rgba(255,255,255,0.78)" }]}>· {LANGUAGES.find((l) => l.code === lang)?.native}</Text>
                 </View>
-                <Languages size={18} color="#FFFFFF" strokeWidth={1.7} />
+                <Languages size={18} color={colors.gold} strokeWidth={1.7} />
               </Pressable>
               {langOpen
                 ? LANGUAGES.map((l) => (
@@ -217,7 +217,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
 
               <Pressable onPress={() => go("/faq")} style={({ pressed }) => [styles.groupRow, styles.rowDiv, pressed && styles.rowPressed]} testID="side-menu-faq">
                 <Text style={styles.rowLabel}>{t("help")}</Text>
-                <HelpCircle size={18} color="#FFFFFF" strokeWidth={1.7} />
+                <HelpCircle size={18} color={colors.gold} strokeWidth={1.7} />
               </Pressable>
             </View>
 
@@ -235,7 +235,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                 <Pressable onPress={() => Linking.openURL(`tel:${tenantPhone}`)} style={{ alignItems: "center" }} testID="side-menu-contact">
                   <Text style={styles.footMuted}>For any query contact on</Text>
                   <View style={styles.phoneRow}>
-                    <Phone size={13} color="#FFFFFF" />
+                    <Phone size={13} color={colors.gold} />
                     <Text style={styles.footPhone}>{maskPhone(tenantPhone)}</Text>
                   </View>
                 </Pressable>
@@ -275,7 +275,7 @@ const styles = themed(() => ({
     paddingHorizontal: 14,
     marginBottom: 12,
   },
-  brandName: { fontFamily: fonts.displayBold, fontSize: 18, color: "#FFFFFF" },
+  brandName: { fontFamily: fonts.displayBold, fontSize: 18, color: colors.ink },
   brandSub: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.2, textTransform: "uppercase", color: colors.muted },
   closeBtn: {
     width: 34,
@@ -310,8 +310,8 @@ const styles = themed(() => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarText: { fontFamily: fonts.displayBold, fontSize: 17, color: "#FFFFFF", letterSpacing: 0.4 },
-  profileName: { fontFamily: fonts.displayBold, fontSize: 16, color: "#FFFFFF" },
+  avatarText: { fontFamily: fonts.displayBold, fontSize: 17, color: colors.ink, letterSpacing: 0.4 },
+  profileName: { fontFamily: fonts.displayBold, fontSize: 16, color: colors.ink },
   profilePhone: { fontFamily: fonts.regular, fontSize: 12, color: "rgba(255,255,255,0.78)", marginTop: 1 },
   walletId: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.goldSheen, marginTop: 2 },
   groupRow: {
@@ -324,14 +324,14 @@ const styles = themed(() => ({
   },
   rowDiv: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.menuGroupDivider },
   rowPressed: { backgroundColor: "rgba(255,255,255,0.14)" },
-  rowLabel: { fontFamily: fonts.medium, fontSize: 14.5, color: "#FFFFFF" },
+  rowLabel: { fontFamily: fonts.medium, fontSize: 14.5, color: colors.ink },
   hint: { fontFamily: fonts.semibold, fontSize: 11, color: colors.warning },
   storeLabel: { fontFamily: fonts.semibold, fontSize: 9.5, letterSpacing: 1.1, color: "rgba(255,255,255,0.68)" },
-  storeName: { fontFamily: fonts.semibold, fontSize: 14, color: "#FFFFFF", marginTop: 1 },
+  storeName: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink, marginTop: 1 },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider, paddingTop: 12, marginTop: "auto", alignItems: "center", gap: 6 },
   footMuted: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
   phoneRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
-  footPhone: { fontFamily: fonts.semibold, fontSize: 14, color: "#FFFFFF", letterSpacing: 0.3 },
+  footPhone: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink, letterSpacing: 0.3 },
   powered: { fontFamily: fonts.regular, fontSize: 11, color: colors.muted },
-  poweredBrand: { fontFamily: fonts.bold, color: "#FFFFFF" },
+  poweredBrand: { fontFamily: fonts.bold, color: colors.ink },
 }));

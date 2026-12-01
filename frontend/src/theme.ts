@@ -154,6 +154,20 @@ const BASE_LIGHT = {
   luminousPillBg: "rgba(255,255,255,0.15)",
   luminousPillText: "#FFFFFF",
 
+  // ── Royal palette: champagne-gold accents, ivory text, velvet dock (auto-derived per tenant in applyRoyal) ──
+  ink: "#FBF6EA",
+  gold: "#D9BC7A",
+  goldBright: "#F1DDA8",
+  goldDeep: "#A98743",
+  onGold: "#2A1810",
+  goldHair: "rgba(217,188,122,0.34)",
+  goldHairSoft: "rgba(217,188,122,0.18)",
+  goldFill: "rgba(217,188,122,0.14)",
+  rimLight: "rgba(241,221,168,0.42)",
+  dockFill: "rgba(28,16,14,0.94)",
+  glow: "rgba(217,188,122,0.16)",
+  vignette: "rgba(0,0,0,0.30)",
+
   // Default Royal Gold warm satin backdrop (auto-overridden per tenant theme)
   bgA: "#4B4338",
   bgB: "#38322B",
@@ -228,6 +242,80 @@ function hasBrandChroma(hex?: string): boolean {
   return spread >= 30 && s >= 0.18 && l > 0.06 && l < 0.88;
 }
 
+const isGoldHue = (h: number) => h >= 28 && h <= 66;
+
+/**
+ * Royal finish shared by every palette: the jeweller's own gold tone (or champagne when the theme has none)
+ * becomes the accent for hairlines, icons, numerals and the main button; text turns warm ivory.
+ * Nothing here depends on blur, so Android and iPhone look the same.
+ */
+function applyRoyal(p: ThemeColors, tt: Partial<TenantTheme> | null | undefined, brandHue: number, brandSat: number, dark: boolean) {
+  let gh = 42;
+  let gs = 0.52;
+  for (const cand of [tt?.secondaryColor, tt?.primaryColor, tt?.accentColor]) {
+    if (!cand || !cand.startsWith("#")) continue;
+    const [ch, cs, cl] = rgbToHsl(...parseHex(cand));
+    if (isGoldHue(ch) && cs >= 0.2 && cl > 0.2 && cl < 0.85) {
+      gh = ch;
+      gs = Math.min(0.62, Math.max(0.52, cs * 1.15));
+      break;
+    }
+  }
+  const [gr, gg, gb] = hslToRgb(gh, gs, 0.62);
+  const [br, bg, bb] = hslToRgb(gh, Math.min(0.72, gs * 1.22), 0.74);
+  const g = (a: number) => `rgba(${gr},${gg},${gb},${a})`;
+  const [dr, dg, db] = hslToRgb(brandHue, Math.min(0.45, brandSat), dark ? 0.055 : 0.075);
+  Object.assign(p, {
+    ink: "#FBF6EA",
+    onSurface: "#FBF6EA",
+    inkSoft: "#FBF6EA",
+    muted: "rgba(251,246,234,0.70)",
+    mutedLight: "rgba(251,246,234,0.50)",
+    gold: toHex(gr, gg, gb),
+    goldBright: toHex(br, bg, bb),
+    goldDeep: hslToHex(gh, gs, 0.42),
+    onGold: hslToHex(brandHue, Math.min(0.5, Math.max(0.2, brandSat)), 0.11),
+    goldHair: g(0.34),
+    goldHairSoft: g(0.18),
+    goldFill: g(0.14),
+    rimLight: `rgba(${br},${bg},${bb},0.42)`,
+    glow: g(dark ? 0.11 : 0.15),
+    dockFill: `rgba(${dr},${dg},${db},0.94)`,
+    // accent icons and links across the app (were a white-pink tint of the brand colour)
+    brandSecondary: toHex(gr, gg, gb),
+    brandDeep: toHex(br, bg, bb),
+    goldSheen: toHex(br, bg, bb),
+    goldHairline: g(0.34),
+
+    border: g(0.24),
+    borderStrong: g(0.42),
+    divider: g(0.15),
+
+    layer1FillA: "rgba(255,255,255,0.06)",
+    layer1FillB: "rgba(255,255,255,0.04)",
+    layer1Border: g(0.30),
+    layer2FillA: "rgba(255,255,255,0.07)",
+    layer2FillB: "rgba(255,255,255,0.05)",
+    layer2Border: g(0.20),
+    layer2DeepFill: "rgba(0,0,0,0.20)",
+    layer2DeepBorder: g(0.18),
+    layer3Fill: "rgba(255,255,255,0.04)",
+    layer3Border: g(0.26),
+    layer3ActiveFill: g(0.16),
+    layer3ActiveBorder: g(0.62),
+
+    menuDrawerBorder: g(0.34),
+    menuGroupFill: "rgba(255,255,255,0.07)",
+    menuGroupBorder: g(0.22),
+    menuGroupDivider: g(0.14),
+    notifPillBorder: g(0.36),
+    glassBorder: g(0.30),
+    glassCardBorder: g(0.20),
+    liquidDivider: g(0.15),
+    liquidSilverDivider: g(0.15),
+  });
+}
+
 /**
  * Derive rich dark-satin theme-tinted palettes from ANY jeweller's theme colours:
  *  - MVZA Jewels (brand `#711c30`) -> Wine / Dark Maroon satin (`#58202D -> #411721 -> #2A0F15`)
@@ -236,6 +324,9 @@ function hasBrandChroma(hex?: string): boolean {
  *  - Rose Gold (`#B76E79`) -> Deep Rose satin (`#492C31 -> #362124 -> #231517`)
  *  - Royal Gold (`#D4AF37`) -> Warm Champagne-Charcoal satin (`#4D4633 -> #3A3627 -> #28251B`)
  */
+/** Velvet backdrop: lightness at the top / middle / bottom of the screen and how much of the brand colour is kept. */
+const BACKDROP = { top: 0.255, mid: 0.165, bottom: 0.08, sat: 0.94 };
+
 function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: ThemeColors; dark: ThemeColors } {
   const l: ThemeColors = { ...BASE_LIGHT };
   const d: ThemeColors = {
@@ -256,7 +347,6 @@ function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: Th
     const brandBg = tt.splashBackground || tt.adaptiveIconBackground || "";
 
     // Priority: non-gold primaryColor -> non-gold secondaryColor -> splash/icon brand colour -> chromatic accent
-    const isGoldHue = (h: number) => h >= 28 && h <= 66;
     const [ph, ps] = rgbToHsl(...parseHex(pri));
     let hueHex = pri;
     if (isGoldHue(ph) || ps < 0.14) {
@@ -291,9 +381,10 @@ function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: Th
     const satLight = neutral ? 0.03 : goldLike ? Math.min(0.20, Math.max(0.11, s * 0.32)) : Math.min(0.50, Math.max(0.18, s * 0.78));
     const satDark = goldLike ? Math.min(0.16, satLight * 0.8) : Math.min(0.42, satLight * 0.88);
 
-    const bgA = hslToHex(h, satLight, goldLike ? 0.25 : 0.23);
-    const bgB = hslToHex(h, satLight, goldLike ? 0.19 : 0.17);
-    const bgC = hslToHex(h, satLight, goldLike ? 0.13 : 0.11);
+    const satVelvet = satLight * (goldLike ? 1 : BACKDROP.sat);
+    const bgA = hslToHex(h, satVelvet, BACKDROP.top);
+    const bgB = hslToHex(h, satVelvet, BACKDROP.mid);
+    const bgC = hslToHex(h, satVelvet, BACKDROP.bottom);
 
     const dBgA = hslToHex(h, satDark, 0.15);
     const dBgB = hslToHex(h, satDark, 0.10);
@@ -337,6 +428,11 @@ function buildPalettes(tt: Partial<TenantTheme> | null | undefined): { light: Th
       notifPillFallback: dNotifPillFallback,
       menuDrawerFallback: dNotifPillFallback,
     });
+    applyRoyal(l, tt, h, satVelvet, false);
+    applyRoyal(d, tt, h, satDark, true);
+  } else {
+    applyRoyal(l, tt, 34, 0.14, false);
+    applyRoyal(d, tt, 34, 0.10, true);
   }
 
   // The jeweller's text colour (App Studio). Only light shades are used: dark text would vanish on the velvet backdrop.

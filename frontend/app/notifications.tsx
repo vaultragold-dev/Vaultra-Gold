@@ -160,7 +160,7 @@ const styles = themed(() => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  notifTitle: { fontFamily: fonts.bold, fontSize: 15, color: "#FFFFFF" },
+  notifTitle: { fontFamily: fonts.bold, fontSize: 15, color: colors.ink },
   notifMsg: { fontFamily: fonts.regular, fontSize: 13, color: "rgba(255,255,255,0.82)", marginTop: 2 },
   notifTime: { fontFamily: fonts.medium, fontSize: 11, color: colors.muted, marginTop: 6 },
   unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.brandPrimary, marginTop: 6 },

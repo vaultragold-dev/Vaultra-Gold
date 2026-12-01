@@ -70,7 +70,7 @@ export default function VaultScreen() {
         <ScreenHeader title="Vault & Ledger" showBack />
         <View style={styles.center} testID="vault-signed-out">
           <View style={styles.emptyIcon}>
-            <Lock size={32} color={colors.brandSecondary} />
+            <Lock size={32} color={colors.gold} />
           </View>
           <Text style={styles.emptyTitle}>Your secure gold vault</Text>
           <Text style={styles.emptySub}>Sign in to view holdings, passbook and redeem physical gold.</Text>
@@ -118,7 +118,7 @@ export default function VaultScreen() {
         >
           <LiquidGlass layer="2deep" radius={22} showArc={false} innerStyle={styles.portfolio}>
             <View style={styles.pHead}>
-              <VaultIcon size={16} color="#FFFFFF" strokeWidth={1.8} />
+              <VaultIcon size={16} color={colors.gold} strokeWidth={1.8} />
               <Text style={styles.pLabel}>VAULT HOLDINGS</Text>
               {u?.wallet_id ? (
                 <View style={styles.walletPill}>
@@ -163,7 +163,7 @@ export default function VaultScreen() {
             ].map(({ id, label, Icon, active, onPress }) => (
               <Pressable key={id} testID={`vault-action-${id}`} onPress={onPress} style={({ pressed }) => [styles.action, pressed && { transform: [{ scale: 0.96 }] }]}>
                 <Glass layer={active ? "3active" : 3} radius={16} style={styles.actionGlass} contentStyle={styles.actionContent}>
-                  <Icon size={19} color="#FFFFFF" strokeWidth={1.7} />
+                  <Icon size={19} color={colors.gold} strokeWidth={1.7} />
                   <Text style={styles.actionText} numberOfLines={1}>{label}</Text>
                 </Glass>
               </Pressable>
@@ -270,7 +270,7 @@ function InvoiceSheet({ t, onClose }: { t: any; onClose: () => void }) {
           <Row label="GST (3%)" value={inr(t.gst)} />
           <Row label={t.type === "redemption" ? "Making charges" : "Total"} value={inr(t.total)} bold />
           {t.note ? <Text style={[styles.emptySub, { marginTop: 8 }]}>{t.note}</Text> : null}
-          <Button title={t.invoice_url ? "Download Invoice (PDF)" : "Download / Share Invoice"} icon={<Download size={18} color={colors.onBrandPrimary} />} onPress={openPdf} style={{ marginTop: 16 }} testID="invoice-share-button" />
+          <Button title={t.invoice_url ? "Download Invoice (PDF)" : "Download / Share Invoice"} icon={<Download size={18} color={colors.onGold} />} onPress={openPdf} style={{ marginTop: 16 }} testID="invoice-share-button" />
         </View>
       ) : null}
     </Sheet>
@@ -288,23 +288,23 @@ const styles = themed(() => ({
   pHead: { flexDirection: "row", alignItems: "center", gap: 6 },
   pLabel: { fontFamily: fonts.bold, fontSize: 10, color: colors.muted, letterSpacing: 1.5 },
   walletPill: { marginLeft: "auto", backgroundColor: colors.layer3Fill, borderWidth: 1, borderColor: colors.layer3Border, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 },
-  walletPillText: { fontFamily: fonts.semibold, fontSize: 10.5, color: "#FFFFFF" },
-  pGrams: { fontFamily: fonts.displayBold, fontSize: 38, color: "#FFFFFF", letterSpacing: -0.4, marginTop: 8 },
-  pValue: { fontFamily: fonts.displayBold, fontSize: 19, color: "#FFFFFF", marginTop: 2 },
+  walletPillText: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.ink },
+  pGrams: { fontFamily: fonts.displayBold, fontSize: 40, color: colors.goldBright, letterSpacing: -0.4, marginTop: 8 },
+  pValue: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.ink, marginTop: 2 },
   pValueSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
   pStats: { flexDirection: "row", marginTop: 16, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider },
   pStatLabel: { fontFamily: fonts.medium, fontSize: 11, color: colors.muted },
-  pStatValue: { fontFamily: fonts.displayBold, fontSize: 15, color: "#FFFFFF", marginTop: 3 },
+  pStatValue: { fontFamily: fonts.displayBold, fontSize: 15, color: colors.ink, marginTop: 3 },
   actions: { flexDirection: "row", gap: 8 },
   action: { flex: 1 },
   actionGlass: { height: 64 },
   actionContent: { flexDirection: "column", gap: 5, paddingVertical: 8 },
-  actionText: { fontFamily: fonts.semibold, fontSize: 11, color: "#FFFFFF" },
+  actionText: { fontFamily: fonts.semibold, fontSize: 11, color: colors.ink },
   pickup: { flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 16, marginTop: 12, padding: 16, borderRadius: 20, backgroundColor: colors.layer2FillB, borderWidth: 1, borderColor: colors.layer2Border },
-  pickupTitle: { fontFamily: fonts.semibold, fontSize: 14, color: "#FFFFFF" },
+  pickupTitle: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink },
   pickupSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
-  pickupOtp: { fontFamily: fonts.displayBold, fontSize: 19, letterSpacing: 2, color: "#FFFFFF" },
-  passTitle: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.2, color: "#FFFFFF", marginHorizontal: 16, marginTop: 22, marginBottom: 4 },
+  pickupOtp: { fontFamily: fonts.displayBold, fontSize: 19, letterSpacing: 2, color: colors.ink },
+  passTitle: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.2, color: colors.ink, marginHorizontal: 16, marginTop: 22, marginBottom: 4 },
   passbook: { marginHorizontal: 16, backgroundColor: colors.layer2FillB, borderRadius: 22, borderWidth: 1, borderColor: colors.layer2Border, paddingHorizontal: 16 },
   coinGrid: { flexDirection: "row", gap: 8, marginVertical: 16 },
   coin: { flex: 1, alignItems: "center", gap: 8, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },

@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { LinearGradient } from "expo-linear-gradient";
 import React from "react";
 import {
   ActivityIndicator,
@@ -24,6 +25,27 @@ export function T({ style, weight = "regular", ...p }: React.ComponentProps<type
   return <Text {...p} style={[{ fontFamily: fonts[weight], color: colors.onSurface }, style]} />;
 }
 
+/** Polished-gold surface for the one main action on a screen (fills its parent; parent needs overflow hidden). */
+export function GoldFill({ radius: r = 16 }: { radius?: number }) {
+  return (
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: r, overflow: "hidden" }]}>
+      <LinearGradient colors={[colors.goldBright, colors.gold, colors.goldDeep]} locations={[0, 0.45, 1]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+      <LinearGradient colors={["rgba(255,255,255,0.38)", "rgba(255,255,255,0)"]} start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }} style={styles.goldSheen} />
+    </View>
+  );
+}
+
+/** Small flourish under a heading: hairline - diamond - hairline. */
+export function Ornament({ align = "left", style }: { align?: "left" | "center"; style?: StyleProp<ViewStyle> }) {
+  return (
+    <View style={[styles.ornament, align === "center" && { alignSelf: "center" }, style]}>
+      <View style={styles.ornLine} />
+      <View style={styles.ornDiamond} />
+      <View style={styles.ornLine} />
+    </View>
+  );
+}
+
 type BtnProps = PressableProps & {
   title: string;
   variant?: "gold" | "dark" | "outline" | "ghost" | "danger" | "success" | "adminOutline";
@@ -47,17 +69,19 @@ export function Button({ title, variant = "gold", loading, icon, style, textStyl
       }}
       style={({ pressed }) => [
         styles.btn,
-        { height: h, backgroundColor: v.bg, borderColor: v.border, opacity: disabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.98 : 1 }] },
+        { height: h, backgroundColor: v.bg, borderColor: v.border, opacity: disabled ? 0.45 : pressed && variant === "gold" ? 0.88 : 1, transform: [{ scale: pressed ? 0.98 : 1 }] },
         pressed && v.pressed ? { backgroundColor: v.pressed } : null,
         style,
+        variant === "gold" ? { overflow: "hidden" } : null,
       ]}
     >
+      {variant === "gold" ? <GoldFill radius={15} /> : null}
       {loading ? (
         <ActivityIndicator color={v.fg} />
       ) : (
         <>
-          {icon}
-          <Text style={[styles.btnText, { color: v.fg, fontSize: size === "lg" ? 16 : size === "sm" ? 13 : 15 }, textStyle]}>{title}</Text>
+          {icon ? <View>{icon}</View> : null}
+          <Text style={[styles.btnText, { color: v.fg, fontSize: size === "lg" ? 16 : size === "sm" ? 13 : 15 }, variant === "gold" && styles.btnTextGold, textStyle]}>{title}</Text>
         </>
       )}
     </Pressable>
@@ -65,12 +89,12 @@ export function Button({ title, variant = "gold", loading, icon, style, textStyl
 }
 
 const BTN = (): Record<string, { bg: string; fg: string; border: string; pressed?: string }> => ({
-  gold: { bg: colors.layer3ActiveFill, fg: "#FFFFFF", border: colors.layer3ActiveBorder, pressed: "rgba(255,255,255,0.24)" },
-  dark: { bg: colors.layer3ActiveFill, fg: "#FFFFFF", border: colors.layer3ActiveBorder, pressed: "rgba(255,255,255,0.24)" },
-  outline: { bg: colors.layer3Fill, fg: "#FFFFFF", border: colors.layer3Border, pressed: colors.layer3ActiveFill },
-  ghost: { bg: "transparent", fg: "#FFFFFF", border: "transparent" },
-  danger: { bg: "rgba(225,29,72,0.78)", fg: "#FFFFFF", border: "rgba(253,164,175,0.6)" },
-  success: { bg: "rgba(16,185,129,0.72)", fg: "#FFFFFF", border: "rgba(110,231,183,0.6)" },
+  gold: { bg: colors.gold, fg: colors.onGold, border: colors.goldBright },
+  dark: { bg: colors.layer3ActiveFill, fg: colors.goldBright, border: colors.layer3ActiveBorder, pressed: colors.goldHair },
+  outline: { bg: colors.layer3Fill, fg: colors.ink, border: colors.layer3Border, pressed: colors.layer3ActiveFill },
+  ghost: { bg: "transparent", fg: colors.goldBright, border: "transparent" },
+  danger: { bg: "rgba(225,29,72,0.78)", fg: colors.ink, border: "rgba(253,164,175,0.6)" },
+  success: { bg: "rgba(16,185,129,0.72)", fg: colors.ink, border: "rgba(110,231,183,0.6)" },
   adminOutline: { bg: colors.adminSurfaceSecondary, fg: colors.adminOnSurface, border: colors.adminBorder },
 });
 
@@ -129,7 +153,7 @@ export function Chip({
   dark?: boolean;
 }) {
   const bg = dark ? (selected ? colors.adminGoldTint : colors.adminSurfaceSecondary) : selected ? colors.layer3ActiveFill : colors.layer3Fill;
-  const fg = dark ? (selected ? colors.brandPrimary : colors.adminOnSurfaceTertiary) : "#FFFFFF";
+  const fg = dark ? (selected ? colors.brandPrimary : colors.adminOnSurfaceTertiary) : colors.ink;
   const bc = dark ? (selected ? colors.brandPrimary : colors.adminBorder) : selected ? colors.layer3ActiveBorder : colors.layer3Border;
   return (
     <Pressable
@@ -236,6 +260,11 @@ const styles = themed(() => ({
     paddingHorizontal: 16,
   },
   btnText: { fontFamily: fonts.semibold, letterSpacing: -0.2 },
+  btnTextGold: { fontFamily: fonts.bold, letterSpacing: 0.2 },
+  goldSheen: { position: "absolute", left: 0, right: 0, top: 0, height: "52%" },
+  ornament: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 7, alignSelf: "flex-start" },
+  ornLine: { width: 20, height: StyleSheet.hairlineWidth * 2, backgroundColor: colors.goldHair },
+  ornDiamond: { width: 5, height: 5, backgroundColor: colors.gold, transform: [{ rotate: "45deg" }] },
   card: {
     // Layer 2 transparent glass card (9% white, 24% border, elevation: 0 on Android to avoid muddy shadows).
     backgroundColor: colors.layer2FillB,

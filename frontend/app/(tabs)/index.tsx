@@ -17,6 +17,7 @@ import { KaratRates } from "@/src/components/KaratRates";
 import { PriceAlertBanner, PriceAlertCard } from "@/src/components/PriceAlert";
 import { PriceCards } from "@/src/components/PriceCards";
 import { Product, ProductCard, RedeemSheet } from "@/src/components/Product";
+import { Ornament } from "@/src/components/ui";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
 import { homeLayout, type HomeSection } from "@/src/tenantConfig";
@@ -26,7 +27,7 @@ const CAT_ICONS: Record<string, any> = { CircleDot, Disc3, Gem, Link2, Crown, Di
 
 function CatIcon({ name }: { name: string }) {
   const Icon = CAT_ICONS[name] || Gem;
-  return <Icon size={24} color="#FFFFFF" strokeWidth={1.7} />;
+  return <Icon size={24} color={colors.gold} strokeWidth={1.7} />;
 }
 
 export default function Home() {
@@ -74,7 +75,7 @@ export default function Home() {
               <Text style={styles.sipSub}>{t("sip_sub")}</Text>
             </View>
             <View style={styles.sipArrow}>
-              <ArrowRight size={19} color="#FFFFFF" strokeWidth={1.9} />
+              <ArrowRight size={19} color={colors.gold} strokeWidth={1.9} />
             </View>
           </LiquidGlass>
         </LiquidGlass>
@@ -100,7 +101,10 @@ export default function Home() {
     categories: (
       <>
         <View style={styles.sectionHead}>
-          <Text style={styles.sectionTitle}>{t("shop_by_category")}</Text>
+          <View>
+            <Text style={styles.sectionTitle}>{t("shop_by_category")}</Text>
+            <Ornament />
+          </View>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 16 }}>
           {CATEGORIES.map((c) => (
@@ -124,10 +128,13 @@ export default function Home() {
     trending: (
       <LiquidGlass layer={1} radius={26} style={styles.trendingWrap} innerStyle={styles.trendingInner}>
         <View style={styles.trendingHead}>
-          <Text style={styles.sectionTitle}>{t("trending_jewellery")}</Text>
+          <View>
+            <Text style={styles.sectionTitle}>{t("trending_jewellery")}</Text>
+            <Ornament />
+          </View>
           <Pressable onPress={() => router.push("/jewellery")} style={styles.seeAll} testID="see-all-jewellery">
             <Text style={styles.seeAllText}>{t("see_all")}</Text>
-            <ArrowRight size={14} color="#FFFFFF" strokeWidth={1.8} />
+            <ArrowRight size={14} color={colors.gold} strokeWidth={1.8} />
           </Pressable>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 10, gap: 10, paddingBottom: 4 }}>
@@ -142,22 +149,22 @@ export default function Home() {
         <Pressable onPress={() => router.push("/referral")} testID="home-refer-promo" style={({ pressed }) => [{ marginHorizontal: 16, marginTop: 14 }, pressed && { opacity: 0.92, transform: [{ scale: 0.985 }] }]}>
           <LiquidGlass layer={2} radius={22} innerStyle={styles.referPromo}>
             <View style={styles.referIcon}>
-              <Users size={19} color="#FFFFFF" strokeWidth={1.8} />
+              <Users size={19} color={colors.gold} strokeWidth={1.8} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.referTitle}>{t("refer_title")}</Text>
               <Text style={styles.referSub}>{t("refer_sub")}</Text>
             </View>
-            <ArrowRight size={18} color="#FFFFFF" strokeWidth={1.8} />
+            <ArrowRight size={18} color={colors.gold} strokeWidth={1.8} />
           </LiquidGlass>
         </Pressable>
         <Pressable onPress={() => router.push("/faq")} testID="home-faq-link" style={({ pressed }) => [{ marginHorizontal: 16, marginTop: 10 }, pressed && { opacity: 0.92 }]}>
           <LiquidGlass layer={2} radius={20} innerStyle={styles.faqRow}>
             <View style={styles.faqIcon}>
-              <HelpCircle size={18} color="#FFFFFF" strokeWidth={1.8} />
+              <HelpCircle size={18} color={colors.gold} strokeWidth={1.8} />
             </View>
             <Text style={styles.faqText}>{t("faq")}</Text>
-            <ArrowRight size={16} color="rgba(255,255,255,0.72)" strokeWidth={1.8} />
+            <ArrowRight size={16} color={colors.gold} strokeWidth={1.8} />
           </LiquidGlass>
         </Pressable>
       </>
@@ -189,13 +196,13 @@ const styles = themed(() => ({
   sectionHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, marginTop: 22, marginBottom: 12 },
   trendingWrap: { marginHorizontal: 16, marginTop: 18 },
   trendingInner: { paddingTop: 12, paddingBottom: 10 },
-  trendingHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, marginBottom: 10 },
-  sectionTitle: { fontFamily: fonts.displayBold, fontSize: 20, letterSpacing: -0.2, color: "#FFFFFF" },
+  trendingHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, marginBottom: 12, marginTop: 2 },
+  sectionTitle: { fontFamily: fonts.displayBold, fontSize: 21, letterSpacing: 0, color: colors.ink },
   seeAll: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 36 },
-  seeAllText: { fontFamily: fonts.semibold, fontSize: 12.5, color: "rgba(255,255,255,0.85)" },
+  seeAllText: { fontFamily: fonts.semibold, fontSize: 12, letterSpacing: 0.6, color: colors.gold, textTransform: "uppercase" },
   cat: { alignItems: "center", width: 74 },
   catImg: { width: 62, height: 62, borderRadius: 18, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
-  catLabel: { fontFamily: fonts.semibold, fontSize: 11.5, color: "#FFFFFF", marginTop: 7 },
+  catLabel: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.ink, marginTop: 7 },
   sipWrap: { marginHorizontal: 16, marginTop: 16 },
   sipOuter: { padding: 8 },
   sipPromo: {
@@ -204,8 +211,8 @@ const styles = themed(() => ({
     alignItems: "center",
     gap: 12,
   },
-  sipEyebrow: { fontFamily: fonts.bold, fontSize: 10, color: colors.muted, letterSpacing: 1.5 },
-  sipTitle: { fontFamily: fonts.displayBold, fontSize: 19, color: "#FFFFFF", letterSpacing: -0.2, marginTop: 3 },
+  sipEyebrow: { fontFamily: fonts.bold, fontSize: 10, color: colors.gold, letterSpacing: 1.8 },
+  sipTitle: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.ink, letterSpacing: -0.2, marginTop: 3 },
   sipSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 4 },
   sipArrow: { width: 42, height: 42, borderRadius: 14, backgroundColor: colors.layer3ActiveFill, borderWidth: 1, borderColor: colors.layer3ActiveBorder, alignItems: "center", justifyContent: "center" },
   referPromo: {
@@ -215,7 +222,7 @@ const styles = themed(() => ({
     padding: 14,
   },
   referIcon: { width: 42, height: 42, borderRadius: 14, backgroundColor: colors.layer3Fill, borderWidth: 1, borderColor: colors.layer3Border, alignItems: "center", justifyContent: "center" },
-  referTitle: { fontFamily: fonts.displayBold, fontSize: 17.5, color: "#FFFFFF" },
+  referTitle: { fontFamily: fonts.displayBold, fontSize: 17.5, color: colors.ink },
   referSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 2 },
   faqRow: {
     flexDirection: "row",
@@ -224,5 +231,5 @@ const styles = themed(() => ({
     padding: 14,
   },
   faqIcon: { width: 38, height: 38, borderRadius: 13, backgroundColor: colors.layer3Fill, borderWidth: 1, borderColor: colors.layer3Border, alignItems: "center", justifyContent: "center" },
-  faqText: { flex: 1, fontFamily: fonts.semibold, fontSize: 14, color: "#FFFFFF" },
+  faqText: { flex: 1, fontFamily: fonts.semibold, fontSize: 14, color: colors.ink },
 }));
