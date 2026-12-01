@@ -455,6 +455,7 @@ function applyInk(p: ThemeColors, hex: string) {
   const [r, g, b] = parseHex(hex);
   const a = (x: number) => `rgba(${r},${g},${b},${x})`;
   Object.assign(p, {
+    ink: hex,
     onSurface: hex,
     onSurfaceSecondary: hex,
     onSurfaceInverse: hex,

@@ -966,10 +966,20 @@ function getPhoneTheme(d, presets) {
   const neutral = !!custom && s < 0.1;
   const goldLike = !neutral && isGoldHue(h);
   const satLight = neutral ? 0.03 : goldLike ? Math.min(0.20, Math.max(0.11, s * 0.32)) : Math.min(0.50, Math.max(0.18, s * 0.78));
-  const bgA = _hslHex(h, satLight, goldLike ? 0.25 : 0.23);
-  const bgB = _hslHex(h, satLight, goldLike ? 0.19 : 0.17);
-  const bgC = _hslHex(h, satLight, goldLike ? 0.13 : 0.11);
+  // royal velvet backdrop (frontend/src/theme.ts BACKDROP)
+  const satVelvet = satLight * (goldLike ? 1 : 0.94);
+  const bgA = _hslHex(h, satVelvet, 0.255);
+  const bgB = _hslHex(h, satVelvet, 0.165);
+  const bgC = _hslHex(h, satVelvet, 0.08);
   const ink = studioInk(d);
+  // champagne-gold accent: the jeweller's own gold tone if one of its colours is gold, else champagne (applyRoyal)
+  let gh = 42, gs = 0.52;
+  for (const cand of [sec, pri, acc]) {
+    if (!cand) continue;
+    const [ch, cs, cl] = _rgbHsl(..._hexRgb(cand));
+    if (isGoldHue(ch) && cs >= 0.2 && cl > 0.2 && cl < 0.85) { gh = ch; gs = Math.min(0.62, Math.max(0.52, cs * 1.15)); break; }
+  }
+  const gold = _hslHex(gh, gs, 0.62), goldBright = _hslHex(gh, Math.min(0.72, gs * 1.22), 0.74);
 
   return {
     ...P,
@@ -979,8 +989,10 @@ function getPhoneTheme(d, presets) {
     customBackdrop: custom,
     bgA, bgB, bgC,
     bgGradient: `linear-gradient(160deg, ${bgA} 0%, ${bgB} 48%, ${bgC} 100%)`,
-    primary: pri,
-    secondary: sec || '#AA820A'
+    // main buttons in the app are champagne gold (royal look)
+    primary: gold,
+    secondary: goldBright,
+    brandPrimary: pri
   };
 }
 
