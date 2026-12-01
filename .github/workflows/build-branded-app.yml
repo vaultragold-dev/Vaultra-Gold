@@ -148,11 +148,14 @@ jobs:
                   data = r.json()
                   j.business_name = data.get("business_name") or j.business_name
                   thm = data.get("theme") or {}
+                  if thm.get("preset"):
+                      j.theme_preset = thm["preset"]
                   j.primary_color = thm.get("primaryColor") or ""
                   j.secondary_color = thm.get("secondaryColor") or ""
                   j.accent_color = thm.get("accentColor") or ""
                   j.background_color = thm.get("backgroundColor") or ""
                   j.text_color = thm.get("textColor") or ""
+                  j.app_font = thm.get("font") or ""
                   si = data.get("storeInfo") or {}
                   j.address = si.get("address") or ""
                   j.city = si.get("city") or j.city

@@ -136,8 +136,8 @@ function HeadIcon({ onPress, testID, label, children, count }: { onPress: () => 
 }
 
 /**
- * Home header (Kalamandir structure, royal look):
- * menu ☰ left · shop logo + name centred (tap = scroll to top) · bag, wishlist, bell right.
+ * Home header:
+ * menu ☰ + shop name on left (tap = scroll to top, logo lives in side menu) · bag, wishlist, bell right.
  */
 export function HomeHeader({ onLogoPress }: { onSelectMetal?: (metal: "gold" | "silver") => void; onLogoPress?: () => void } = {}) {
   const insets = useSafeAreaInsets();
@@ -149,13 +149,11 @@ export function HomeHeader({ onLogoPress }: { onSelectMetal?: (metal: "gold" | "
   return (
     <View style={[styles.header, styles.homeHeader, { paddingTop: insets.top + 6 }]}>
       <View style={styles.homeRow}>
-        <View style={styles.side}>
-          <Pressable onPress={() => setMenu(true)} hitSlop={6} testID="header-menu-button" accessibilityLabel="Open menu">
-            <Glass layer={3} radius={13} style={styles.iconSmall}>
-              <Menu size={19} color={colors.gold} strokeWidth={1.8} />
-            </Glass>
-          </Pressable>
-        </View>
+        <Pressable onPress={() => setMenu(true)} hitSlop={6} testID="header-menu-button" accessibilityLabel="Open menu">
+          <Glass layer={3} radius={13} style={styles.iconSmall}>
+            <Menu size={19} color={colors.gold} strokeWidth={1.8} />
+          </Glass>
+        </Pressable>
         <Pressable onPress={onLogoPress} style={styles.centerBrand} testID="header-brand" accessibilityRole="button" accessibilityLabel={`${tenantName || "Home"}, scroll to top`}>
           <Text style={styles.brandCenter} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72}>
             {tenantName || "Digital Gold"}
@@ -221,12 +219,12 @@ export function ScreenHeader({ title, subtitle, right, showBack = false }: { tit
 
 const styles = themed(() => ({
   headRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  homeHeader: { paddingHorizontal: 12, paddingBottom: 10 },
-  homeRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  homeHeader: { paddingHorizontal: 14, paddingBottom: 10 },
+  homeRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   side: { flexDirection: "row", alignItems: "center" },
   sideRight: { justifyContent: "flex-end", gap: 6 },
-  centerBrand: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
-  brandCenter: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 19, lineHeight: 24, color: colors.ink, letterSpacing: 0.35, textAlign: "center" },
+  centerBrand: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "flex-start" },
+  brandCenter: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 19, lineHeight: 24, color: colors.ink, letterSpacing: 0.3, textAlign: "left" },
   iconSmall: { width: 34, height: 34 },
   iconSquircle: { width: 42, height: 42 },
   logoMark: { alignItems: "center", justifyContent: "center" },
