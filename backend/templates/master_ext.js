@@ -5,11 +5,11 @@ const ph = (t, p, right = '') => `<div class="page-head"><div><h2>${t}</h2><p>${
 const needJ = async () => { if (!S.jewellers) S.jewellers = await api('/master/jewellers'); };
 
 /* pricing */
-const loadPricing = () => safe(async () => { S.pricing = await api('/master/v3/pricing'); S.price = {...S.pricing.price, feed: S.feed}; }, 'pricing');
+const loadPricing = () => safe(async () => { const [p, pr] = await Promise.all([api('/master/v3/pricing'), api('/master/v3/rate-premium').catch(() => null)]); S.pricing = p; S.premium = pr; S.price = {...S.pricing.price, feed: S.feed}; }, 'pricing');
 function vPricing() {
   const head = ph('Pricing', 'Each shop\'s commission on top of the live rate. Changes reach that shop\'s app instantly.');
   const p = S.pricing; if (!p) return head + loading;
-  return head + `<div class="grid g2" style="margin-bottom:16px">
+  return head + premiumCard() + `<div class="grid g2" style="margin-bottom:16px">
     <div class="card rate-card"><div class="coin"></div><div><div class="label"><span class="dot ${p.price.live ? 'live' : ''}"></span> Live gold</div><div class="value num">${rv(p.price, p.price.base_rate)} <small>/g</small></div></div></div>
     <div class="card rate-card"><div class="coin silver"></div><div><div class="label"><span class="dot ${p.price.live ? 'live' : ''}"></span> Live silver</div><div class="value num">${rv(p.price, p.price.silver.base_rate)} <small>/g</small></div></div></div></div>
     <div class="card"><div class="table-wrap"><table><thead><tr><th>Shop</th><th>24K margin / g</th><th>22K margin / g</th><th>18K margin / g</th><th>Silver margin / g</th><th class="r">Customer rates</th><th></th></tr></thead><tbody>
@@ -18,6 +18,34 @@ function vPricing() {
       <td class="r num" style="white-space:nowrap;font-size:12px">24K <b>${rv(p.price, s.karats['24K'])}</b><br>22K <b>${rv(p.price, s.karats['22K'])}</b><br>18K <b>${rv(p.price, s.karats['18K'])}</b><br>Silver <b>${rv(p.price, s.silver_buy)}</b></td>
       <td class="r"><button class="btn sm primary" onclick="savePricing('${s.id}')">Save</button></td></tr>`; }).join('')}</tbody></table></div></div>
     <div class="note gray section">${icon('rate')}<span>22K = live 24K × 22/24 and 18K = live 24K × 18/24, plus each shop's margin. Margins cannot be negative — minimum is ₹0 (customers never get a price below the live rate). 24K and silver margins apply to digital gold/silver purchases.</span></div>`;
+}
+/* Master price box: fixed ₹/g on top of the MT5 rate for EVERY shop (MT5 rate + box = each shop's live base rate) */
+function premiumCard() {
+  const pr = S.premium; if (!pr) return '';
+  const row = (k, label, max) => { const x = pr[k]; return `<div class="card pad" style="flex:1;min-width:260px">
+      <div style="font-weight:700;margin-bottom:8px">${label}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums">
+        <div><div class="sub">MT5 live</div><b>${inr(x.mt5)}</b></div><span style="font-size:20px;color:var(--mute)">+</span>
+        <div><div class="sub">Your box (₹/g)</div><div class="prefix" style="width:130px"><span>₹</span><input class="input num" type="number" min="0" max="${max}" step="0.01" id="prem_${k}" value="${x.premium}" oninput="premPreview('${k}')"></div></div>
+        <span style="font-size:20px;color:var(--mute)">=</span>
+        <div><div class="sub">Shop base rate</div><b style="font-size:18px;color:var(--gold)" id="prem_out_${k}">${inr(x.base)}</b></div>
+      </div></div>`; };
+  return `<div class="card section" style="margin:0 0 16px;padding:16px 18px;border:1px solid var(--goldline);background:var(--goldbg)" data-testid="rate-premium">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+      <div><h3 style="margin:0;font-size:15px">Master price box — applies to every shop</h3>
+        <div class="sub" style="margin-top:2px">MT5 rate + this amount = the live base rate of every jeweller. Each shop's own margin (below) is added on top. Shops pay you this amount in Payments to Master.</div></div>
+      <button class="btn primary" onclick="savePremium(this)" id="prem-save">Save price box</button>
+    </div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">${row('gold', 'Gold 24K (per gram)', 5000)}${row('silver', 'Silver 999 (per gram)', 500)}</div></div>`;
+}
+function premPreview(k) { const x = S.premium && S.premium[k]; const el = $('#prem_out_' + k); if (!x || !el) return; el.textContent = inr(Number(x.mt5) + Math.max(0, Number($('#prem_' + k).value) || 0)); }
+async function savePremium(b) {
+  const g = Number($('#prem_gold').value || 0), sv = Number($('#prem_silver').value || 0);
+  if (g < 0 || sv < 0) return toast('The price box cannot be negative', true);
+  if (!confirm(`Set the price box to Gold +₹${g}/g and Silver +₹${sv}/g for ALL shops? Customer prices change immediately.`)) return;
+  b.disabled = true;
+  try { S.premium = await api('/master/v3/rate-premium', { method: 'PUT', body: { gold: g, silver: sv } }); toast('Price box saved — all shops updated'); loadPricing(); }
+  catch (e) { toast(e.message, true); } finally { b.disabled = false; }
 }
 async function savePricing(id) { const n = (k) => Number($(`#${k}_${id}`).value || 0); if (['pg', 'ps', 'p22', 'p18'].some((k) => n(k) < 0)) return toast('Margins cannot be negative', true); try { await api('/master/v3/pricing/' + id, { method: 'PUT', body: { gold_per_g: n('pg'), silver_per_g: n('ps'), gold22_per_g: n('p22'), gold18_per_g: n('p18') } }); toast('Pricing updated'); loadPricing(); } catch (e) { toast(e.message, true); } }
 

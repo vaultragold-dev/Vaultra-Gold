@@ -7015,6 +7015,7 @@ PANEL_ASSETS = {
     "panel.css": (TEMPLATES / "panel.css", "text/css"),
     "panel.js": (TEMPLATES / "panel.js", "application/javascript"),
     "panel_ext.js": (TEMPLATES / "panel_ext.js", "application/javascript"),
+    "panel_v4.js": (TEMPLATES / "panel_v4.js", "application/javascript"),
     "master_ext.js": (TEMPLATES / "master_ext.js", "application/javascript"),
     "app_studio.js": (TEMPLATES / "app_studio.js", "application/javascript"),
     **{f"Inter-{w}.ttf": (ROOT_DIR.parent / "frontend" / "assets" / "fonts" / f"Inter-{w}.ttf", "font/ttf") for w in (400, 500, 600, 700)},

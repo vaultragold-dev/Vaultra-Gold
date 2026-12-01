@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/api/admin/assets/panel.css">
 <script src="/api/admin/assets/panel.js"></script>
 <script src="/api/admin/assets/panel_ext.js"></script>
+<script src="/api/admin/assets/panel_v4.js"></script>
 </head>
 <body>
 <div id="root"></div>
@@ -20,9 +21,9 @@ const S = {
   comm: { gold: 0, silver: 0, dirty: false },
 };
 const NAV = [
-  ['Overview', [['dashboard', 'Dashboard', 'dashboard'], ['commission', 'Commission', 'commission'], ['orders', 'Orders', 'orders'], ['holdings', 'Wallet & Holdings', 'wallet'], ['sips', 'SIP', 'refresh'], ['dues', 'Payments to Master', 'invoice']]],
+  ['Overview', [['dashboard', 'Dashboard', 'dashboard'], ['commission', 'Commission', 'commission'], ['orders', 'Orders', 'orders'], ['holdings', 'Wallet & Holdings', 'wallet'], ['sips', 'SIP', 'refresh'], ['schemes', 'Gold Schemes', 'coin'], ['dues', 'Payments to Master', 'invoice']]],
   ['Customers', [['customers', 'Customers', 'customers'], ['kyc', 'KYC', 'kyc'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target'], ['messages', 'Messages', 'bell']]],
-  ['Store', [['catalogue', 'Catalogue', 'catalogue'], ['content', 'App Content', 'image'], ['referral', 'Referral', 'referral'], ['store', 'Store Locator', 'store'], ['payments', 'Payments & API', 'shield'], ['invoicing', 'Invoices & E-mail', 'mail'], ['push', 'Push Notifications', 'bell'], ['otp', 'OTP & SMS', 'kyc'], ['settings', 'Settings', 'settings']]],
+  ['Store', [['catalogue', 'Catalogue', 'catalogue'], ['coins', 'Coins', 'coin'], ['content', 'App Content', 'image'], ['links', 'Contact & Social Links', 'referral'], ['referral', 'Referral', 'referral'], ['store', 'Store Locator', 'store'], ['payments', 'Payments & API', 'shield'], ['invoicing', 'Invoices & E-mail', 'mail'], ['push', 'Push Notifications', 'bell'], ['otp', 'OTP & SMS', 'kyc'], ['settings', 'Settings', 'settings']]],
 ];
 const TITLES = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([k, l]) => [k, l])));
 
@@ -649,6 +650,7 @@ function vOtp() {
 const VIEWS = { dues: () => `<div class="page-head"><div><h2>Payments to Master</h2><p>You pay Master the metal value + GST of every customer purchase and keep your commission. Master enters each payment when received.</p></div></div>` + (S.mydues ? duesDetail(S.mydues, false) : loading), dashboard: vDashboard, commission: () => { syncComm(); return vCommission(); }, orders: vOrders, holdings: vHoldings, customers: vCustomers, kyc: vKyc, redemptions: vRedemptions, catalogue: vCatalogue2, content: vContent, sips: vSips, goals: vGoals, gifts: vGifts, referral: vReferral, store: vStore, settings: vSettings };
 const LOAD = { dues: async () => { try { S.mydues = await api('/jeweller/v3/dues'); } catch (e) { toast(e.message, true); } if (S.tab === 'dues') render(); }, dashboard: () => { loadDash(); api('/jeweller/v3/dues').then((d) => { S.mydues = d; if (S.tab === 'dashboard') render(); }).catch(() => {}); }, commission: loadDash, orders: loadOrders, holdings: loadHold, customers: loadCustomers, kyc: loadKyc, redemptions: loadPickups, catalogue: loadCat, content: loadContent, sips: loadSips, goals: loadGoals, gifts: loadGifts, referral: loadRefs, store: loadSettings, settings: loadSettings };
 VIEWS.payments = vPayments; LOAD.payments = loadPayments; VIEWS.otp = vOtp; LOAD.otp = loadOtp;
+VIEWS.schemes = vSchemes; LOAD.schemes = loadSchemes; VIEWS.coins = vCoins; LOAD.coins = loadCat; VIEWS.links = vLinks; LOAD.links = loadLinks;
 VIEWS.messages = vMsgs; LOAD.messages = loadMsgs; VIEWS.invoicing = vInvoicing; LOAD.invoicing = loadInvoicing; VIEWS.push = vPush; LOAD.push = loadPush;
 
 async function boot() {

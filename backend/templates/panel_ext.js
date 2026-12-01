@@ -43,7 +43,7 @@ function phonePreview(banners, idx, shopName) {
 }
 
 /* ── catalogue ── */
-async function loadCat() { try { S.cat = await api('/jeweller/v3/catalogue'); } catch (e) { toast(e.message, true); } if (S.tab === 'catalogue') render(); }
+async function loadCat() { try { S.cat = await api('/jeweller/v3/catalogue'); } catch (e) { toast(e.message, true); } if (S.tab === 'catalogue' || S.tab === 'coins') render(); }
 function vCatalogue2() {
   const head = `<div class="page-head"><div><h2>Catalogue</h2><p>Price = metal value at the product's purity (24K = 100% live rate, 22K = 91.67%, 18K = 75%) + the making % you enter. Prices follow the live rate automatically.</p></div><button class="btn gold" onclick="addProduct2()" id="add-product">${icon('plus')} Add product</button></div>`;
   const c = S.cat; if (!c) return head + loading;
@@ -63,7 +63,7 @@ function vCatalogue2() {
       <td class="r num" style="white-space:nowrap">${inr(p.buy_rate)}<div class="sub">${p.purity} of live ${inr(p.live_rate)}</div></td>
       <td><div style="display:flex;gap:6px;align-items:center"><input class="input num" type="number" min="0" max="40" step="0.5" style="width:76px" value="${p.making_pct}" id="mk_${p.id}" data-making="${p.id}"><button class="btn sm" onclick="setMaking('${p.id}',$('#mk_${p.id}').value)">Set</button></div></td>
       <td class="r num"><b>${inr0(p.total_price)}</b><div class="sub">metal ${inr0(p.metal_value)} + making ${inr0(p.making_amount)}</div></td>
-      <td class="r"><button class="btn sm danger" onclick="delProduct('${p.id}')">Remove</button></td></tr>`).join('') : emptyRow(9, 'No products yet', 'Add your first product to show it in the app.')}
+      <td class="r" style="white-space:nowrap">${typeof editPhotos === 'function' ? `<button class="btn sm" onclick="editPhotos('${p.id}')">Photos (${(p.images || []).length})</button> ` : ''}<button class="btn sm danger" onclick="delProduct('${p.id}')">Remove</button></td></tr>`).join('') : emptyRow(9, 'No products yet', 'Add your first product to show it in the app.')}
     </tbody></table></div></div>`;
 }
 async function setPurity(id, v) { const p = S.cat.products.find((x) => x.id === id); try { await api(`/jeweller/v3/products/${id}/making`, { method: 'PUT', body: { making_pct: p.making_pct, purity: v } }); toast(`Purity set to ${v}`); loadCat(); } catch (e) { toast(e.message, true); } }
@@ -259,13 +259,14 @@ function customerDrawer(d, showShop) {
       <div class="card pad"><div class="kv"><span>KYC</span><b>${statusBadge(c.kyc_status)}</b></div><div class="kv"><span>Email</span><b>${esc(c.email || '—')}</b></div><div class="kv"><span>Date of birth</span><b>${c.dob ? (isDob(c.dob) ? esc(dobFmt(c.dob)) : `<span style="color:#B42318">${esc(c.dob)} (invalid)</span>`) : '—'}</b></div><div class="kv"><span>Gender</span><b style="text-transform:capitalize">${esc(c.gender || '—')}</b></div><div class="kv"><span>Referral code</span><b><code>${esc(c.referral_code)}</code></b></div><div class="kv"><span>Customer since</span><b>${dOnly(c.created_at)}</b></div>
         <div class="kv"><span>App MPIN</span><b>${c.mpin_reset_at ? '<span class="badge amber">Reset requested ' + dOnly(c.mpin_reset_at) + '</span> ' : ''}<button class="btn sm" onclick="resetMpin('${c.id}', ${showShop ? 'true' : 'false'})">Reset MPIN</button></b></div>
         <div class="sub" style="margin-top:4px">For security the MPIN is never shown to anyone. "Reset MPIN" makes the customer set a new one the next time they open the app.</div></div>
-      ${!showShop && typeof customerInvoiceCard === 'function' && localStorage.getItem('jeweller_token') ? customerInvoiceCard(c) : ''}
+      ${!showShop && typeof customerInvoiceCard === 'function' && localStorage.getItem('jeweller_token') ? customerInvoiceCard(c) + '<div id="cust-profile-box"></div>' : ''}
       ${d.sips.length ? `<div class="card"><div class="card-h"><h3>SIPs</h3></div><div class="list">${d.sips.map((x) => `<div class="item"><div class="grow"><div class="t">${inr0(x.amount)} / ${esc(x.frequency)} · ${metalTag(x.metal)}</div><div class="s">${x.installments} paid</div></div>${statusBadge(x.status)}</div>`).join('')}</div></div>` : ''}
       ${d.pickups.length ? `<div class="card"><div class="card-h"><h3>Store pickups</h3></div><div class="list">${d.pickups.map((p) => `<div class="item"><div class="grow"><div class="t">${esc(p.item)}</div><div class="s">${g4(p.grams)} · ${dt(p.created_at)}</div></div>${statusBadge(p.status)}</div>`).join('')}</div></div>` : ''}
       <div class="card"><div class="card-h"><h3>Activity</h3><span style="font-size:12px;color:var(--mute)">${d.timeline.length} entries</span></div><div class="timeline">
         ${d.timeline.length ? d.timeline.map((o) => `<div class="ev">${evIc(o)}<div class="grow"><div style="font-weight:600">${lbl[o.type] || o.type} · ${metalTag(o.metal)}</div><div style="font-size:12px;color:var(--mute)">${dt(o.created_at)} · ${esc(o.invoice_no)}</div></div>
           <div style="text-align:right"><div class="num" style="font-weight:600">${o.side === 'redeem' ? '−' : '+'}${g4(o.grams)}</div><div style="font-size:12px;color:var(--mute)" class="num">${inr(o.total)}</div></div></div>`).join('') : '<div class="empty">No activity yet</div>'}
       </div></div></div>`);
+  if (!showShop && typeof loadCustProfile === 'function' && localStorage.getItem('jeweller_token')) loadCustProfile(c.id);
 }
 
 /* ── dues: shop → Master (metal value + GST; shop keeps commission) ── */
