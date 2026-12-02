@@ -262,6 +262,12 @@ function applyRoyal(p: ThemeColors, tt: Partial<TenantTheme> | null | undefined,
       break;
     }
   }
+  // The shop's own button colour (any hue) replaces the gold accent; lightness stays fixed so it reads on dark velvet.
+  if (tt?.buttonColor && /^#[0-9a-fA-F]{6}$/.test(tt.buttonColor)) {
+    const [bh, bs] = rgbToHsl(...parseHex(tt.buttonColor));
+    gh = bh;
+    gs = Math.min(0.7, Math.max(0.35, bs));
+  }
   const [gr, gg, gb] = hslToRgb(gh, gs, 0.62);
   const [br, bg, bb] = hslToRgb(gh, Math.min(0.72, gs * 1.22), 0.74);
   const g = (a: number) => `rgba(${gr},${gg},${gb},${a})`;

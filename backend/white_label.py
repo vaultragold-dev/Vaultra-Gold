@@ -331,6 +331,7 @@ def tenant_config(j, api_base, logo_bytes=None, splash_bytes=None):
                   "fontFiles": font_files(getattr(j, "app_font", ""), api_base),
                   "style": p.get("style", "velvet"),
                   "fontScale": font_scale(j),
+                  "buttonColor": (getattr(j, "button_color", "") or "") if p.get("style", "velvet") != "glass" else "",
                   **({"glass": glass_block(j, p), "defaultScheme": "light"} if p.get("style") == "glass" else {}),
                   "cardRadius": p["cardRadius"]},
         "homeLayout": p["homeLayout"],

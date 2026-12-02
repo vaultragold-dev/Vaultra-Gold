@@ -1535,6 +1535,15 @@ async def otp_request(body: OtpRequest, request: Request, db: AsyncSession = Dep
     )
     if count_result.scalar() >= 5:
         raise HTTPException(429, "Too many requests. Try again in a minute")
+    day_ago = now_utc() - timedelta(hours=24)
+    per_phone_day = (await db.execute(select(func.count()).select_from(OtpChallenge).where(
+        OtpChallenge.phone == phone, OtpChallenge.created_at > day_ago))).scalar() or 0
+    if per_phone_day >= 15:
+        raise HTTPException(429, "Too many OTP requests for this number today. Please try again tomorrow or contact the store.")
+    # One internet address asking for OTPs on many numbers (SMS-cost attack / guessing): 8 in 10 minutes, 40 a day
+    ip = _client_ip(request)
+    if ip and not _otp_ip_ok(ip):
+        raise HTTPException(429, "Too many OTP requests from this device. Please try again later.")
 
     review = await _review_login()
     is_review = bool(review and phone == review["phone"])
@@ -2768,6 +2777,14 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
         evt = json.loads(raw)
     except ValueError:
         return {"ok": True}
+    name = evt.get("event") or ""
+    if name.startswith("refund.") or name.startswith("payment.dispute."):
+        try:
+            await _payment_reversed_event(db, jid, name, evt.get("payload") or {})
+        except Exception as e:
+            logging.warning("Refund/dispute webhook for shop %s failed: %s: %s", jid, type(e).__name__, str(e)[:200])
+            raise HTTPException(500, "Could not process the event")  # Razorpay retries, nothing is half-applied
+        return {"ok": True}
     ent = ((evt.get("payload") or {}).get("payment") or {}).get("entity") or {}
     rzp_order = ent.get("order_id") or (((evt.get("payload") or {}).get("order") or {}).get("entity") or {}).get("id")
     order_id = await _setting(f"rzp_map:{rzp_order}") if rzp_order else None
@@ -2785,10 +2802,8 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
     if order_id.startswith(("apay:", "sipr:")):
         if evt.get("event") == "payment.failed" and order_id.startswith("sipr:"):
             sip = (await db.execute(select(SIP).where(SIP.id == order_id.split(":", 1)[1]))).scalar_one_or_none()
-            if sip:
-                sip.last_status, sip.last_error = "failed", (ent.get("error_description") or "Auto-debit failed")[:300]
-                db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP auto-debit failed",
-                                    message=f"Your ₹{sip.amount:,.0f} SIP instalment could not be debited. Keep balance in your bank account; we will retry next time."))
+            if sip and ent.get("id") and await _claim_once(db, f"sipfail:{ent['id']}"):  # Razorpay repeats webhooks: count each failed payment once
+                await _sip_charge_failed(db, sip, ent.get("error_description") or "Auto-debit failed")
                 await db.commit()
         return {"ok": True}
     if order_id.startswith("sp:"):  # Gold Scheme instalment
@@ -2809,6 +2824,84 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
     elif evt.get("event") == "payment.failed" and o.status == "created":
         logging.info("Razorpay payment failed for order %s", o.id)
     return {"ok": True}
+
+
+async def _shop_alert(db, jid: str, title: str, message: str):
+    """A message in the shop's own panel inbox (Messages), written by the platform."""
+    db.add(Announcement(id=str(uuid.uuid4()), audience="shops", sender="master", sender_name="Payments", jeweller_id=jid,
+                        target_name="", title=title[:200], message=message, recipients=1, read_by={}))
+
+
+async def _payment_reversed_event(db, jid: str, name: str, payload: dict):
+    """Money went back to the customer (refund processed) or the bank ruled against the shop (dispute lost):
+    the metal that was credited for that payment is taken out of the vault again, exactly once per refund / dispute.
+    If the customer has already redeemed it, whatever is left is taken and the shop is alerted about the shortfall.
+    A dispute that was only OPENED changes nothing yet - the shop is told so it can answer the bank in time."""
+    if name.startswith("refund."):
+        if name != "refund.processed":
+            return
+        ent = (payload.get("refund") or {}).get("entity") or {}
+        ev_id, payment_id, paise, why = ent.get("id"), ent.get("payment_id"), int(ent.get("amount") or 0), "refund"
+    else:
+        ent = (payload.get("dispute") or {}).get("entity") or {}
+        ev_id, payment_id, paise, why = ent.get("id"), ent.get("payment_id"), int(ent.get("amount") or 0), "dispute"
+    if not ev_id or not payment_id or paise <= 0:
+        return
+    t = (await db.execute(select(Transaction).where(
+        Transaction.jeweller_id == jid, Transaction.extra["payment_id"].as_string() == payment_id,
+        Transaction.type.in_(("buy", "buy_silver", "sip"))))).scalars().first()
+    if name in ("payment.dispute.created", "payment.dispute.under_review", "payment.dispute.action_required"):
+        if await _claim_once(db, f"rev:open:{ev_id}"):
+            who = f"invoice {t.invoice_no}" if t else f"payment {payment_id}"
+            await _shop_alert(db, jid, "Payment dispute opened by a customer's bank",
+                              f"A dispute of ₹{paise / 100:,.2f} was opened for {who}. Answer it in your Razorpay dashboard before the deadline. "
+                              "If the bank decides against you, the gold/silver of this payment is removed from the customer's vault automatically.")
+            await db.commit()
+        return
+    if why == "dispute" and name != "payment.dispute.lost":
+        return
+    if not await _claim_once(db, f"rev:{ev_id}"):
+        return
+    label = "Refund" if why == "refund" else "Lost dispute"
+    if not t:  # e.g. a Gold Scheme instalment: there is no metal to take back automatically
+        sp = (await db.execute(select(SchemePayment).where(SchemePayment.reference == payment_id))).scalars().first()
+        await _shop_alert(db, jid, f"{label} of ₹{paise / 100:,.2f} needs your attention",
+                          f"{label} for Razorpay payment {payment_id}" + (" (a Gold Scheme instalment)" if sp else "") +
+                          ". Nothing was changed automatically - please correct the customer's plan / record by hand.")
+        await db.commit()
+        return
+    c = (await db.execute(select(Customer).where(Customer.id == t.customer_id).with_for_update().execution_options(populate_existing=True))).scalar_one()
+    done = float((t.extra or {}).get("reversed_paise") or 0)
+    total_paise = max(1, int(round((t.total or 0) * 100)))
+    part = max(0.0, min(paise, total_paise - done)) / total_paise  # share of the purchase going back now
+    if part <= 0:
+        await db.commit()
+        return
+    metal = t.metal or "gold"
+    want = r4((t.grams or 0) * part)
+    have = (c.silver_grams if metal == "silver" else c.gold_grams) or 0
+    take = r4(min(want, have))
+    short = r4(want - take)
+    if metal == "silver":
+        c.silver_grams = r4(have - take)
+    else:
+        c.gold_grams = r4(have - take)
+        c.invested = r2(max(0.0, (c.invested or 0) - (t.amount or 0) * part))
+    t.extra = {**(t.extra or {}), "reversed_paise": done + paise * 1.0, "reversed_grams": r4(float((t.extra or {}).get("reversed_grams") or 0) + take)}
+    if done + paise >= total_paise - 1:
+        t.status = "reversed"
+    db.add(Transaction(
+        id=str(uuid.uuid4()), invoice_no=f"REV-{(t.invoice_no or t.id)[:30]}", customer_id=c.id, jeweller_id=jid, type="reversal", metal=metal,
+        grams=take, rate=t.rate, amount=r2((t.amount or 0) * part), gst=r2((t.gst or 0) * part), total=r2(paise / 100), method="razorpay",
+        status="completed", note=f"{label}: {take:g} g {metal} removed" + (f" ({short:g} g could not be recovered)" if short > 0 else ""),
+        extra={"reverses": t.id, "payment_id": payment_id, "event": ev_id, "reason": why, "shortfall_grams": short}, pool_contribution=False))
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="vault", title=f"{label}: {take:g} g {metal} removed",
+                        message=f"₹{paise / 100:,.2f} for invoice {t.invoice_no} went back to your bank account, so {take:g} g {metal} was removed from your vault."))
+    name_c = f"{c.first_name or ''} {c.last_name or ''}".strip() or (c.phone or "customer")
+    await _shop_alert(db, jid, f"{label} of ₹{paise / 100:,.2f}: {take:g} g {metal} removed from {name_c}'s vault",
+                      f"Invoice {t.invoice_no}. " + (f"⚠ {short:g} g could NOT be recovered because the customer had already used it - please settle this with the customer."
+                                                    if short > 0 else "The full quantity was recovered."))
+    await db.commit()
 
 
 # ─── Sell ─────────────────────────────────────────────────────────────────────
@@ -2940,6 +3033,54 @@ async def cancel_sip(sip_id: str, customer: Customer = Depends(get_current_custo
 
 
 SIP_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
+SIP_RETRIES = 3  # a failed auto-debit is tried again once a day, this many times, then the SIP is paused
+
+
+def _sip_next(prev, freq: str, now=None):
+    """The next debit date, counted from the PREVIOUS scheduled date (not from 'now'), so a daily SIP stays at the same
+    time every day and a monthly SIP on the same calendar day (28-31 clamp to the month's last day). After downtime the
+    missed dates are skipped - one debit, never a burst of catch-up debits."""
+    now = now or now_utc()
+    cur = prev or now
+
+    def step(d):
+        if freq == "monthly":
+            y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+            last = (datetime(y + (m == 12), (m % 12) + 1, 1) - timedelta(days=1)).day
+            return d.replace(year=y, month=m, day=min(d.day, last))
+        return d + timedelta(days=SIP_DAYS.get(freq, 30))
+
+    nxt = step(cur)
+    while nxt <= now:
+        nxt = step(nxt)
+    return nxt
+
+
+async def _sip_charge_failed(db, sip, reason: str):
+    """One auto-debit did not go through. Try again tomorrow (up to SIP_RETRIES times) while that still falls before the
+    next regular date; after SIP_RETRIES failures in a row the SIP is paused and the customer is told. Caller commits."""
+    st = await _json_setting(f"sipretry:{sip.id}")
+    fails = int(st.get("fails") or 0) + 1
+    regular = st.get("regular") or (sip.next_run.isoformat() if sip.next_run else "")
+    reason = (reason or "Auto-debit failed")[:300]
+    if fails > SIP_RETRIES:
+        await _setting(f"sipretry:{sip.id}", "{}")
+        sip.status, sip.last_status, sip.last_error = "paused", "failed", reason
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP paused",
+                            message=f"Your ₹{sip.amount:,.0f} SIP could not be debited {fails} times in a row, so it is paused. "
+                                    "No money was taken. Keep balance in your bank account and resume the SIP from the app."))
+        return
+    await _setting(f"sipretry:{sip.id}", json.dumps({"fails": fails, "regular": regular}))
+    retry_at = now_utc() + timedelta(days=1)
+    reg_dt = datetime.fromisoformat(regular) if regular else None
+    will_retry = bool(reg_dt and retry_at < reg_dt)
+    if will_retry:
+        sip.next_run = retry_at
+    sip.last_status, sip.last_error = "failed", reason
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP auto-debit failed",
+                        message=f"Your ₹{sip.amount:,.0f} SIP instalment could not be debited. No money was taken. "
+                                + ("We will try again tomorrow - please keep balance in your bank account." if will_retry
+                                   else "It will be tried again on the next SIP date - please keep balance in your bank account.")))
 
 
 def _sip_out(s_):
@@ -2976,7 +3117,7 @@ async def _sip_debit(db, sip, customer, advance=True, method: str = "upi_autopay
     sip.grams_accumulated = r4((sip.grams_accumulated or 0) + grams)
     sip.last_run, sip.last_status, sip.last_error = now_utc(), "debited", ""
     if advance or not sip.next_run:
-        sip.next_run = now_utc() + timedelta(days=SIP_DAYS.get(sip.frequency, 30))
+        sip.next_run = _sip_next(sip.next_run, sip.frequency)
     db.add(Notification(id=str(uuid.uuid4()), customer_id=customer.id, type="sip", title="SIP instalment successful",
                         message=f"₹{sip.amount:,.0f} auto-debited via UPI AutoPay. {grams:g}g {metal} added to your vault."))
     await db.flush()
@@ -3039,10 +3180,18 @@ async def sip_scheduler():
                                 sip.next_run = now_utc() + timedelta(days=1)
                                 await db.commit()
                                 continue
-                            sip.next_run = now_utc() + timedelta(days=SIP_DAYS.get(sip.frequency, 30))  # one charge per period
+                            # One charge per run. A retry of a failed debit goes back to the regular date afterwards.
+                            st = await _json_setting(f"sipretry:{sip.id}")
+                            regular = datetime.fromisoformat(st["regular"]) if st.get("fails") and st.get("regular") else None
+                            sip.next_run = regular if regular and regular > now_utc() else _sip_next(sip.next_run, sip.frequency)
                             sip.last_status, sip.last_error = "processing", ""
                             await db.commit()
-                            await _recurring_charge(cfg, customer, m, sip.amount, "sipr" + sip.id[:20], {"sip_id": sip.id, "what": "SIP instalment"}, f"sipr:{sip.id}")
+                            try:
+                                await _recurring_charge(cfg, customer, m, sip.amount, "sipr" + sip.id[:20], {"sip_id": sip.id, "what": "SIP instalment"}, f"sipr:{sip.id}")
+                            except Exception as ce:  # the gateway refused to even start the debit
+                                detail = getattr(ce, "detail", None) or str(ce)
+                                await _sip_charge_failed(db, sip, f"Auto-debit could not be started: {str(detail)[:200]}")
+                                await db.commit()
                             continue
                         if not ALLOW_MOCK_PAYMENTS:
                             continue
@@ -3351,6 +3500,23 @@ async def delete_notification(nid: str, customer: Customer = Depends(get_current
 # ═══════════════════ JEWELLER ADMIN ═══════════════════════════════════════════
 LOGIN_FAILS: dict = {}  # key -> [failure timestamps]; blocks password guessing on panel logins
 LOGIN_MAX_FAILS, LOGIN_WINDOW = 5, 15 * 60
+
+
+OTP_IP_HITS: dict = {}  # ip -> [timestamps of OTP requests in the last 24 h]
+
+
+def _otp_ip_ok(ip: str) -> bool:
+    now = time.time()
+    if len(OTP_IP_HITS) > 20000:  # forget addresses that went quiet
+        for k in [k for k, v in OTP_IP_HITS.items() if not v or v[-1] < now - 86400]:
+            OTP_IP_HITS.pop(k, None)
+    hits = [x for x in OTP_IP_HITS.get(ip, []) if x > now - 86400]
+    if len(hits) >= 40 or len([x for x in hits if x > now - 600]) >= 8:
+        OTP_IP_HITS[ip] = hits
+        return False
+    hits.append(now)
+    OTP_IP_HITS[ip] = hits
+    return True
 
 
 def _client_ip(request: Request):
@@ -5666,13 +5832,20 @@ async def _json_setting(key: str) -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def _inv_sig(txn_id: str) -> str:
-    return hmac.new(JWT_SECRET.encode(), ("inv:" + txn_id).encode(), hashlib.sha256).hexdigest()[:32]
+INVOICE_LINK_DAYS = 7
+
+
+def _inv_sig(txn_id: str, exp: int = 0) -> str:
+    return hmac.new(JWT_SECRET.encode(), f"inv:{txn_id}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _invoice_link(t) -> str:
-    """Signed link to the invoice PDF, safe to open in a browser without a login."""
-    return f"/api/invoice/{t.id}.pdf?sig={_inv_sig(t.id)}" if t.type in INVOICE_TYPES and t.status == "completed" else ""
+    """Signed link to the invoice PDF, safe to open in a browser without a login. It works for INVOICE_LINK_DAYS days;
+    the app and the panels build a new one every time they load, and the e-mail carries the PDF itself."""
+    if t.type not in INVOICE_TYPES or t.status not in ("completed", "reversed"):
+        return ""
+    exp = int(time.time()) + INVOICE_LINK_DAYS * 86400
+    return f"/api/invoice/{t.id}.pdf?exp={exp}&sig={_inv_sig(t.id, exp)}"
 
 
 def _inv_details(j, raw: dict) -> dict:
@@ -5760,10 +5933,12 @@ def _pdf_response(t, pdf: bytes) -> Response:
 
 
 @api.get("/invoice/{txn_id}.pdf")
-async def invoice_public_pdf(txn_id: str, sig: str = "", db: AsyncSession = Depends(get_db)):
+async def invoice_public_pdf(txn_id: str, sig: str = "", exp: int = 0, db: AsyncSession = Depends(get_db)):
     """Opened from the customer app and from the invoice e-mail; the signature is the permission."""
-    if not hmac.compare_digest(sig, _inv_sig(txn_id)):
+    if not exp or not hmac.compare_digest(sig, _inv_sig(txn_id, exp)):
         raise HTTPException(403, "Invalid invoice link")
+    if exp < time.time():
+        raise HTTPException(410, "This invoice link has expired. Open the invoice again from the app, or ask the store to send it.")
     t, c, j = await _invoice_row(db, txn_id)
     return _pdf_response(t, await _invoice_pdf(t, c, j))
 
@@ -6372,7 +6547,7 @@ def app_studio_row(j, base):
             "primary_color": j.primary_color or "", "secondary_color": j.secondary_color or "",
             "accent_color": getattr(j, "accent_color", "") or "", "background_color": getattr(j, "background_color", "") or "",
             "text_color": getattr(j, "text_color", "") or "", "app_font": wl.font_key(getattr(j, "app_font", "")),
-            "font_scale": wl.font_scale(j),
+            "font_scale": wl.font_scale(j), "button_color": getattr(j, "button_color", "") or "",
             "address": j.address or "", "store_lat": j.store_lat, "store_lng": j.store_lng, "store_hours": j.store_hours or "",
             "logo_url": j.logo_url or "", "splash_url": j.splash_url or "", "app_version": j.app_version or "1.0.0",
             "app_status": j.app_status or "details_pending", "support_email": j.support_email or "",
@@ -6471,6 +6646,7 @@ class AppStudioUpdate(BaseModel):
     text_color: str = ""
     app_font: str = Field(default="", max_length=60)
     font_scale: Optional[float] = Field(default=None, ge=0.85, le=1.25)
+    button_color: Optional[str] = None  # "" = the theme's champagne gold
     store_lat: Optional[float] = None
     store_lng: Optional[float] = None
     store_hours: str = Field(default="", max_length=120)
@@ -6515,6 +6691,11 @@ async def ms_update(jid: str, body: AppStudioUpdate, request: Request, admin: Ma
         j.app_font = wl.font_key(body.app_font)
     if body.font_scale is not None:
         j.font_scale = round(body.font_scale, 2)
+    if body.button_color is not None:
+        bc = body.button_color.strip().upper()
+        if bc and not hex_re.match(bc):
+            raise HTTPException(400, "Button colour must be a colour code like #C9A45C")
+        j.button_color = bc
     j.store_lat, j.store_lng = body.store_lat, body.store_lng
     j.store_hours = (body.store_hours or "").strip()
     j.logo_url, j.splash_url, j.app_version = body.logo_url, body.splash_url, body.app_version
@@ -8053,6 +8234,7 @@ async def _confirm_sip_recurring(db, map_val: str, payment_id: str, order_id: st
     sip.amount = int(pay.get("amount", 0)) / 100 or sip_amount  # credit exactly what was collected
     _, metal, grams = await _sip_debit(db, sip, customer, advance=False, method="upi_autopay", payment_ref=payment_id)
     sip.amount = sip_amount
+    await db.execute(text("UPDATE app_settings SET value = '{}' WHERE key = :k"), {"k": f"sipretry:{sip.id}"})  # paid: failure count starts again
     await db.commit()
     mt5_cover(metal, grams)
     return True
@@ -8145,4 +8327,6 @@ async def jp_product_images(pid: str, body: ProductImagesBody, jeweller: Jewelle
 
 
 app.include_router(api)
-app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_origin_regex=r".*", allow_methods=["*"], allow_headers=["*"])
+# Panels and apps sign in with a bearer token in a header, never a cookie, so browsers are told NOT to send cookies or
+# other credentials across sites. Every shop's own domain keeps working without an allow-list to maintain.
+app.add_middleware(CORSMiddleware, allow_credentials=False, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])

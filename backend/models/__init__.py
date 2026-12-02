@@ -40,6 +40,7 @@ class Jeweller(Base):
     text_color = Column(String(7), default="")
     app_font = Column(String(60), default="")  # App Studio font style key (white_label.FONT_PAIRS)
     font_scale = Column(Float, default=1.0)  # App Studio text size multiplier (0.85 - 1.25)
+    button_color = Column(String(7), default="")  # velvet themes: own button / accent colour ("" = champagne gold)
     store_lat = Column(Float, nullable=True)
     store_lng = Column(Float, nullable=True)
     store_hours = Column(String(120), default="")

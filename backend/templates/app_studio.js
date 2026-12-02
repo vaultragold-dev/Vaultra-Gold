@@ -34,6 +34,7 @@ function pickDraft() {
     text_color: a.text_color || '#FFFFFF',
     app_font: a.app_font || 'classic',
     font_scale: a.font_scale || 1,
+    button_color: a.button_color || '',
     store_lat: a.store_lat ?? null,
     store_lng: a.store_lng ?? null,
     store_hours: a.store_hours || '',
@@ -110,7 +111,7 @@ function studioColorBlur(key) {
 function studioPickPreset(key) {
   const P = (S.studio && S.studio.presets && S.studio.presets[key]) || null;
   if (!P) return;
-  Object.assign(S.draft, { theme_preset: key, primary_color: P.primaryColor, secondary_color: P.secondaryColor,
+  Object.assign(S.draft, { button_color: '', theme_preset: key, primary_color: P.primaryColor, secondary_color: P.secondaryColor,
     accent_color: P.accentColor, background_color: P.backgroundColor, text_color: '#FFFFFF' });
   if (P.style === 'glass') S.previewScheme = S.previewScheme || 'light';
   render();
@@ -1028,6 +1029,8 @@ function getPhoneTheme(d, presets) {
     const [ch, cs, cl] = _rgbHsl(..._hexRgb(cand));
     if (isGoldHue(ch) && cs >= 0.2 && cl > 0.2 && cl < 0.85) { gh = ch; gs = Math.min(0.62, Math.max(0.52, cs * 1.15)); break; }
   }
+  // the jeweller's own button colour (any hue) replaces the gold accent - same rule as the app (applyRoyal)
+  if (_HEX6.test(d.button_color || '')) { const [bh, bs] = _rgbHsl(..._hexRgb(d.button_color)); gh = bh; gs = Math.min(0.7, Math.max(0.35, bs)); }
   const gold = _hslHex(gh, gs, 0.62), goldBright = _hslHex(gh, Math.min(0.72, gs * 1.22), 0.74);
 
   return {
@@ -1070,7 +1073,13 @@ function studioFont(d) {
   return { body: (lib[b] || {}).name || 'Inter', display: (lib[x] || {}).name || 'Playfair Display' };
 }
 
+/** The phone preview shows the jeweller's text size too (every px font size in the mock-up is scaled). */
+function scalePreviewFonts(h) {
+  const k = Number((S.draft || {}).font_scale) || 1;
+  return Math.abs(k - 1) < 0.005 ? h : h.replace(/font-size:\s*(\d+(?:\.\d+)?)px/g, (_m, n) => `font-size:${Math.round(n * k * 10) / 10}px`);
+}
 function applyPreviewTone(h, th) {
+  h = scalePreviewFonts(h);
   if (th.glassStyle && !th.dark) return lightGlassHtml(h);
   if (th.glassStyle) return h;
   return th.inkCustom ? h.replace(/([;"\s])color:#fff(?![0-9a-f])/gi, `$1color:${th.ink}`) : h;
@@ -1702,6 +1711,7 @@ function vStudio() {
           ${colorField('accent_color', 'Accent Colour', activeAccent, 'Backup tone for the background when both colours above are gold.')}
           ${colorField('background_color', 'App Background Colour', activeBg, 'Change it to choose the background tone yourself. The app keeps it deep & rich so text stays readable.')}
           ${colorField('text_color', 'Text Colour', activeText, 'Light shades only (white, ivory, cream, champagne).')}
+          ${presetP.style === 'glass' ? '' : colorField('button_color', 'Button Colour', _HEX6.test(d.button_color || '') ? d.button_color : '#D9BC7A', 'Main buttons, icons and rate numbers. Leave it (or press Reset) for the champagne gold of the theme. The app keeps it bright enough to read on the dark background.')}
         </div>
       </div>
 
