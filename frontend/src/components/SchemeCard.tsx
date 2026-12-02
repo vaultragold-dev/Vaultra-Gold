@@ -1,11 +1,11 @@
 // Gold Schemes (monthly instalment jewellery plans): shared types, banner card, rich bullet text and the pay flow.
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import * as WebBrowser from "expo-web-browser";
 import { ChevronRight, Crown, Sparkles } from "lucide-react-native";
 import React from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, Alert, Platform } from "react-native";
 
+import { payInApp } from "@/src/payFlow";
 import { api } from "@/src/api";
 import { inr } from "@/src/format";
 import { tenantConfig } from "@/src/tenantConfig";
@@ -62,13 +62,14 @@ export function absUrl(u?: string): string {
 }
 
 /**
- * Starts one instalment payment for an enrolment: opens Razorpay checkout in the browser when the
+ * Starts one instalment payment for an enrolment: opens Razorpay checkout inside the app when the
  * store has a gateway, or auto-confirms on test stores (mock provider). Resolves when the flow ends.
  */
 export async function payInstalment(enrollmentId: string): Promise<PayStart> {
   const r = await api<PayStart>(`/me/schemes/${enrollmentId}/pay`, { method: "POST" });
   if (r.checkout_url) {
-    await WebBrowser.openBrowserAsync(r.checkout_url);
+    const res = await payInApp(r.checkout_url);
+    if (res === "cancelled" || res === "failed" || res === "closed") throw new Error("The payment was not completed. No money was taken.");
   } else if (r.provider === "mock") {
     await api(`/me/schemes/payments/${r.payment_id}/mock-confirm`, { method: "POST" });
   }

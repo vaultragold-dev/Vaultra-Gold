@@ -8,6 +8,7 @@ import * as WebBrowser from "expo-web-browser";
 
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { api } from "@/src/api";
+import { finishPay, type PayResult } from "@/src/payFlow";
 import { useToast } from "@/src/components/Toast";
 import { Button } from "@/src/components/ui";
 import { useApp } from "@/src/store/AppContext";
@@ -15,7 +16,8 @@ import { colors, fonts, themed } from "@/src/theme";
 
 /** Razorpay hosted checkout (activates when RAZORPAY keys are configured on the backend). */
 export default function Checkout() {
-  const { url, id } = useLocalSearchParams<{ url: string; id: string }>();
+  const { url, id, kind } = useLocalSearchParams<{ url: string; id: string; kind?: string }>();
+  const flow = kind === "flow"; // SIP / Gold Scheme payment: the screen that opened it is waiting for the result
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const toast = useToast();
@@ -44,6 +46,9 @@ export default function Checkout() {
   useEffect(() => {
     if (Platform.OS === "web" && url) WebBrowser.openBrowserAsync(url);
   }, [url]);
+
+  // Closed with the X or the back button before a result: tell the waiting screen (no-op once a result was sent)
+  useEffect(() => () => { if (flow) finishPay("closed"); }, [flow]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]} testID="checkout-screen">
@@ -76,6 +81,11 @@ export default function Checkout() {
             if (!nav.url.includes("/api/payments/result") || handled.current) return;
             handled.current = true;
             const status = (nav.url.match(/status=([a-z]+)/) || [])[1];
+            if (flow) {
+              finishPay((["success", "pending", "cancelled", "failed"].includes(status) ? status : "pending") as PayResult);
+              setTimeout(() => router.back(), status === "success" ? 900 : 600);
+              return;
+            }
             if (status === "cancelled" || status === "failed") {
               toast(status === "cancelled" ? "info" : "error", status === "cancelled" ? "Payment cancelled" : "Payment failed", "No gold was added");
               setTimeout(() => router.back(), 1200);

@@ -136,11 +136,43 @@ def _nearest(weights, w):
     return min(weights, key=lambda x: (abs(x - w), -x))
 
 
-def font_catalog():
-    """For App Studio: every font with its files (browser preview) + the ready pairings."""
+def font_catalog(custom_pairs=None):
+    """For App Studio: every font with its files (browser preview) + the ready pairings (built-in, then the
+    Master's own saved ones, marked custom)."""
     fonts = {fid: {"name": n, "group": g, "files": {str(w): f"/api/fonts/{fid}-{w}.ttf" for w in ws}} for fid, (n, ws, g) in FONT_LIBRARY.items()}
     pairs = {k: {"label": lbl, "body": b, "display": d} for k, (lbl, b, d) in FONT_PAIRS.items()}
+    for k, v in (custom_pairs or {}).items():
+        if isinstance(v, dict) and v.get("body") in FONT_LIBRARY and v.get("display") in FONT_LIBRARY and k not in pairs:
+            pairs[k] = {"label": str(v.get("label") or "My pairing")[:40], "body": v["body"], "display": v["display"], "custom": True}
     return {"fonts": fonts, "pairs": pairs}
+
+
+FONT_SCALE_MIN, FONT_SCALE_MAX = 0.85, 1.25
+
+
+def font_scale(j):
+    """Text size multiplier for the shop's app (1.0 = normal)."""
+    try:
+        v = float(getattr(j, "font_scale", None) or 1.0)
+    except (TypeError, ValueError):
+        v = 1.0
+    return round(min(FONT_SCALE_MAX, max(FONT_SCALE_MIN, v)), 2)
+
+
+def glass_block(j, p):
+    """Glass presets: the shop's own primary colour is the accent (buttons, active icons) and its own secondary the
+    soft accent - exactly what the App Studio preview shows. Untouched presets keep their designed pair."""
+    g = dict(p["glass"])
+    base = preset(j.theme_preset)
+    hx = re.compile(r"#[0-9A-Fa-f]{6}")
+    pri, sec = own_colours(j)
+    if hx.fullmatch(pri) and pri.lower() != (base.get("primaryColor") or "").lower():
+        g["accent"] = pri
+        if not (hx.fullmatch(sec) and sec.lower() != (base.get("secondaryColor") or "").lower()):
+            g.pop("soft", None)  # the app derives a lighter tone of the new accent
+    if hx.fullmatch(sec) and sec.lower() != (base.get("secondaryColor") or "").lower():
+        g["soft"] = sec
+    return g
 
 
 def font_families(key):
@@ -217,12 +249,22 @@ def default_store_text(j):
     return short, long, keywords[:100]
 
 
+def own_colours(j):
+    """The shop's own (primary, secondary). The pair every shop used to be created with (gold + navy) was never a
+    choice, so it counts as 'not set' and the theme preset's colours apply."""
+    pri, sec = (getattr(j, "primary_color", "") or "").strip(), (getattr(j, "secondary_color", "") or "").strip()
+    if pri.upper() == "#D4AF37" and sec.upper() == "#1A1A2E":
+        return "", ""
+    return pri, sec
+
+
 def tenant_config(j, api_base, logo_bytes=None, splash_bytes=None):
     p = dict(preset(j.theme_preset))
-    if getattr(j, "primary_color", None):
-        p["primaryColor"] = j.primary_color
-    if getattr(j, "secondary_color", None):
-        p["secondaryColor"] = j.secondary_color
+    _pri, _sec = own_colours(j)
+    if _pri:
+        p["primaryColor"] = _pri
+    if _sec:
+        p["secondaryColor"] = _sec
     if getattr(j, "accent_color", None):
         p["accentColor"] = j.accent_color
     if getattr(j, "background_color", None):
@@ -288,7 +330,8 @@ def tenant_config(j, api_base, logo_bytes=None, splash_bytes=None):
                   "fontFamilies": font_families(getattr(j, "app_font", "")),
                   "fontFiles": font_files(getattr(j, "app_font", ""), api_base),
                   "style": p.get("style", "velvet"),
-                  **({"glass": p["glass"], "defaultScheme": "light"} if p.get("style") == "glass" else {}),
+                  "fontScale": font_scale(j),
+                  **({"glass": glass_block(j, p), "defaultScheme": "light"} if p.get("style") == "glass" else {}),
                   "cardRadius": p["cardRadius"]},
         "homeLayout": p["homeLayout"],
         "assets": {"logoUrl": abs_url(j.logo_url, api_base), "splashUrl": abs_url(j.splash_url, api_base),
@@ -1062,10 +1105,11 @@ def delete_account_html(j=None):
 def build_app_kit(j, api_base, rates, logo_bytes=None, splash_bytes=None):
     cfg = tenant_config(j, api_base, logo_bytes, splash_bytes)
     p = dict(preset(j.theme_preset))
-    if getattr(j, "primary_color", None):
-        p["primaryColor"] = j.primary_color
-    if getattr(j, "secondary_color", None):
-        p["secondaryColor"] = j.secondary_color
+    _pri, _sec = own_colours(j)
+    if _pri:
+        p["primaryColor"] = _pri
+    if _sec:
+        p["secondaryColor"] = _sec
     if getattr(j, "accent_color", None):
         p["accentColor"] = j.accent_color
     if getattr(j, "background_color", None):

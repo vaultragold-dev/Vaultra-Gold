@@ -1,5 +1,13 @@
 /* Shared helpers for Vaultra web panels */
 const API = '/api';
+/* When the Master opens a shop ("Open Shop Admin") the address is /api/admin/jeweller/s/<shop id>. That tab keeps its own
+   sign-in in sessionStorage under the shop's id, so several shops can be open side by side and never swap, and a shop
+   owner's own sign-in in this browser (localStorage) is left untouched. */
+const SHOP_VIEW = (location.pathname.match(/\/admin\/jeweller\/s\/([0-9a-fA-F-]{8,64})\/?$/) || [])[1] || '';
+const _tokStore = (k) => (SHOP_VIEW && k === 'jeweller_token' ? [sessionStorage, 'jeweller_token:' + SHOP_VIEW] : [localStorage, k]);
+function tokGet(k) { try { const [s, key] = _tokStore(k); return s.getItem(key); } catch (e) { return null; } }
+function tokSet(k, v) { try { const [s, key] = _tokStore(k); s.setItem(key, v); } catch (e) {} }
+function tokDel(k) { try { const [s, key] = _tokStore(k); s.removeItem(key); } catch (e) {} }
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const inr = (n, d = 2) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: d ? 2 : 0, maximumFractionDigits: d });
@@ -83,7 +91,7 @@ document.addEventListener('blur', (e) => {
 function makeApi(tokenKey) {
   return async function api(path, opts = {}) {
     const h = { 'Content-Type': 'application/json' };
-    const t = localStorage.getItem(tokenKey);
+    const t = tokGet(tokenKey);
     if (t) h.Authorization = 'Bearer ' + t;
     if (opts.body && (opts.method || 'GET') !== 'GET') opts = { ...opts, body: checkBody(opts.body) };
     const r = await fetch(API + path, { method: opts.method || 'GET', headers: h, body: opts.body ? JSON.stringify(opts.body) : undefined });
@@ -92,7 +100,7 @@ function makeApi(tokenKey) {
       let msg = d.detail;
       if (Array.isArray(msg)) msg = msg.map((e) => { const f = (e.loc || []).slice(-1)[0]; const n = String(f || '').replace(/_/g, ' '); return (n ? n[0].toUpperCase() + n.slice(1) + ': ' : '') + String(e.msg || '').replace(/^Value error, /, ''); }).join(' · ');
       if (r.status === 401 && !path.includes('/login')) {
-        localStorage.removeItem(tokenKey);
+        tokDel(tokenKey);
         if (typeof logout === 'function') logout();
         msg = 'Session expired — please sign in again';
       }

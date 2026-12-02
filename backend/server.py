@@ -741,7 +741,7 @@ async def get_current_customer(request: Request, creds: Optional[HTTPAuthorizati
     p = decode_token(creds, "customer")
     result = await db.execute(select(Customer).where(Customer.id == p["sub"]))
     customer = result.scalar_one_or_none()
-    if not customer:
+    if not customer or customer.status == "deleted":
         raise HTTPException(401, "Customer not found")
     # Branded apps send X-Tenant-ID: a token from another jeweller's app is never accepted
     tid = request.headers.get("x-tenant-id", "").strip()
@@ -756,6 +756,8 @@ async def get_current_jeweller(creds: Optional[HTTPAuthorizationCredentials] = D
     jeweller = result.scalar_one_or_none()
     if not jeweller:
         raise HTTPException(401, "Jeweller not found")
+    if jeweller.status != "active":
+        raise HTTPException(401, "This shop account is suspended")
     return jeweller
 
 
@@ -1031,7 +1033,7 @@ class JewellerOnboard(BaseModel):
     state: str = ""
     pincode: str = ""
     logo_url: str = ""
-    primary_color: str = "#D4AF37"
+    primary_color: str = "#D4AF37"  # with #1A1A2E: "not chosen yet" (see white_label.own_colours)
     secondary_color: str = "#1A1A2E"
     accent_color: str = "#111827"
     domain: str = ""
@@ -1297,7 +1299,8 @@ async def get_product(product_id: str, db: AsyncSession = Depends(get_db)):
 HANU_SMS_URL = "https://api.hanuotp.in/sms-otp.php"
 HANU_WA_URL = "https://api.hanuotp.in/whatsapp-otp.php"
 HANU_REFERRAL_DEFAULT = os.environ.get("HANU_REFERRAL_LINK", "https://hanuotp.in/E7242BF7")
-ALLOW_DEMO_OTP = os.environ.get("ALLOW_DEMO_OTP", "1") != "0"
+# Testing only: returns the OTP in the API answer when no OTP service is connected. OFF unless .env says ALLOW_DEMO_OTP=1.
+ALLOW_DEMO_OTP = os.environ.get("ALLOW_DEMO_OTP", "0") == "1"
 OTP_CHANNELS = ("sms", "whatsapp", "sms_whatsapp")
 
 
@@ -2404,6 +2407,14 @@ async def mock_confirm(order_id: str, body: MockConfirm,
     return out
 
 
+ORDER_PAY_WINDOW = 600  # seconds a locked price can be paid at
+ORDER_RATE_GRACE = 900  # money that arrives later than this is credited at the rate of that moment, if it is higher
+
+
+def _order_age(o) -> float:
+    return (now_utc() - o.created_at).total_seconds() if o.created_at else 0.0
+
+
 async def _fulfil_order(db: AsyncSession, order_id: str, method: str, payment_id: str):
     """Mark an order paid and credit metal exactly once (row-locked, idempotent)."""
     order = (await db.execute(select(Order).where(Order.id == order_id).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
@@ -2415,6 +2426,17 @@ async def _fulfil_order(db: AsyncSession, order_id: str, method: str, payment_id
         return {"status": "paid", "transaction": txn_dict(txn) if txn else None, "user": customer_dict(customer)}
     if order.status != "created":
         raise HTTPException(400, "Order already processed")
+
+    # Paid long after the price was locked (held the payment page open, slow bank): never hand out yesterday's price.
+    # The customer still gets metal for every rupee paid, at today's rate if that is higher than the locked one.
+    if _order_age(order) > ORDER_RATE_GRACE and order.rate and order.grams:
+        try:
+            live, _ = (silver_rate if (order.metal or "gold") == "silver" else gold_rate)(customer.jeweller_id)
+        except Exception:
+            live = 0
+        if live and live > order.rate:
+            order.grams = r4(order.grams * order.rate / live)
+            order.rate = r2(live)
 
     order.status = "paid"
     order.method = method
@@ -2468,7 +2490,8 @@ import base64 as _b64
 
 RZP_API = "https://api.razorpay.com/v1"
 RZP_REFERRAL_DEFAULT = os.environ.get("RAZORPAY_REFERRAL_LINK", "https://rzp.io/rzp/NBlgliw")
-ALLOW_MOCK_PAYMENTS = os.environ.get("ALLOW_MOCK_PAYMENTS", "1") != "0"
+# Testing only: credits metal WITHOUT money for shops that have no payment gateway. OFF unless .env says ALLOW_MOCK_PAYMENTS=1.
+ALLOW_MOCK_PAYMENTS = os.environ.get("ALLOW_MOCK_PAYMENTS", "0") == "1"
 
 
 def _fernet():
@@ -2652,8 +2675,8 @@ async def pay_checkout_page(order_id: str, request: Request, sig: str = "", db: 
     base = _public_base(request)
     if o.status == "paid":
         return _pay_page("Paid", f'<h2>Already paid ✓</h2><p>Returning to the app…</p><script>location.href="{base}/api/payments/result?status=success&order={o.id}"</script>')
-    if o.status != "created":
-        return _pay_page("Closed", "<h2>This order is closed</h2><p>Please start a new purchase in the app.</p>")
+    if o.status != "created" or _order_age(o) > ORDER_PAY_WINDOW:
+        return _pay_page("Closed", "<h2>This order is closed</h2><p>The price lock has ended. Please start a new purchase in the app.</p>")
     cfg = await _pay_cfg(o.jeweller_id)
     rzp_order = await _setting(f"rzp_order:{o.id}")
     if not cfg or not rzp_order:
@@ -2666,6 +2689,7 @@ async def pay_checkout_page(order_id: str, request: Request, sig: str = "", db: 
         "prefill": {"contact": c.phone or "", "name": getattr(c, "name", "") or ""},
         "callback_url": f"{base}/api/payments/razorpay/callback/{o.id}?sig={sig}", "redirect": True,
         "theme": {"color": "#B8860B"}, "notes": {"order_id": o.id},
+        "timeout": max(60, int(ORDER_PAY_WINDOW - _order_age(o))),  # Razorpay closes the sheet when the price lock ends
     }
     cancel = f"{base}/api/payments/result?status=cancelled&order={o.id}"
     return _pay_page("Secure Payment", f"""<h2>{j.app_name or j.business_name}</h2><p>{opts['description']}</p>
@@ -2688,7 +2712,7 @@ async def _confirm_rzp_payment(db: AsyncSession, order_id: str, payment_id: str)
         return False
     pay = await _rzp_call(cfg, "GET", f"/payments/{payment_id}")
     amount = int(round(o.total * 100))
-    if pay.get("order_id") != rzp_order or int(pay.get("amount", 0)) != amount:
+    if pay.get("order_id") != rzp_order or int(pay.get("amount", 0)) != amount or (pay.get("currency") or "INR") != "INR":
         logging.warning("Razorpay mismatch for order %s: %s", o.id, pay.get("order_id"))
         return False
     if pay.get("status") == "authorized":
@@ -2796,6 +2820,7 @@ async def sell_disabled(customer: Customer = Depends(get_current_customer)):
 @api.post("/redeem")
 async def redeem(body: RedeemRequest, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     require_redeem_kyc(customer)
+    customer = (await db.execute(select(Customer).where(Customer.id == customer.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
     # Check minimum redemption for their jeweller
     j_result = await db.execute(select(Jeweller).where(Jeweller.id == customer.jeweller_id))
     jeweller = j_result.scalar_one_or_none()
@@ -2880,7 +2905,7 @@ async def create_sip(body: SipCreate, request: Request, customer: Customer = Dep
     if cfg:
         # Real UPI AutoPay: the first instalment registers the mandate; metal is credited once Razorpay confirms it
         await db.commit()
-        url = await _start_mandate(request, cfg, customer, f"sipm:{sip.id}", sip.amount, max(sip.amount, 1) * 2,
+        url = await _start_mandate(request, cfg, customer, f"sipm:{sip.id}", sip.amount, max(sip.amount, 1),
                                    sip.frequency, {"sip_id": sip.id, "customer_id": customer.id})
         return _sip_out(sip) | {"checkout_url": url, "autopay": "setup"}
     _, metal, grams = await _sip_debit(db, sip, customer, method="mock")  # test mode (no gateway): no real money
@@ -2895,6 +2920,8 @@ async def toggle_sip(sip_id: str, customer: Customer = Depends(get_current_custo
     sip = result.scalar_one_or_none()
     if not sip:
         raise HTTPException(404, "SIP not found")
+    if sip.status not in ("active", "paused"):  # a pending (unpaid) or cancelled SIP can never be switched on from here
+        raise HTTPException(400, "This SIP is not active yet. Complete the UPI AutoPay setup first." if sip.status == "pending" else "This SIP is closed")
     sip.status = "paused" if sip.status == "active" else "active"
     await db.commit()
     return {"id": sip.id, "status": sip.status}
@@ -3243,6 +3270,8 @@ async def wallet_info(customer: Customer = Depends(get_current_customer), db: As
 
 @api.post("/wallet/deposit")
 async def wallet_deposit(body: WalletDeposit, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    if not ALLOW_MOCK_PAYMENTS:  # there is no real payment behind this route: it only exists for test servers
+        raise HTTPException(403, "Wallet top-up is not available")
     txn = WalletTransaction(
         id=str(uuid.uuid4()), customer_id=customer.id, type="deposit",
         amount=r2(body.amount), description="Wallet deposit via UPI"
@@ -3656,6 +3685,44 @@ async def master_login(body: MasterAdminLogin, request: Request, db: AsyncSessio
     return {"access_token": make_token(admin.id, "master_admin", days=14), "admin": {"id": admin.id, "name": admin.name}}
 
 
+class PasswordChange(BaseModel):
+    current: str = Field(min_length=1, max_length=200)
+    new: str = Field(min_length=10, max_length=200)
+
+
+def _strong_password(pw: str, *avoid: str):
+    if not (re.search(r"[A-Za-z]", pw) and re.search(r"\d", pw)):
+        raise HTTPException(400, "Use at least 10 characters with both letters and numbers")
+    low = pw.lower()
+    if low in ("admin12345", "password123", "vaultra@2026") or any(a and len(a) >= 4 and a.lower() in low for a in avoid):
+        raise HTTPException(400, "This password is too easy to guess. Choose a different one.")
+
+
+@api.post("/master/password")
+async def master_change_password(body: PasswordChange, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    if not bcrypt.checkpw(body.current.encode(), admin.password_hash.encode()):
+        raise HTTPException(400, "Current password is not correct")
+    _strong_password(body.new, admin.username)
+    admin.password_hash = bcrypt.hashpw(body.new.encode(), bcrypt.gensalt()).decode()
+    await audit(db, "master", admin, "password.change", admin.username, {})
+    await db.commit()
+    return {"ok": True}
+
+
+@api.post("/jeweller/password")
+async def jeweller_change_password(body: PasswordChange, jeweller: Jeweller = Depends(get_current_jeweller),
+                                   creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
+    if decode_token(creds, "jeweller").get("imp"):
+        raise HTTPException(403, "The shop owner must change this password from their own sign-in")
+    if not bcrypt.checkpw(body.current.encode(), jeweller.password_hash.encode()):
+        raise HTTPException(400, "Current password is not correct")
+    _strong_password(body.new, jeweller.email.split("@")[0])
+    jeweller.password_hash = bcrypt.hashpw(body.new.encode(), bcrypt.gensalt()).decode()
+    await audit(db, "jeweller", jeweller, "password.change", jeweller.email, {}, jeweller.id)
+    await db.commit()
+    return {"ok": True}
+
+
 @api.get("/master/dashboard")
 async def master_dashboard(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     jeweller_count = await db.execute(select(func.count()).select_from(Jeweller))
@@ -3852,14 +3919,18 @@ async def master_jeweller_impersonate(jeweller_id: str, admin: MasterAdmin = Dep
     j = result.scalar_one_or_none()
     if not j:
         raise HTTPException(404, "Jeweller not found")
-    tok = make_token(j.id, "jeweller", days=1)
+    if j.status != "active":
+        raise HTTPException(400, "This shop is suspended. Activate it first to open its panel.")
+    n = now_utc()
+    tok = jwt.encode({"sub": j.id, "role": "jeweller", "imp": admin.id, "iat": n, "exp": n + timedelta(hours=4)}, JWT_SECRET, algorithm="HS256")
+    await audit(db, "master", admin, "shop.open_panel", j.business_name, {}, j.id)
+    await db.commit()
     return {
         "ok": True,
-        "token": tok,
         "jeweller_id": j.id,
         "business_name": j.business_name,
         "email": j.email,
-        "admin_url": f"/api/admin/jeweller?token={tok}",
+        "admin_url": f"/api/admin/jeweller/s/{j.id}#t={tok}",
     }
 
 
@@ -4042,20 +4113,19 @@ async def update_margins(body: MarginUpdate, jeweller: Jeweller = Depends(get_cu
 async def seed_data():
     """Ensure master admins exist. Clean production state with no demo data."""
     async with AsyncSessionLocal() as db:
-        existing = await db.execute(select(MasterAdmin).where(MasterAdmin.username == "admin"))
-        if not existing.scalar_one_or_none():
-            db.add(MasterAdmin(
-                id=str(uuid.uuid4()), username="admin", name="Vaultra Super Admin",
-                password_hash=bcrypt.hashpw("admin123".encode(), bcrypt.gensalt()).decode()
-            ))
-        existing_master = await db.execute(select(MasterAdmin).where(MasterAdmin.username == "master"))
-        if not existing_master.scalar_one_or_none():
-            db.add(MasterAdmin(
-                id=str(uuid.uuid4()), username="master", name="Vaultra Master Admin",
-                password_hash=bcrypt.hashpw("Vaultra@2026".encode(), bcrypt.gensalt()).decode()
-            ))
-        await db.commit()
-        logger.info("Master admins verified - clean production database")
+        # A master admin is created ONLY on a brand-new, empty server, from MASTER_ADMIN_USER / MASTER_ADMIN_PASS in .env.
+        # Nothing is ever re-created with a built-in password (a deleted admin stays deleted).
+        any_admin = (await db.execute(select(func.count()).select_from(MasterAdmin))).scalar() or 0
+        if not any_admin:
+            user = (os.environ.get("MASTER_ADMIN_USER") or "admin").strip().lower()
+            pw = os.environ.get("MASTER_ADMIN_PASS") or ""
+            if len(pw) < 10:
+                pw = secrets.token_urlsafe(12)
+                logger.warning("FIRST START: master admin '%s' created with a one-time password: %s  (change it after signing in)", user, pw)
+            db.add(MasterAdmin(id=str(uuid.uuid4()), username=user, name="Master Admin",
+                               password_hash=bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()))
+            await db.commit()
+        logger.info("Master admins verified")
 
 
 
@@ -6302,6 +6372,7 @@ def app_studio_row(j, base):
             "primary_color": j.primary_color or "", "secondary_color": j.secondary_color or "",
             "accent_color": getattr(j, "accent_color", "") or "", "background_color": getattr(j, "background_color", "") or "",
             "text_color": getattr(j, "text_color", "") or "", "app_font": wl.font_key(getattr(j, "app_font", "")),
+            "font_scale": wl.font_scale(j),
             "address": j.address or "", "store_lat": j.store_lat, "store_lng": j.store_lng, "store_hours": j.store_hours or "",
             "logo_url": j.logo_url or "", "splash_url": j.splash_url or "", "app_version": j.app_version or "1.0.0",
             "app_status": j.app_status or "details_pending", "support_email": j.support_email or "",
@@ -6335,8 +6406,45 @@ async def ms_list(request: Request, admin: MasterAdmin = Depends(get_master_admi
     js = (await db.execute(select(Jeweller).order_by(Jeweller.created_at))).scalars().all()
     presets = {k: {kk: vv for kk, vv in v.items()} for k, v in wl.THEME_PRESETS.items()}
     return {"presets": presets, "statuses": [{"key": s, "label": wl.APP_STATUS_LABEL[s]} for s in wl.APP_STATUSES],
-            "fonts": wl.font_catalog(), "default_font": wl.DEFAULT_FONT,
+            "fonts": wl.font_catalog(await _json_setting("studio:font_pairs")), "default_font": wl.DEFAULT_FONT,
             "karats": karat_rates(), "price": price_payload(), "apps": [app_studio_row(j, base) for j in js]}
+
+
+class FontPairBody(BaseModel):
+    label: str = Field(min_length=2, max_length=40)
+    body: str
+    display: str
+
+
+@api.post("/master/app-studio/font-pairs")
+async def ms_font_pair_save(body: FontPairBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    """Save the Master's own Ready Pair (body + heading font) so it can be picked for any jeweller."""
+    if body.body not in wl.FONT_LIBRARY or body.display not in wl.FONT_LIBRARY:
+        raise HTTPException(400, "Unknown font")
+    label = re.sub(r"\s+", " ", body.label).strip()
+    pairs = await _json_setting("studio:font_pairs")
+    if any(v.get("body") == body.body and v.get("display") == body.display for v in pairs.values() if isinstance(v, dict)) or \
+            any(b == body.body and d == body.display for _, b, d in wl.FONT_PAIRS.values()):
+        raise HTTPException(409, "This pairing already exists in the list")
+    if len(pairs) >= 40:
+        raise HTTPException(400, "You can save up to 40 pairings. Delete one first.")
+    pairs["my-" + uuid.uuid4().hex[:8]] = {"label": label, "body": body.body, "display": body.display}
+    await _setting("studio:font_pairs", json.dumps(pairs))
+    await audit(db, "master", admin, "app.font_pair.save", label, {"body": body.body, "display": body.display})
+    await db.commit()
+    return wl.font_catalog(pairs)
+
+
+@api.delete("/master/app-studio/font-pairs/{key}")
+async def ms_font_pair_delete(key: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    pairs = await _json_setting("studio:font_pairs")
+    gone = pairs.pop(key, None)
+    if gone is None:
+        raise HTTPException(404, "Pairing not found")
+    await _setting("studio:font_pairs", json.dumps(pairs))  # shops using it keep their fonts (stored as body|heading)
+    await audit(db, "master", admin, "app.font_pair.delete", str(gone.get("label") or key), {})
+    await db.commit()
+    return wl.font_catalog(pairs)
 
 
 _FONT_FILE_RE = re.compile(r"^[a-z0-9-]+-[1-9]00\.ttf$")
@@ -6362,6 +6470,7 @@ class AppStudioUpdate(BaseModel):
     background_color: str = ""
     text_color: str = ""
     app_font: str = Field(default="", max_length=60)
+    font_scale: Optional[float] = Field(default=None, ge=0.85, le=1.25)
     store_lat: Optional[float] = None
     store_lng: Optional[float] = None
     store_hours: str = Field(default="", max_length=120)
@@ -6404,6 +6513,8 @@ async def ms_update(jid: str, body: AppStudioUpdate, request: Request, admin: Ma
         if not ok:
             raise HTTPException(400, "Unknown font")
         j.app_font = wl.font_key(body.app_font)
+    if body.font_scale is not None:
+        j.font_scale = round(body.font_scale, 2)
     j.store_lat, j.store_lng = body.store_lat, body.store_lng
     j.store_hours = (body.store_hours or "").strip()
     j.logo_url, j.splash_url, j.app_version = body.logo_url, body.splash_url, body.app_version
@@ -7085,6 +7196,13 @@ async def jeweller_panel():
     return FileResponse(TEMPLATES / "jeweller_admin.html", media_type="text/html")
 
 
+@app.get("/api/admin/jeweller/s/{jid}")
+async def jeweller_panel_for_shop(jid: str):
+    """Same Shop panel, opened by the Master for ONE shop. Each shop has its own address and its own per-tab session,
+    so several shops can be open side by side without mixing."""
+    return FileResponse(TEMPLATES / "jeweller_admin.html", media_type="text/html", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
 PANEL_ASSETS = {
     "panel.css": (TEMPLATES / "panel.css", "text/css"),
     "panel.js": (TEMPLATES / "panel.js", "application/javascript"),
@@ -7447,9 +7565,10 @@ async def public_schemes(request: Request, jeweller_id: str = "", db: AsyncSessi
 
 
 @api.get("/schemes/{sid}")
-async def public_scheme(sid: str, installment: float = 0, db: AsyncSession = Depends(get_db)):
+async def public_scheme(sid: str, request: Request, installment: float = 0, db: AsyncSession = Depends(get_db)):
     s = (await db.execute(select(GoldScheme).where(GoldScheme.id == sid, GoldScheme.is_active == True))).scalar_one_or_none()
-    if not s:
+    tid = _tenant_id(request)
+    if not s or (tid and tid != s.jeweller_id):  # another shop's app can never open this shop's scheme
         raise HTTPException(404, "Scheme not found")
     amt = installment if installment >= s.min_installment else s.min_installment
     return scheme_dict(s) | {"quote": scheme_quote(amt, s.months, s.benefit_pct or 0)}
@@ -7631,7 +7750,8 @@ async def scheme_rzp_callback(pid: str, request: Request, sig: str = "", db: Asy
 # shop panel: schemes, enrolments, offline instalments
 @api.get("/jeweller/v3/schemes")
 async def jp_schemes(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    rows = (await db.execute(select(GoldScheme).where(GoldScheme.jeweller_id == jeweller.id).order_by(GoldScheme.sort, GoldScheme.created_at))).scalars().all()
+    rows = (await db.execute(select(GoldScheme).where(GoldScheme.jeweller_id == jeweller.id, GoldScheme.archived != True)
+                             .order_by(GoldScheme.sort, GoldScheme.created_at))).scalars().all()
     counts = dict((await db.execute(select(SchemeEnrollment.scheme_id, func.count()).where(
         SchemeEnrollment.jeweller_id == jeweller.id, SchemeEnrollment.status != "cancelled").group_by(SchemeEnrollment.scheme_id))).all())
     return {"schemes": [scheme_dict(s) | {"members": counts.get(s.id, 0)} for s in rows]}
@@ -7639,7 +7759,7 @@ async def jp_schemes(jeweller: Jeweller = Depends(get_current_jeweller), db: Asy
 
 @api.post("/jeweller/v3/schemes")
 async def jp_scheme_add(body: SchemeBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    n = (await db.execute(select(func.count()).select_from(GoldScheme).where(GoldScheme.jeweller_id == jeweller.id))).scalar() or 0
+    n = (await db.execute(select(func.count()).select_from(GoldScheme).where(GoldScheme.jeweller_id == jeweller.id, GoldScheme.archived != True))).scalar() or 0
     if n >= 20:
         raise HTTPException(400, "You can have up to 20 schemes")
     s = GoldScheme(id=str(uuid.uuid4()), jeweller_id=jeweller.id, sort=n, **_validate_scheme(body))
@@ -7661,19 +7781,26 @@ async def jp_scheme_edit(sid: str, body: SchemeBody, jeweller: Jeweller = Depend
     return scheme_dict(s)
 
 
-@api.delete("/jeweller/v3/schemes/{sid}")
+# POST …/delete, not DELETE …/{sid}: the generic DELETE /jeweller/v3/{kind}/{item_id} (banners, FAQs) is registered earlier
+# and swallowed the request with "Not found" - that is why Delete did nothing in the Shop panel.
+@api.post("/jeweller/v3/schemes/{sid}/delete")
 async def jp_scheme_delete(sid: str, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
     s = (await db.execute(select(GoldScheme).where(GoldScheme.id == sid, GoldScheme.jeweller_id == jeweller.id))).scalar_one_or_none()
     if not s:
         raise HTTPException(404, "Scheme not found")
-    members = (await db.execute(select(func.count()).select_from(SchemeEnrollment).where(SchemeEnrollment.scheme_id == sid))).scalar() or 0
-    if members:
-        s.is_active = False  # keep history for existing members; just hide it from the app
+    running = (await db.execute(select(func.count()).select_from(SchemeEnrollment).where(
+        SchemeEnrollment.scheme_id == sid, SchemeEnrollment.status == "active"))).scalar() or 0
+    if running:
+        raise HTTPException(400, f"{running} customer(s) are still paying into this scheme. Cancel or complete their plans first "
+                                 "(Members list), or switch the scheme off with Edit so that nobody new can join.")
+    ever = (await db.execute(select(func.count()).select_from(SchemeEnrollment).where(SchemeEnrollment.scheme_id == sid))).scalar() or 0
+    if ever:
+        s.is_active, s.archived = False, True  # past members' records and payments stay; the scheme leaves the panel and the app
     else:
         await db.delete(s)
-    await audit(db, "jeweller", jeweller, "scheme.delete", s.name, {"members": members}, jeweller.id)
+    await audit(db, "jeweller", jeweller, "scheme.delete", s.name, {"past_members": ever}, jeweller.id)
     await db.commit()
-    return {"ok": True, "hidden": bool(members)}
+    return {"ok": True}
 
 
 @api.get("/jeweller/v3/scheme-enrollments")
@@ -7822,6 +7949,13 @@ async def autopay_checkout_page(ref: str, request: Request, sig: str = "", db: A
 var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
 
 
+async def _claim_once(db, key: str, value: str = "1") -> bool:
+    """True only for the FIRST caller of this key. It is written in the caller's own transaction, so the claim and the
+    credit are saved together (or not at all); a second request arriving at the same moment waits, then gets False."""
+    r = await db.execute(text("INSERT INTO app_settings(key, value) VALUES (:k, :v) ON CONFLICT (key) DO NOTHING RETURNING key"), {"k": key, "v": value})
+    return r.first() is not None
+
+
 async def _confirm_autopay(db, ref: str, payment_id: str) -> bool:
     """First instalment paid + mandate approved: store the token, then credit the SIP / mark the scheme instalment paid."""
     rec = await _json_setting(f"apay:{ref}")
@@ -7833,12 +7967,14 @@ async def _confirm_autopay(db, ref: str, payment_id: str) -> bool:
     if not cfg:
         return False
     pay = await _rzp_call(cfg, "GET", f"/payments/{payment_id}")
-    if pay.get("order_id") != rec["order"] or int(pay.get("amount", 0)) != _paise(rec["amount"]):
+    if pay.get("order_id") != rec["order"] or int(pay.get("amount", 0)) != _paise(rec["amount"]) or (pay.get("currency") or "INR") != "INR":
         return False
     if pay.get("status") == "authorized":
         pay = await _rzp_call(cfg, "POST", f"/payments/{payment_id}/capture", {"amount": _paise(rec["amount"]), "currency": "INR"})
     if pay.get("status") != "captured":
         return False
+    if not await _claim_once(db, f"paid:{payment_id}", ref):
+        return True  # already credited by the other confirmation (callback / webhook)
     token = pay.get("token_id") or ""
     freq = rec.get("freq", "monthly")
     nxt = (now_utc() + timedelta(days=APAY_DAYS.get(freq, 30))).isoformat()
@@ -7908,9 +8044,10 @@ async def _confirm_sip_recurring(db, map_val: str, payment_id: str, order_id: st
         return False
     cfg = await _pay_cfg(sip.jeweller_id)
     pay = await _rzp_call(cfg, "GET", f"/payments/{payment_id}") if cfg else {}
-    if pay.get("order_id") != order_id or pay.get("status") != "captured":
+    if pay.get("order_id") != order_id or pay.get("status") != "captured" or (pay.get("currency") or "INR") != "INR":
         return False
-    await _setting(f"sippaid:{order_id}", payment_id)
+    if not await _claim_once(db, f"sippaid:{order_id}", payment_id):
+        return True  # the other webhook for the same payment got here first
     customer = (await db.execute(select(Customer).where(Customer.id == sip.customer_id))).scalar_one()
     sip_amount = sip.amount
     sip.amount = int(pay.get("amount", 0)) / 100 or sip_amount  # credit exactly what was collected

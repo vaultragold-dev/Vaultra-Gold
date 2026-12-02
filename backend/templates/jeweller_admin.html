@@ -52,11 +52,11 @@ async function doLogin(e) {
   try {
     const r = await api('/jeweller/login', { method: 'POST', body: { email: $('#le').value.trim(), password: $('#lp').value } });
     if (S.tenant && r.jeweller.id !== S.tenant.id) throw new Error('This account does not belong to ' + S.tenant.business_name);
-    localStorage.setItem('jeweller_token', r.access_token);
+    tokSet('jeweller_token', r.access_token);
     S.me = r.jeweller; boot();
   } catch (err) { $('#lerr').textContent = err.message; b.disabled = false; b.textContent = 'Sign in'; }
 }
-function logout() { localStorage.removeItem('jeweller_token'); S.me = null; render(); }
+function logout() { tokDel('jeweller_token'); S.me = null; render(); }
 
 /* ── shell ────────────────────────────── */
 function shell(content) {
@@ -70,7 +70,7 @@ function shell(content) {
         `<button class="${S.tab === k ? 'on' : ''}" onclick="go('${k}')" data-tab="${k}">${icon(ic)}<span>${l}</span>${badge[k] ? `<span class="count">${badge[k]}</span>` : ''}</button>`).join('')}`).join('')}</nav>
       <div class="side-foot"><div class="avatar">${esc(initials(j.owner_name))}</div>
         <div class="who"><b>${esc(j.owner_name || '')}</b><span>Owner</span></div>
-        <button class="btn ghost sm" title="Sign out" onclick="logout()" id="logout-btn">${icon('logout')}</button></div>
+        ${SHOP_VIEW ? '' : `<button class="btn ghost sm" title="Change password" onclick="changePassword('/jeweller/password')" id="pw-btn">🔑</button>`}<button class="btn ghost sm" title="Sign out" onclick="logout()" id="logout-btn">${icon('logout')}</button></div>
     </aside>
     <main class="main">
       <div class="top"><button class="btn ghost sm menu-btn" onclick="$('#side').classList.toggle('open')">${icon('menu')}</button>
@@ -79,7 +79,7 @@ function shell(content) {
     </main></div>`;
 }
 function render() {
-  if (!localStorage.getItem('jeweller_token') || !S.me) { $('#root').innerHTML = loginView(); return; }
+  if (!tokGet('jeweller_token') || !S.me) { $('#root').innerHTML = loginView(); return; }
   const active = document.activeElement;
   const activeId = active && active.id ? active.id : null;
   const start = (active && 'selectionStart' in active) ? active.selectionStart : null;
@@ -561,7 +561,7 @@ async function uploadShopLogo(inp) {
   try {
     const res = await fetch(API + '/jeweller/settings/logo', {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + localStorage.getItem('jeweller_token') },
+      headers: { Authorization: 'Bearer ' + tokGet('jeweller_token') },
       body: fd,
     });
     const d = await res.json();
@@ -654,7 +654,8 @@ VIEWS.schemes = vSchemes; LOAD.schemes = loadSchemes; VIEWS.coins = vCoins; LOAD
 VIEWS.messages = vMsgs; LOAD.messages = loadMsgs; VIEWS.invoicing = vInvoicing; LOAD.invoicing = loadInvoicing; VIEWS.push = vPush; LOAD.push = loadPush;
 
 async function boot() {
-  try { if (!S.me) S.me = await api('/jeweller/me'); } catch (e) { localStorage.removeItem('jeweller_token'); render(); return; }
+  try { if (!S.me) S.me = await api('/jeweller/me'); } catch (e) { tokDel('jeweller_token'); render(); return; }
+  if (SHOP_VIEW && S.me.id !== SHOP_VIEW) { tokDel('jeweller_token'); S.me = null; render(); toast('This tab belongs to a different shop. Open the shop again from the Master panel.', true); return; }
   document.title = `${S.me.business_name} · Shop Panel`;
   if (!VIEWS[S.tab]) S.tab = 'dashboard';
   render(); LOAD[S.tab]?.(); if (S.tab !== 'dashboard') loadDash();
@@ -748,12 +749,11 @@ async function pollRedeemRequests() {
 setInterval(pollRedeemRequests, 8000);
 (async () => {
   try { const r = await fetch(`${API}/tenant/resolve?host=${encodeURIComponent(location.hostname)}`); if (r.ok) { S.tenant = (await r.json()).jeweller; document.title = S.tenant.business_name + ' · Shop Panel'; } } catch {}
-  const urlTok = new URLSearchParams(window.location.search).get('token');
-  if (urlTok) {
-    localStorage.setItem('jeweller_token', urlTok);
-    history.replaceState(null, '', window.location.pathname);
-  }
-  if (localStorage.getItem('jeweller_token')) boot(); else render();
+  // Opened by the Master: the one-time sign-in arrives after the # (it is never sent to the server or kept in history)
+  const urlTok = (location.hash.match(/[#&]t=([^&]+)/) || [])[1];
+  if (urlTok && SHOP_VIEW) tokSet('jeweller_token', decodeURIComponent(urlTok));
+  if (location.hash || location.search) history.replaceState(null, '', window.location.pathname);
+  if (tokGet('jeweller_token')) boot(); else render();
 })();
 </script>
 </body>

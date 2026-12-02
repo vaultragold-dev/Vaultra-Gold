@@ -5,7 +5,7 @@ import { API_BASE, api, setApiTenant, setToken } from "@/src/api";
 import { storage } from "@/src/utils/storage";
 import { TENANT_NAME, TENANT_PHONE } from "@/src/format";
 import { LOCKED_TENANT_ID, tenantConfig, type TenantTheme } from "@/src/tenantConfig";
-import { applyBrandTheme } from "@/src/theme";
+import { applyBrandFonts, applyBrandTheme } from "@/src/theme";
 import { registerPush, unregisterPush } from "@/src/push";
 
 export const DEFAULT_TENANT = "demo-jeweller-001";
@@ -202,6 +202,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         if (cfg.theme) {
           applyBrandTheme(cfg.theme);
+          await Promise.race([applyBrandFonts(cfg.theme).catch(() => {}), new Promise((r) => setTimeout(r, 3500))]);
         }
       } catch {}
       if (t) {

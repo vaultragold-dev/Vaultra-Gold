@@ -52,6 +52,8 @@ async def init_db():
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS text_color VARCHAR(7) DEFAULT ''",
         "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS app_font VARCHAR(30) DEFAULT ''",
         "ALTER TABLE jewellers ALTER COLUMN app_font TYPE VARCHAR(60)",
+        "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS font_scale DOUBLE PRECISION DEFAULT 1.0",
+        "ALTER TABLE gold_schemes ADD COLUMN IF NOT EXISTS archived BOOLEAN DEFAULT FALSE",
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS profile JSON DEFAULT '{}'",
         "ALTER TABLE products ADD COLUMN IF NOT EXISTS images JSON DEFAULT '[]'",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS store_lat DOUBLE PRECISION",

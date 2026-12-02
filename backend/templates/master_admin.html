@@ -51,7 +51,7 @@ function shell(c) {
   return `<div class="app"><aside class="side" id="side">
     <div class="brand"><div class="logo"><div class="mark">V</div><div><div class="name">Vaultra</div><div class="sub">Master Console</div></div></div></div>
     <nav class="nav">${NAV.map(([g, items]) => `<div class="group">${g}</div>${items.map(([k, l, ic]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="go('${k}')" data-tab="${k}">${icon(ic)}<span>${l}</span></button>`).join('')}`).join('')}</nav>
-    <div class="side-foot"><div class="avatar">${esc(initials(S.me?.name || 'Admin'))}</div><div class="who"><b>${esc(S.me?.name || 'Admin')}</b><span>Platform admin</span></div><button class="btn ghost sm" onclick="logout()" id="logout-btn">${icon('logout')}</button></div></aside>
+    <div class="side-foot"><div class="avatar">${esc(initials(S.me?.name || 'Admin'))}</div><div class="who"><b>${esc(S.me?.name || 'Admin')}</b><span>Platform admin</span></div><button class="btn ghost sm" title="Change password" onclick="changePassword('/master/password')" id="pw-btn">🔑</button><button class="btn ghost sm" title="Sign out" onclick="logout()" id="logout-btn">${icon('logout')}</button></div></aside>
     <main class="main"><div class="top"><button class="btn ghost sm menu-btn" onclick="$('#side').classList.toggle('open')">${icon('menu')}</button><h1>${TITLES[S.tab]}</h1><div class="spacer"></div>${rateChip(S.price)}</div>
     <div id="feedalert">${feedAlert(S.price)}</div>
     <div class="content">${c}</div></main></div>`;
@@ -108,7 +108,7 @@ const loadJ = () => safe(async () => { S.jewellers = await api('/master/jeweller
 async function openShopAdmin(jid) {
   try {
     const r = await api(`/master/jewellers/${jid}/impersonate-token`, { method: 'POST' });
-    window.open(r.admin_url, '_blank');
+    window.open(r.admin_url, 'shop-' + jid);  // one tab per shop: a second click returns to that shop's tab
     toast(`Opening ${r.business_name} Admin Panel...`);
   } catch (e) {
     toast(e.message, true);

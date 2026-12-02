@@ -11,7 +11,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { haptic } from "@/src/components/tools/haptics";
-import { LiquidGlass } from "@/src/components/Glass";
 import { LogoMark } from "@/src/components/Header";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
@@ -353,28 +352,37 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
           {rows.map((row, r) => (
             <View key={r} style={{ flexDirection: "row", justifyContent: "space-between", direction: "ltr", marginTop: r ? rowGap : 0 }}>
               {row.map((k) => (
+                // iPhone-style key: a plain filled circle (no border, no inner layers that could clip the digit),
+                // answering on touch-DOWN so the tap feels instant; Delete and Biometric are bare icons like iOS.
                 <Pressable
                   key={k || `blank-${r}`}
                   disabled={!k}
-                  onPress={() => (k === "del" ? del() : k === "bio" ? (haptic.tap(), onBiometric()) : press(k))}
+                  onPressIn={() => (k === "del" ? del() : k === "bio" ? haptic.tap() : k ? press(k) : undefined)}
+                  onPress={() => (k === "bio" ? onBiometric() : undefined)}
+                  android_disableSound
+                  accessibilityRole="button"
+                  accessibilityLabel={k === "del" ? "Delete" : k === "bio" ? "Unlock with biometrics" : k}
                   style={({ pressed }) => [
+                    styles.key,
                     { width: keySize, height: keySize, borderRadius: keySize / 2 },
+                    k === "del" || k === "bio" ? styles.keyBare : null,
                     !k && { opacity: 0 },
-                    pressed && k ? { transform: [{ scale: 0.94 }], opacity: 0.88 } : null,
+                    pressed && k ? (k === "del" || k === "bio" ? { opacity: 0.5 } : styles.keyDown) : null,
                   ]}
-                  hitSlop={4}
+                  hitSlop={Math.max(4, Math.floor(Math.min(colGap, rowGap) / 2))}
                   testID={`pin-key-${k || "blank"}`}
                 >
-                  {k ? (
-                    <LiquidGlass layer={3} radius={keySize / 2} style={{ width: keySize, height: keySize }} innerStyle={styles.keyInner}>
-                      {k === "del" ? (
-                        <Delete size={Math.round(keySize * 0.33)} color={colors.gold} strokeWidth={1.8} />
-                      ) : k === "bio" ? (
-                        <Fingerprint size={Math.round(keySize * 0.38)} color={colors.gold} strokeWidth={1.8} />
-                      ) : (
-                        <Text style={[styles.keyText, { fontSize: Math.round(keySize * 0.38) }]} allowFontScaling={false}>{k}</Text>
-                      )}
-                    </LiquidGlass>
+                  {k === "del" ? (
+                    <Delete size={Math.round(keySize * 0.36)} color={colors.ink} strokeWidth={1.7} />
+                  ) : k === "bio" ? (
+                    <Fingerprint size={Math.round(keySize * 0.42)} color={colors.ink} strokeWidth={1.6} />
+                  ) : k ? (
+                    <Text
+                      style={[styles.keyText, { fontSize: Math.round(keySize * 0.42), lineHeight: Math.round(keySize * 0.52) }]}
+                      allowFontScaling={false}
+                    >
+                      {k}
+                    </Text>
                   ) : null}
                 </Pressable>
               ))}
@@ -403,7 +411,10 @@ const styles = themed(() => ({
   dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1.5, borderColor: lightOr("rgba(27,26,23,0.35)", "rgba(255,255,255,0.55)") },
   dotOn: { backgroundColor: colors.ink, borderColor: colors.ink },
   err: { fontFamily: fonts.semibold, fontSize: 13, color: colors.error, marginTop: 12, minHeight: 18, textAlign: "center" },
-  keyInner: { alignItems: "center", justifyContent: "center" },
-  keyText: { fontFamily: fonts.displayBold, fontSize: 26, color: colors.ink },
+  key: { alignItems: "center", justifyContent: "center", backgroundColor: lightOr("rgba(27,26,23,0.07)", "rgba(255,255,255,0.13)") },
+  keyBare: { backgroundColor: "transparent" },
+  keyDown: { backgroundColor: lightOr("rgba(27,26,23,0.20)", "rgba(255,255,255,0.34)") },
+  // Sans lining figures (the serif display face has old-style digits that hang below the line and looked cut)
+  keyText: { fontFamily: fonts.medium, fontSize: 30, color: colors.ink, textAlign: "center", includeFontPadding: false, textAlignVertical: "center", fontVariant: ["lining-nums", "tabular-nums"] },
   forgot: { fontFamily: fonts.semibold, fontSize: 13, color: lightOr(colors.goldDeep, "rgba(255,255,255,0.84)") },
 }));

@@ -27,6 +27,8 @@ export type TenantTheme = {
   fontFamilies?: { body: string; display: string };
   /** font name (e.g. "Poppins-400") -> https URL of the .ttf; empty for the built-in classic style */
   fontFiles?: Record<string, string>;
+  /** App Studio text size for this shop: 1 = normal (0.85 - 1.25) */
+  fontScale?: number;
   /** "glass" = light / slate premium glass presets; "velvet" (or missing) = the royal velvet look */
   style?: "glass" | "velvet" | string;
   /** only for style = glass: background gradient [top, mid, bottom] per mode + accent (buttons/active icons) + soft (lighter accent) */

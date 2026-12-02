@@ -13,7 +13,7 @@ import { useToast } from "@/src/components/Toast";
 import { Button, Card, Sheet, StatusBadge } from "@/src/components/ui";
 import { grams, inr, shortDate } from "@/src/format";
 import { MySchemeCard, SchemeBanner, confirmCancelScheme, payInstalment, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
-import * as WebBrowser from "expo-web-browser";
+import { payInApp } from "@/src/payFlow";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
@@ -112,8 +112,10 @@ export default function SipScreen() {
       const r = await api("/sips", { method: "POST", body: { amount, frequency: freq, metal, tenant } });
       if (r.checkout_url) {
         // Real UPI AutoPay: pay the first instalment and approve the mandate in the UPI app
-        await WebBrowser.openBrowserAsync(r.checkout_url);
-        toast("success", "SIP set up", "Once your bank confirms, the first instalment is credited and future instalments debit automatically.");
+        const res = await payInApp(r.checkout_url);
+        if (res === "success") toast("success", "SIP started", "First instalment received. Future instalments debit automatically through UPI AutoPay.");
+        else if (res === "pending") toast("info", "Payment is being confirmed", "Your SIP starts as soon as the bank confirms. Nothing is credited before that.");
+        else toast("info", "SIP not started", "The payment was not completed, so no SIP was set up and no money was taken.");
       } else {
         toast("success", `${metal === "silver" ? "Silver" : "Gold"} SIP activated`, `Test mode (store has no payment gateway) · ${grams(r.grams_accumulated, 4)} added`);
       }

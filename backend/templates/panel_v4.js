@@ -205,8 +205,8 @@ async function saveScheme(id) {
 }
 async function delScheme(id) {
   const s = (S.schemes || []).find((x) => x.id === id); if (!s) return;
-  if (!confirm(s.members ? `${s.name} has ${s.members} member(s). Hide it from the app? Members keep their plans.` : `Delete ${s.name}?`)) return;
-  try { const r = await api(`/jeweller/v3/schemes/${id}`, { method: 'DELETE' }); toast(r.hidden ? 'Scheme hidden from the app' : 'Scheme deleted'); loadSchemes(); } catch (e) { toast(e.message, true); }
+  if (!confirm(`Delete "${s.name}"? It will be removed from this panel and from the app. Records of past members are kept.`)) return;
+  try { await api(`/jeweller/v3/schemes/${id}/delete`, { method: 'POST' }); toast('Scheme deleted'); loadSchemes(); } catch (e) { toast(e.message, true); }
 }
 function schemeCash(eid, amt) {
   openModal(`<div class="modal-h"><div><h3>Record counter payment</h3><p>Instalment of ${inr0(amt)} paid at the shop</p></div><button class="x" onclick="closeModal()">×</button></div>

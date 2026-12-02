@@ -1,7 +1,7 @@
 async function openShopAdmin(jid) {
   try {
     const r = await api(`/master/jewellers/${jid}/impersonate-token`, { method: 'POST' });
-    window.open(r.admin_url, '_blank');
+    window.open(r.admin_url, 'shop-' + jid);  // one tab per shop: a second click returns to that shop's tab
     toast(`Opening ${r.business_name} Admin Panel...`);
   } catch (e) {
     toast(e.message, true);
@@ -21,16 +21,19 @@ const loadStudio = () => safe(async () => {
 function pickDraft() {
   const a = (S.studio?.apps || []).find((x) => x.id === S.studioSel);
   const p = a ? (S.studio?.presets?.[a.theme_preset || 'royal_gold'] || {}) : {};
+  const legacyPair = !!a && String(a.primary_color || '').toUpperCase() === '#D4AF37' && String(a.secondary_color || '').toUpperCase() === '#1A1A2E';
   S.draft = a ? {
     app_name: a.app_name || `${a.business_name.split(' ')[0]} Gold`,
     bundle_id: a.bundle_id || a.suggested_bundle_id,
     theme_preset: a.theme_preset || 'royal_gold',
-    primary_color: a.primary_color || p.primaryColor || '#D4AF37',
-    secondary_color: a.secondary_color || p.secondaryColor || '#C5A028',
+    // gold + navy is what every shop used to be created with (never a choice): show the preset's own colours instead
+    primary_color: (legacyPair ? '' : a.primary_color) || p.primaryColor || '#D4AF37',
+    secondary_color: (legacyPair ? '' : a.secondary_color) || p.secondaryColor || '#C5A028',
     accent_color: a.accent_color || p.accentColor || '#111827',
     background_color: a.background_color || p.backgroundColor || '#FDF8E8',
     text_color: a.text_color || '#FFFFFF',
     app_font: a.app_font || 'classic',
+    font_scale: a.font_scale || 1,
     store_lat: a.store_lat ?? null,
     store_lng: a.store_lng ?? null,
     store_hours: a.store_hours || '',
@@ -113,8 +116,27 @@ function studioPickPreset(key) {
   render();
 }
 function studioPickFont(key) {
-  S.draft.app_font = key;
+  // the Master's own saved pairings are stored on the shop as "body|heading", so they keep working if the pairing is deleted
+  const p = (((S.studio && S.studio.fonts) || {}).pairs || {})[key];
+  S.draft.app_font = p && p.custom ? `${p.body}|${p.display}` : key;
   render();
+}
+function studioFontScale(v) {
+  S.draft.font_scale = Math.min(1.25, Math.max(0.85, Number(v) || 1));
+  render();
+}
+async function studioSavePair() {
+  const [b, x] = studioFontIds(S.draft);
+  const lib = ((S.studio && S.studio.fonts) || {}).fonts || {};
+  const label = prompt(`Name for this pairing (${(lib[b] || {}).name} + ${(lib[x] || {}).name}):`, '');
+  if (label === null) return;
+  if (label.trim().length < 2) return toast('Give the pairing a name (at least 2 letters)', true);
+  try { S.studio.fonts = await api('/master/app-studio/font-pairs', { method: 'POST', body: { label: label.trim(), body: b, display: x } }); toast('Saved to Ready pairings'); render(); } catch (e) { toast(e.message, true); }
+}
+async function studioDeletePair(key) {
+  const p = (((S.studio && S.studio.fonts) || {}).pairs || {})[key];
+  if (!p || !confirm(`Remove "${p.label}" from Ready pairings? Shops already using these fonts keep them.`)) return;
+  try { S.studio.fonts = await api('/master/app-studio/font-pairs/' + encodeURIComponent(key), { method: 'DELETE' }); toast('Pairing removed'); render(); } catch (e) { toast(e.message, true); }
 }
 function studioPickFontPart(part, id) {
   const [b, x] = studioFontIds(S.draft);
@@ -945,7 +967,7 @@ function glassPhoneTheme(P, d) {
     bgA: bg[0], bgB: bg[1], bgC: bg[2],
     bgGradient: dark ? `radial-gradient(120% 55% at 15% 0%,rgba(255,255,255,.16),transparent 55%),linear-gradient(165deg, ${bg[0]} 0%, ${bg[1]} 55%, ${bg[2]} 100%)`
       : `radial-gradient(120% 55% at 10% 0%,rgba(255,255,255,.9),transparent 55%),linear-gradient(165deg, ${bg[0]} 0%, ${bg[1]} 55%, ${bg[2]} 100%)`,
-    primary: acc, secondary: dark ? 'rgba(255,255,255,0.35)' : (g.soft || acc), brandPrimary: acc,
+    primary: acc, secondary: dark ? 'rgba(255,255,255,0.35)' : ((d.secondary_color && _HEX6.test(d.secondary_color)) ? d.secondary_color : (g.soft || acc)), brandPrimary: acc,
   };
 }
 
@@ -1626,11 +1648,21 @@ function vStudio() {
     const fontCards = `<div class="grid g3" style="align-items:end">
         <div class="field"><label>Body font (all text)</label><select class="select" id="st_font_body" onchange="studioPickFontPart('body',this.value)" data-testid="font-body">${fontOpts(curBody)}</select></div>
         <div class="field"><label>Heading font (prices &amp; titles)</label><select class="select" id="st_font_disp" onchange="studioPickFontPart('display',this.value)" data-testid="font-display">${fontOpts(curDisp)}</select></div>
-        <div class="field"><label>Ready pairing</label><select class="select" onchange="if(this.value)studioPickFont(this.value)" data-testid="font-pair"><option value="">— choose a pairing —</option>${Object.entries(fpairs).map(([k, p]) => `<option value="${k}" ${curPair && curPair[0] === k ? 'selected' : ''}>${esc(p.label)} · ${esc((flib[p.body] || {}).name || '')} + ${esc((flib[p.display] || {}).name || '')}</option>`).join('')}</select></div>
+        <div class="field"><label>Ready pairing</label><select class="select" onchange="if(this.value)studioPickFont(this.value)" data-testid="font-pair"><option value="">— choose a pairing —</option>${Object.entries(fpairs).map(([k, p]) => `<option value="${k}" ${curPair && curPair[0] === k ? 'selected' : ''}>${p.custom ? '★ ' : ''}${esc(p.label)} · ${esc((flib[p.body] || {}).name || '')} + ${esc((flib[p.display] || {}).name || '')}</option>`).join('')}</select></div>
       </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        ${curPair ? (curPair[1].custom
+          ? `<span class="sub">★ Your own pairing “${esc(curPair[1].label)}”</span><button class="btn sm" onclick="studioDeletePair('${esc(curPair[0])}')" data-testid="font-pair-delete">Remove from list</button>`
+          : `<span class="sub">This combination is the ready pairing “${esc(curPair[1].label)}”.</span>`)
+          : `<span class="sub">Like this combination? Keep it for other jewellers too:</span><button class="btn sm primary" onclick="studioSavePair()" data-testid="font-pair-save">★ Save as my Ready Pair</button>`}
+      </div>
+      <div class="field" style="margin-top:12px"><label>Text size in the app · <b>${Math.round((d.font_scale || 1) * 100)}%</b></label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${[[0.9, 'Small'], [1, 'Normal'], [1.08, 'Large'], [1.15, 'Extra large']].map(([v, l]) => `<button class="btn sm ${Math.abs((d.font_scale || 1) - v) < 0.005 ? 'primary' : ''}" onclick="studioFontScale(${v})" data-testid="font-scale-${v}">${l}</button>`).join('')}
+          <input type="range" min="0.85" max="1.25" step="0.01" value="${d.font_scale || 1}" onchange="studioFontScale(this.value)" style="flex:1;min-width:140px" data-testid="font-scale-range"></div>
+        <div class="hint" style="font-size:10.5px;color:#64748b;margin-top:3px">Applies to all text in this jeweller's app. Customers get it the next time they open the app — no new build.</div></div>
       <div style="margin-top:10px;padding:14px;border:1px solid #e2e8f0;border-radius:12px;background:#fff">
-        <div style="font-family:'${(flib[curDisp] || {}).name}',Georgia,serif;font-size:26px;font-weight:700;line-height:1.15">₹12,537.00 <span style="font-size:15px">Gold 24K</span></div>
-        <div style="font-family:'${(flib[curBody] || {}).name}',sans-serif;font-size:14px;margin-top:4px;color:#334155">Buy 24K digital gold from ₹100 · BIS Hallmarked jewellery · Auto SIP every month</div>
+        <div style="font-family:'${(flib[curDisp] || {}).name}',Georgia,serif;font-size:${Math.round(26 * (d.font_scale || 1))}px;font-weight:700;line-height:1.15">₹12,537.00 <span style="font-size:${Math.round(15 * (d.font_scale || 1))}px">Gold 24K</span></div>
+        <div style="font-family:'${(flib[curBody] || {}).name}',sans-serif;font-size:${Math.round(14 * (d.font_scale || 1) * 10) / 10}px;margin-top:4px;color:#334155">Buy 24K digital gold from ₹100 · BIS Hallmarked jewellery · Auto SIP every month</div>
       </div>`;
 
     const presetP = s.presets[d.theme_preset] || {};

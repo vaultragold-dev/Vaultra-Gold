@@ -172,6 +172,7 @@ export function Slider({ value, min, max, step, onChange, testID }: {
   const trackRef = useRef<React.ComponentRef<typeof View>>(null);
   const geo = useRef({ x: 0, w: 1 });
   const [w, setW] = useState(0);
+  const widthRef = useRef(0);
   const latest = useRef({ min, max, step, onChange, value });
   latest.current = { min, max, step, onChange, value };
   const lastTick = useRef(Math.round(value));
@@ -193,21 +194,30 @@ export function Slider({ value, min, max, step, onChange, testID }: {
     }
   }, []);
 
+  // The track's position on screen is known BEFORE the finger moves: `pageX - locationX` at touch-down is the
+  // track's left edge. (Measuring asynchronously let the first moves run against an unmeasured track, which threw
+  // the value to the maximum and made the drag feel broken.)
   const pan = useMemo(
     () =>
       PanResponder.create({
+        // capture phase: the slider takes the touch before the page's scroll view or a parent pressable can
+        onStartShouldSetPanResponderCapture: () => true,
+        onMoveShouldSetPanResponderCapture: () => true,
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
         onPanResponderTerminationRequest: () => false,
         onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: (e) => {
-          const px = e.nativeEvent.pageX;
-          trackRef.current?.measureInWindow((x, _y, width) => {
-            geo.current = { x, w: width || 1 };
-            setFromX(px);
+          const { pageX, locationX } = e.nativeEvent;
+          const width = widthRef.current || 1;
+          // locationX is relative to the touched view; it is only trusted when it lies inside the track
+          geo.current = { x: locationX >= 0 && locationX <= width ? pageX - locationX : geo.current.x, w: width };
+          setFromX(pageX);
+          trackRef.current?.measureInWindow((x, _y, wd) => {
+            if (wd > 0 && Number.isFinite(x)) geo.current = { x, w: wd };
           });
         },
-        onPanResponderMove: (_e, g) => setFromX(g.moveX),
+        onPanResponderMove: (e, g) => setFromX(g.moveX || e.nativeEvent.pageX),
       }),
     [setFromX],
   );
@@ -216,7 +226,14 @@ export function Slider({ value, min, max, step, onChange, testID }: {
   return (
     <View
       ref={trackRef}
-      onLayout={(e) => setW(e.nativeEvent.layout.width)}
+      onLayout={(e) => {
+        const width = e.nativeEvent.layout.width;
+        widthRef.current = width;
+        setW(width);
+        trackRef.current?.measureInWindow((x, _y, wd) => {
+          if (wd > 0 && Number.isFinite(x)) geo.current = { x, w: wd };
+        });
+      }}
       style={styles.sliderHit}
       {...pan.panHandlers}
       testID={testID}

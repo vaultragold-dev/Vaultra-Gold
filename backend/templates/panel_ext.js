@@ -1,6 +1,6 @@
 /* Shop panel: Catalogue (making %), App Content, SIP, Gold Goals */
 async function uploadImage(file, tokenKey, path) {
-  const tok = localStorage.getItem(tokenKey);
+  const tok = tokGet(tokenKey);
   if (!tok) {
     if (typeof logout === 'function') logout();
     const err = new Error('Session expired — please sign in again');
@@ -13,7 +13,7 @@ async function uploadImage(file, tokenKey, path) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401) {
-      localStorage.removeItem(tokenKey);
+      tokDel(tokenKey);
       if (typeof logout === 'function') logout();
     }
     const err = new Error(r.status === 401 ? 'Session expired — please sign in again' : (d.detail || 'Upload failed'));
@@ -193,7 +193,7 @@ function infoModal(title, text, rows = []) {
 }
 async function photoInto(elId, path, tokenKey) {
   try {
-    const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + localStorage.getItem(tokenKey) } });
+    const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + tokGet(tokenKey) } });
     const el = document.getElementById(elId); if (!el) return;
     if (!r.ok) { el.innerHTML = '<span>No photo submitted</span>'; return; }
     el.innerHTML = `<img src="${URL.createObjectURL(await r.blob())}" alt="KYC photo" style="width:100%;height:100%;object-fit:cover;border-radius:12px">`;
@@ -259,14 +259,14 @@ function customerDrawer(d, showShop) {
       <div class="card pad"><div class="kv"><span>KYC</span><b>${statusBadge(c.kyc_status)}</b></div><div class="kv"><span>Email</span><b>${esc(c.email || '—')}</b></div><div class="kv"><span>Date of birth</span><b>${c.dob ? (isDob(c.dob) ? esc(dobFmt(c.dob)) : `<span style="color:#B42318">${esc(c.dob)} (invalid)</span>`) : '—'}</b></div><div class="kv"><span>Gender</span><b style="text-transform:capitalize">${esc(c.gender || '—')}</b></div><div class="kv"><span>Referral code</span><b><code>${esc(c.referral_code)}</code></b></div><div class="kv"><span>Customer since</span><b>${dOnly(c.created_at)}</b></div>
         <div class="kv"><span>App MPIN</span><b>${c.mpin_reset_at ? '<span class="badge amber">Reset requested ' + dOnly(c.mpin_reset_at) + '</span> ' : ''}<button class="btn sm" onclick="resetMpin('${c.id}', ${showShop ? 'true' : 'false'})">Reset MPIN</button></b></div>
         <div class="sub" style="margin-top:4px">For security the MPIN is never shown to anyone. "Reset MPIN" makes the customer set a new one the next time they open the app.</div></div>
-      ${!showShop && typeof customerInvoiceCard === 'function' && localStorage.getItem('jeweller_token') ? customerInvoiceCard(c) + '<div id="cust-profile-box"></div>' : ''}
+      ${!showShop && typeof customerInvoiceCard === 'function' && tokGet('jeweller_token') ? customerInvoiceCard(c) + '<div id="cust-profile-box"></div>' : ''}
       ${d.sips.length ? `<div class="card"><div class="card-h"><h3>SIPs</h3></div><div class="list">${d.sips.map((x) => `<div class="item"><div class="grow"><div class="t">${inr0(x.amount)} / ${esc(x.frequency)} · ${metalTag(x.metal)}</div><div class="s">${x.installments} paid</div></div>${statusBadge(x.status)}</div>`).join('')}</div></div>` : ''}
       ${d.pickups.length ? `<div class="card"><div class="card-h"><h3>Store pickups</h3></div><div class="list">${d.pickups.map((p) => `<div class="item"><div class="grow"><div class="t">${esc(p.item)}</div><div class="s">${g4(p.grams)} · ${dt(p.created_at)}</div></div>${statusBadge(p.status)}</div>`).join('')}</div></div>` : ''}
       <div class="card"><div class="card-h"><h3>Activity</h3><span style="font-size:12px;color:var(--mute)">${d.timeline.length} entries</span></div><div class="timeline">
         ${d.timeline.length ? d.timeline.map((o) => `<div class="ev">${evIc(o)}<div class="grow"><div style="font-weight:600">${lbl[o.type] || o.type} · ${metalTag(o.metal)}</div><div style="font-size:12px;color:var(--mute)">${dt(o.created_at)} · ${esc(o.invoice_no)}</div></div>
           <div style="text-align:right"><div class="num" style="font-weight:600">${o.side === 'redeem' ? '−' : '+'}${g4(o.grams)}</div><div style="font-size:12px;color:var(--mute)" class="num">${inr(o.total)}</div></div></div>`).join('') : '<div class="empty">No activity yet</div>'}
       </div></div></div>`);
-  if (!showShop && typeof loadCustProfile === 'function' && localStorage.getItem('jeweller_token')) loadCustProfile(c.id);
+  if (!showShop && typeof loadCustProfile === 'function' && tokGet('jeweller_token')) loadCustProfile(c.id);
 }
 
 /* ── dues: shop → Master (metal value + GST; shop keeps commission) ── */
@@ -594,14 +594,14 @@ function billInvoiceBar(id, b) {
 
 /* ── Invoice downloads (shop): one order, one customer, or a whole month — ZIP of PDFs / GST register PDF / Excel / CSV ── */
 async function jDownload(path, fallback, btn) {
-  const tok = localStorage.getItem('jeweller_token') || '';
+  const tok = tokGet('jeweller_token') || '';
   if (!tok) { if (typeof logout === 'function') logout(); return toast('Session expired — please sign in again', true); }
   const old = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = 'Preparing…'; }
   try {
     const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + tok } });
     if (!r.ok) {
-      if (r.status === 401) { localStorage.removeItem('jeweller_token'); if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
+      if (r.status === 401) { tokDel('jeweller_token'); if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
       const d = await r.json().catch(() => ({}));
       throw new Error(d.detail || 'Download failed');
     }
@@ -706,4 +706,20 @@ async function pushDisconnect() {
 async function pushTest() {
   const phone = ($('#push_test').value || '').trim(); if (!isPhone10(phone)) return toast('Enter the 10-digit mobile number', true);
   try { const r = await api('/jeweller/v3/push/test', { method: 'POST', body: { phone } }); toast(r.message); loadPush(); } catch (e) { toast(e.message, true); }
+}
+
+/* Change password (Master and Shop panels) */
+function changePassword(path) {
+  openModal(`<div class="modal-h"><div><h3>Change password</h3><p>At least 10 characters, with letters and numbers</p></div><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-b"><div class="field"><label>Current password</label><input class="input" type="password" id="pw_cur" autocomplete="current-password"></div>
+    <div class="field"><label>New password</label><input class="input" type="password" id="pw_new" autocomplete="new-password" minlength="10"></div>
+    <div class="field"><label>New password again</label><input class="input" type="password" id="pw_new2" autocomplete="new-password"></div></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="pw_save" onclick="savePassword('${path}')">Change password</button></div>`);
+}
+async function savePassword(path) {
+  const cur = $('#pw_cur').value, nw = $('#pw_new').value;
+  if (nw !== $('#pw_new2').value) return toast('The two new passwords do not match', true);
+  if (nw.length < 10) return toast('Use at least 10 characters', true);
+  const b = $('#pw_save'); b.disabled = true;
+  try { await api(path, { method: 'POST', body: { current: cur, new: nw } }); closeModal(); toast('Password changed'); } catch (e) { toast(e.message, true); b.disabled = false; }
 }

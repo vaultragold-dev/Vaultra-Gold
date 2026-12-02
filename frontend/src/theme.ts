@@ -833,12 +833,33 @@ export function glassLift(): ViewStyle {
  * Theme-aware StyleSheet: the factory re-runs (once) after every light/dark or brand theme switch,
  * so module-level styles always use the current colours without restarting the app.
  */
+/** The shop's App Studio text size (1 = normal). Kept in a narrow range so fixed-height rows never clip. */
+function textScale(): number {
+  const v = Number(activeTheme?.fontScale);
+  return Number.isFinite(v) && v > 0 ? Math.min(1.25, Math.max(0.85, v)) : 1;
+}
+
+/** Applies the shop's text size to every style that sets a font size (and its line height). */
+function scaleText<T>(sheet: T): T {
+  const k = textScale();
+  if (k === 1 || !sheet || typeof sheet !== "object") return sheet;
+  const out: any = {};
+  for (const [name, st] of Object.entries(sheet as any)) {
+    const s: any = st;
+    if (s && typeof s === "object" && typeof s.fontSize === "number") {
+      out[name] = { ...s, fontSize: Math.round(s.fontSize * k * 10) / 10 };
+      if (typeof s.lineHeight === "number") out[name].lineHeight = Math.round(s.lineHeight * k * 10) / 10;
+    } else out[name] = s;
+  }
+  return out as T;
+}
+
 export function themed<T extends NamedStyles<T> | NamedStyles<any>>(factory: () => T & NamedStyles<any>): T {
   let cache: T | null = null;
   let ver = -1;
   const get = (): T => {
     if (!cache || ver !== themeVersion) {
-      cache = StyleSheet.create(factory() as any) as unknown as T;
+      cache = StyleSheet.create(scaleText(factory()) as any) as unknown as T;
       ver = themeVersion;
     }
     return cache;
@@ -1004,6 +1025,6 @@ export function makeStyles<T extends NamedStyles<T> | NamedStyles<any>>(
 ): () => T {
   return function useStyles(): T {
     const { colors } = useTheme();
-    return useMemo(() => StyleSheet.create(factory(colors)), [colors]);
+    return useMemo(() => StyleSheet.create(scaleText(factory(colors))), [colors]);
   };
 }

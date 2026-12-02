@@ -39,6 +39,7 @@ class Jeweller(Base):
     background_color = Column(String(7), default="")
     text_color = Column(String(7), default="")
     app_font = Column(String(60), default="")  # App Studio font style key (white_label.FONT_PAIRS)
+    font_scale = Column(Float, default=1.0)  # App Studio text size multiplier (0.85 - 1.25)
     store_lat = Column(Float, nullable=True)
     store_lng = Column(Float, nullable=True)
     store_hours = Column(String(120), default="")
@@ -260,6 +261,7 @@ class GoldScheme(Base):
     steps = Column(JSON, default=list)                   # how it works
     terms = Column(JSON, default=list)                   # terms & conditions, point-wise
     is_active = Column(Boolean, default=True)
+    archived = Column(Boolean, default=False)  # deleted by the shop while it still had past members (records are kept)
     sort = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
