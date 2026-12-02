@@ -279,3 +279,52 @@ async function loadCustProfile(cid) {
         <button class="btn sm" ${p.has_cheque ? '' : 'disabled'} onclick="jDownload('/jeweller/v3/customers/${cid}/doc/cheque','cheque.webp',this)">Cancelled cheque ${p.has_cheque ? '' : '(not uploaded)'}</button></div></div>`;
   } catch (e) { box.innerHTML = ''; }
 }
+
+/* ── Policies (shop): the shop's own Privacy Policy, Terms, Refund policy and Delete-account page for its app ── */
+async function loadPolicies() { try { S.pol = await api('/jeweller/v3/policies'); S.polDoc = S.polDoc || 'privacy'; } catch (e) { toast(e.message, true); } if (S.tab === 'policies') render(); }
+function polFrame() { const P = S.pol; return P ? `${P.urls[S.polDoc]}?v=${S.polRev || 0}` : 'about:blank'; }
+function polShow(doc) { S.polDoc = doc; const f = $('#pol-frame'); if (f) f.src = polFrame(); document.querySelectorAll('[data-pol]').forEach((b) => b.classList.toggle('primary', b.dataset.pol === doc)); }
+function polCopy(u) { navigator.clipboard?.writeText(u).then(() => toast('Link copied'), () => toast('Could not copy - select the link and copy it', true)); }
+function vPolicies() {
+  const head = `<div class="page-head"><div><h2>Policies</h2><p>Your own Privacy Policy, Terms, Refund policy and Delete-account page. Fill in your details once: the pages are written in <b>your brand's name only</b>, shown in your app, and their links are what Google Play and the App Store ask for.</p></div></div>`;
+  const P = S.pol; if (!P) return head + loading;
+  const d = P.details;
+  const f = (k, label, ph, extra = '') => `<div class="field"><label>${label}</label><input class="input" id="pl_${k}" value="${esc(d[k] || '')}" placeholder="${esc(ph)}" ${extra}></div>`;
+  const ta = (k, label) => `<div class="field" style="grid-column:1/-1"><label>${label} <span class="sub">(optional - one point per line)</span></label><textarea class="input" id="pl_${k}" rows="3" maxlength="3000" style="height:auto;padding:10px">${esc(d[k] || '')}</textarea></div>`;
+  const warn = P.missing.length ? `<div class="feed-alert" style="margin:0 0 14px"><div class="fa-dot"></div><div><b>Add these before you submit the app to the stores:</b> ${P.missing.map(esc).join(', ')}</div></div>`
+    : (d.saved ? '' : `<div class="feed-alert" style="margin:0 0 14px"><div class="fa-dot"></div><div><b>Check the details and press Save</b> - until then the pages use your shop profile.</div></div>`);
+  return head + warn + `<div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);align-items:start">
+    <div class="card pad" data-testid="policy-form">
+      <h3 style="font-size:15px;margin:0 0 10px">Your details</h3>
+      <div class="grid g2">
+        ${f('brand', 'Brand / app name', 'MVZA Jewels', 'maxlength="60"')}
+        ${f('legal_name', 'Legal business name', 'MVZA Jewels Private Limited', 'maxlength="120"')}
+        <div class="field" style="grid-column:1/-1"><label>Business address</label><input class="input" id="pl_address" value="${esc(d.address || '')}" placeholder="Shop no., street, city, state, pincode" maxlength="300"></div>
+        ${f('email', 'Support e-mail', 'support@yourshop.com', 'type="email" maxlength="120"')}
+        ${f('phone', 'Support phone', '10-digit number', 'maxlength="20"')}
+        ${f('grievance_officer', 'Grievance officer name', 'Name of the person who handles complaints', 'maxlength="80"')}
+        ${f('jurisdiction', 'City for legal jurisdiction', 'Ahmedabad', 'maxlength="60"')}
+        ${f('effective_date', 'Effective date', '', 'type="date"')}
+        ${ta('extra_privacy', 'Extra points for the Privacy Policy')}
+        ${ta('extra_terms', 'Extra points for the Terms')}
+        ${ta('extra_refund', 'Extra points for the Refund policy')}
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn primary" id="pl-save" onclick="polSave()">Save &amp; update pages</button></div>
+      <div class="sub" style="margin-top:10px">These pages are a general template for a jeweller selling digital gold in India. They are not legal advice - have your CA or lawyer read them once and add anything specific in the boxes above.</div>
+      <h3 style="font-size:15px;margin:18px 0 8px">Links for Google Play &amp; App Store</h3>
+      ${Object.entries(P.docs).map(([k, label]) => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><div style="flex:1;min-width:0"><b style="font-size:12.5px">${esc(label)}${k === 'privacy' ? ' <span class="sub">- Privacy policy URL</span>' : k === 'delete-account' ? ' <span class="sub">- Account deletion URL</span>' : ''}</b><div class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(P.urls[k])}</div></div><button class="btn sm" onclick="polCopy('${esc(P.urls[k])}')">Copy</button></div>`).join('')}
+    </div>
+    <div class="card pad" data-testid="policy-preview">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <h3 style="font-size:15px;margin:0">Preview - as customers see it</h3>
+        <a class="btn sm" href="${esc(P.urls[S.polDoc])}" target="_blank" rel="noopener">Open in new tab ↗</a></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${Object.entries(P.docs).map(([k, label]) => `<button class="btn sm ${S.polDoc === k ? 'primary' : ''}" data-pol="${k}" onclick="polShow('${k}')">${esc(label)}</button>`).join('')}</div>
+      <iframe id="pol-frame" src="${esc(polFrame())}" title="Policy preview" style="width:100%;height:640px;border:1px solid #e2e8f0;border-radius:12px;background:#fff"></iframe>
+    </div></div>`;
+}
+async function polSave() {
+  const body = {}; ['brand', 'legal_name', 'address', 'email', 'phone', 'grievance_officer', 'jurisdiction', 'effective_date', 'extra_privacy', 'extra_terms', 'extra_refund'].forEach((k) => { body[k] = ($('#pl_' + k)?.value || '').trim(); });
+  if (body.brand.length < 2 || body.legal_name.length < 2) return toast('Enter your brand name and legal business name', true);
+  const b = $('#pl-save'); b.disabled = true;
+  try { S.pol = await api('/jeweller/v3/policies', { method: 'PUT', body }); S.polRev = Date.now(); toast('Saved - your policy pages are updated'); render(); } catch (e) { toast(e.message, true); b.disabled = false; }
+}

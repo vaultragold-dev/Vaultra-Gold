@@ -21,6 +21,7 @@ import kyc_cashfree as ks
 import invoicing as inv
 import push_fcm as push
 import store_signing as ss
+import policies as pol
 import bcrypt, jwt
 
 ROOT_DIR = Path(__file__).parent
@@ -2863,11 +2864,31 @@ async def _payment_reversed_event(db, jid: str, name: str, payload: dict):
     if not await _claim_once(db, f"rev:{ev_id}"):
         return
     label = "Refund" if why == "refund" else "Lost dispute"
-    if not t:  # e.g. a Gold Scheme instalment: there is no metal to take back automatically
-        sp = (await db.execute(select(SchemePayment).where(SchemePayment.reference == payment_id))).scalars().first()
-        await _shop_alert(db, jid, f"{label} of ₹{paise / 100:,.2f} needs your attention",
-                          f"{label} for Razorpay payment {payment_id}" + (" (a Gold Scheme instalment)" if sp else "") +
-                          ". Nothing was changed automatically - please correct the customer's plan / record by hand.")
+    if not t:
+        sp = (await db.execute(select(SchemePayment).where(SchemePayment.reference == payment_id, SchemePayment.jeweller_id == jid)
+                               .with_for_update())).scalars().first()
+        if sp and sp.status == "paid" and paise >= int(round(sp.amount * 100)) - 1:
+            # The whole instalment went back: it no longer counts towards the plan.
+            e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == sp.enrollment_id).with_for_update())).scalar_one()
+            sp.status, sp.note = "refunded", f"{label} {ev_id}"[:200]
+            e.paid_count = max(0, (e.paid_count or 0) - 1)
+            e.paid_total = r2(max(0.0, (e.paid_total or 0) - sp.amount))
+            reopened = e.status == "matured"
+            if reopened:
+                e.status = "active"  # one instalment short again
+            used = e.status == "redeemed"
+            name_s = (e.snapshot or {}).get("name", "Gold Scheme")
+            db.add(Notification(id=str(uuid.uuid4()), customer_id=e.customer_id, type="scheme", title=f"{label}: scheme instalment reversed",
+                                message=f"₹{sp.amount:,.0f} for instalment {sp.installment_no} of {name_s} went back to your bank account, so that "
+                                        f"instalment is no longer counted. Paid so far: {e.paid_count}/{e.months}."))
+            await _shop_alert(db, jid, f"{label} of ₹{paise / 100:,.2f}: instalment {sp.installment_no} of {name_s} reversed",
+                              f"Account {e.account_no or e.id[:8]}: paid instalments are now {e.paid_count}/{e.months} (₹{e.paid_total:,.0f})."
+                              + (" ⚠ This plan was ALREADY REDEEMED at the store - please settle the amount with the customer." if used
+                                 else " The plan is active again and needs this instalment." if reopened else ""))
+        else:
+            await _shop_alert(db, jid, f"{label} of ₹{paise / 100:,.2f} needs your attention",
+                              f"{label} for Razorpay payment {payment_id}" + (" (part of a Gold Scheme instalment)" if sp else "") +
+                              ". Nothing was changed automatically - please correct the customer's record by hand.")
         await db.commit()
         return
     c = (await db.execute(select(Customer).where(Customer.id == t.customer_id).with_for_update().execution_options(populate_existing=True))).scalar_one()
@@ -7338,26 +7359,82 @@ async def master_delete_account():
     return HTMLResponse(wl.delete_account_html(None))
 
 
-@api.get("/tenant/{jid}/privacy", response_class=HTMLResponse)
-async def tenant_privacy(jid: str, db: AsyncSession = Depends(get_db)):
+# ── Each shop's own legal pages (Privacy, Terms, Refund, Delete account): only the shop's name appears on them ──
+async def _policy_details(db, j) -> dict:
+    saved = await _json_setting(f"policy:{j.id}")
+    return pol.details(j, saved, (await _json_setting(f"inv:{j.id}")).get("legal_name", ""))
+
+
+def _policy_urls(jid: str, base: str) -> dict:
+    return {k: f"{base}/api/tenant/{jid}/{k}" for k in pol.DOCS}
+
+
+async def _tenant_policy_page(jid: str, doc: str, db):
     j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
     if not j:
         raise HTTPException(404, "Store not found")
-    return HTMLResponse(wl.privacy_html(j))
+    return HTMLResponse(pol.page(doc, await _policy_details(db, j)), headers={"Cache-Control": "no-cache"})
+
+
+# Public pages linked from the app and given to Google Play / the App Store (privacy and delete-account URLs).
+# One explicit route per page: a catch-all /tenant/{jid}/{doc} would swallow the other /tenant/{jid}/... routes below.
+@api.get("/tenant/{jid}/privacy", response_class=HTMLResponse)
+async def tenant_privacy(jid: str, db: AsyncSession = Depends(get_db)):
+    return await _tenant_policy_page(jid, "privacy", db)
 
 
 @api.get("/tenant/{jid}/terms", response_class=HTMLResponse)
 async def tenant_terms(jid: str, db: AsyncSession = Depends(get_db)):
-    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
-    if not j:
-        raise HTTPException(404, "Store not found")
-    return HTMLResponse(wl.privacy_html(j, terms=True))
+    return await _tenant_policy_page(jid, "terms", db)
+
+
+@api.get("/tenant/{jid}/refund", response_class=HTMLResponse)
+async def tenant_refund(jid: str, db: AsyncSession = Depends(get_db)):
+    return await _tenant_policy_page(jid, "refund", db)
 
 
 @api.get("/tenant/{jid}/delete-account", response_class=HTMLResponse)
 async def tenant_delete_account(jid: str, db: AsyncSession = Depends(get_db)):
-    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
-    return HTMLResponse(wl.delete_account_html(j))
+    return await _tenant_policy_page(jid, "delete-account", db)
+
+
+class PolicyBody(BaseModel):
+    brand: str = Field(min_length=2, max_length=60)
+    legal_name: str = Field(min_length=2, max_length=120)
+    address: str = Field(default="", max_length=300)
+    email: str = Field(default="", max_length=120)
+    phone: str = Field(default="", max_length=20)
+    grievance_officer: str = Field(default="", max_length=80)
+    jurisdiction: str = Field(default="", max_length=60)
+    effective_date: str = Field(default="", max_length=10)
+    extra_privacy: str = Field(default="", max_length=3000)
+    extra_terms: str = Field(default="", max_length=3000)
+    extra_refund: str = Field(default="", max_length=3000)
+
+
+@api.get("/jeweller/v3/policies")
+async def jp_policies(request: Request, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    d = await _policy_details(db, jeweller)
+    return {"details": d, "missing": pol.missing(d), "docs": pol.DOCS, "urls": _policy_urls(jeweller.id, _site_base(request))}
+
+
+@api.put("/jeweller/v3/policies")
+async def jp_policies_save(body: PolicyBody, request: Request, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    v = {k: re.sub(r"[ \t]+", " ", str(getattr(body, k) or "")).strip() for k in pol.FIELDS}
+    if v["email"]:
+        v["email"] = clean_email(v["email"], label="Support e-mail")
+    if v["effective_date"]:
+        try:
+            datetime.strptime(v["effective_date"], "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(400, "Effective date must be a valid date")
+    else:
+        v["effective_date"] = now_utc().date().isoformat()
+    await _setting(f"policy:{jeweller.id}", json.dumps(v))
+    await audit(db, "jeweller", jeweller, "policies.update", v["brand"], {}, jeweller.id)
+    await db.commit()
+    d = await _policy_details(db, jeweller)
+    return {"details": d, "missing": pol.missing(d), "docs": pol.DOCS, "urls": _policy_urls(jeweller.id, _site_base(request))}
 
 
 @api.get("/master/v3/audit")

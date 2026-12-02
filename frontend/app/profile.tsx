@@ -27,7 +27,9 @@ import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
-import { api, apiUpload } from "@/src/api";
+import * as WebBrowser from "expo-web-browser";
+
+import { API_BASE, api, apiUpload } from "@/src/api";
 import { uploadForm } from "@/src/utils/upload";
 import { LogoMark } from "@/src/components/Header";
 import { useToast } from "@/src/components/Toast";
@@ -146,7 +148,12 @@ export default function Profile() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const toast = useToast();
-  const { user, token, signOut, refresh, tenantName } = useApp();
+  const { user, token, signOut, refresh, tenantName, tenant } = useApp();
+  // This shop's own Privacy Policy / Terms / Refund / Delete-account pages (written in the shop's name), inside the app
+  const openPolicies = () => {
+    const url = `${API_BASE.replace(/\/+$/, "")}/tenant/${tenant}/privacy`;
+    WebBrowser.openBrowserAsync(url).catch(() => Linking.openURL(url));
+  };
   const { scheme, toggle: toggleTheme } = useTheme();
   const scrollRef = useRef<any>(null);
   const [settingsY, setSettingsY] = useState(0);
@@ -593,7 +600,7 @@ export default function Profile() {
             <Text style={styles.linkText}>FAQ & Help</Text>
             <ArrowRight size={16} color={colors.muted} />
           </Pressable>
-          <Pressable style={styles.link} onPress={() => Linking.openURL("https://master.vaultragold.com/privacy")} testID="profile-privacy-link">
+          <Pressable style={styles.link} onPress={openPolicies} testID="profile-privacy-link">
             <ShieldCheck size={20} color={colors.onSurfaceTertiary} />
             <Text style={styles.linkText}>Privacy Policy & Terms</Text>
             <ArrowRight size={16} color={colors.muted} />
@@ -615,7 +622,7 @@ export default function Profile() {
             { icon: <BadgeCheck size={20} color={colors.goldBright} />, label: "KYC & account settings", onPress: () => scrollRef.current?.scrollTo?.({ y: settingsY, animated: true }) },
             { icon: <Users size={20} color={colors.goldBright} />, label: "Refer & Earn", onPress: () => router.push("/referral") },
             { icon: <HelpCircle size={20} color={colors.goldBright} />, label: "FAQ & Help", onPress: () => router.push("/faq") },
-            { icon: <ShieldCheck size={20} color={colors.goldBright} />, label: "Privacy Policy & Terms", onPress: () => Linking.openURL("https://master.vaultragold.com/privacy") },
+            { icon: <ShieldCheck size={20} color={colors.goldBright} />, label: "Privacy Policy & Terms", onPress: openPolicies },
             { icon: <LogOut size={20} color={colors.error} />, label: "Sign Out", danger: true, onPress: doSignOut },
           ].map((m) => (
             <Pressable
