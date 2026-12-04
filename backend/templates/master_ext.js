@@ -348,3 +348,49 @@ async function mMsgWithdraw(id) {
   if (!confirm('Remove this update from the shop panels?')) return;
   try { await api(`/master/v3/messages/${id}/withdraw`, { method: 'POST' }); toast('Update withdrawn'); loadMMsg(); } catch (e) { toast(e.message, true); }
 }
+
+/* ── Platform E-mail (master SMTP for Shop Panel password resets) ── */
+S.mmail = null;
+const loadMmail = () => safe(async () => { S.mmail = await api('/master/mail'); }, 'mail');
+function vMmail() {
+  const head = ph('Platform Email', 'Connect a Vaultra sender mailbox to e-mail Shop Panel password reset codes to shop owners.');
+  const d = S.mmail; if (!d) return head + loading;
+  const m = d.email, p = d.presets[m.preset] || d.presets.gmail, custom = m.preset === 'custom';
+  const inp = (id, val, phTxt = '', extra = '') => `<input class="input" id="${id}" value="${esc(val ?? '')}" placeholder="${esc(phTxt)}" ${extra}>`;
+  const sw = (id, on) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span></label>`;
+  return head + `<div class="note gray section">${icon('mail')}<span><b>How Shop Panel Forgot Password sends codes:</b> Reset e-mails go from this Platform Email mailbox first. If Platform Email is not set yet, it falls back to the shop's own SMTP (Invoices & E-mail) or sends a Mobile OTP via Hanu OTP.</span></div>
+  <div class="card pad section"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <h3 class="card-t" style="margin:0">Sender mailbox ${m.connected ? (m.verified_at ? '<span class="badge green">Connected & tested</span>' : '<span class="badge amber">Saved — send a test</span>') : '<span class="badge red">Not connected</span>'}</h3>
+      <button class="btn sm primary" id="mm_save" onclick="mmailSave()">Save e-mail settings</button></div>
+    <div class="grid g3" style="margin-top:12px">
+      <div class="field"><label>E-mail provider</label><select class="select" id="mm_preset" onchange="mmailPreset(this.value)">${Object.entries(d.presets).map(([k, x]) => `<option value="${k}" ${k === m.preset ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></div>
+      <div class="field"><label>Your e-mail address</label>${inp('mm_user', m.username, 'noreply@vaultragold.com', 'type="email" maxlength="200" autocomplete="off"')}</div>
+      <div class="field"><label>App password ${m.password_saved ? '<span class="sub">(saved — leave empty to keep)</span>' : ''}</label><input class="input" id="mm_pass" type="password" autocomplete="new-password" placeholder="Paste the app password"></div>
+      ${custom ? `<div class="field"><label>Mail server (SMTP)</label>${inp('mm_host', m.host, 'smtp.yourprovider.com', 'maxlength="253"')}</div>
+      <div class="field"><label>Port</label><select class="select" id="mm_port"><option value="587" ${m.port !== 465 ? 'selected' : ''}>587 (STARTTLS)</option><option value="465" ${m.port === 465 ? 'selected' : ''}>465 (SSL)</option></select></div><div></div>` : ''}
+      <div class="field"><label>Sender name owners see</label>${inp('mm_from', m.from_name, 'Vaultra Gold', 'maxlength="120"')}</div>
+      <div class="field"><label>Replies go to <span class="sub">(optional)</span></label>${inp('mm_reply', m.reply_to, 'support@vaultragold.com', 'type="email" maxlength="200"')}</div>
+    </div>
+    <div class="sub" style="margin-top:10px;padding:10px 12px;border:1px solid var(--line2);border-radius:9px"><b>How to get the app password:</b> ${esc(p.help)}</div>
+    <div class="ctl-row" style="margin-top:12px"><div><b>Platform e-mail is on</b><div class="sub">Used for Shop Panel Forgot Password OTP e-mails</div></div>${sw('mm_on', m.enabled)}</div>
+    <div class="ctl-row"><div><b>Send a test e-mail</b><div class="sub">Save first, then send a test to confirm SMTP delivery works.</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end"><input class="input" id="mm_test" type="email" placeholder="you@vaultragold.com" value="${esc(m.username)}" style="max-width:240px"><button class="btn" id="mm-test-btn" onclick="mmailTest()" ${m.connected ? '' : 'disabled'}>Send test</button></div></div>
+  </div>`;
+}
+const mmVal = (id) => ($('#' + id)?.value || '').trim();
+function mmailBody() {
+  return { preset: mmVal('mm_preset'), host: mmVal('mm_host'), port: Number(mmVal('mm_port') || 587), security: mmVal('mm_port') === '465' ? 'ssl' : 'starttls',
+    username: mmVal('mm_user'), password: $('#mm_pass')?.value || '', from_name: mmVal('mm_from'), reply_to: mmVal('mm_reply'), enabled: !!$('#mm_on')?.checked, auto_invoice: false };
+}
+function mmailPreset(k) { const b = mmailBody(); Object.assign(S.mmail.email, { preset: k, username: b.username, from_name: b.from_name, reply_to: b.reply_to, enabled: b.enabled }); render(); }
+async function mmailSave() {
+  const b = $('#mm_save'); if (b) b.disabled = true;
+  try { S.mmail = await api('/master/mail', { method: 'PUT', body: mmailBody() }); toast('Platform e-mail saved. Send a test to confirm.'); render(); }
+  catch (e) { toast(e.message, true); if (b) b.disabled = false; }
+}
+async function mmailTest() {
+  const to = mmVal('mm_test'); if (!isEmail(to)) return toast('Enter a valid e-mail address for the test', true);
+  const b = $('#mm-test-btn'); if (b) { b.disabled = true; b.textContent = 'Sending…'; }
+  try { const r = await api('/master/mail/test', { method: 'POST', body: { to } }); S.mmail.email = r.email; toast(r.message); render(); }
+  catch (e) { toast(e.message, true); if (b) { b.disabled = false; b.textContent = 'Send test'; } }
+}

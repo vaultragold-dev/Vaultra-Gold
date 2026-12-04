@@ -3910,6 +3910,177 @@ async def jeweller_change_password(body: PasswordChange, jeweller: Jeweller = De
     return {"ok": True}
 
 
+class JewellerForgotBody(BaseModel):
+    identifier: str = Field(min_length=2, max_length=200)
+    channel: str = Field(default="auto", pattern="^(auto|email|phone)$")
+    jeweller_id: str = Field(default="", max_length=80)
+
+
+class JewellerResetBody(BaseModel):
+    reset_id: str = Field(min_length=8, max_length=120)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(min_length=10, max_length=200)
+
+
+def _mask_email(addr: str) -> str:
+    local, _, domain = addr.partition("@")
+    vis = local[:2] if len(local) > 2 else local[:1]
+    return f"{vis}***@{domain}"
+
+
+def _mask_phone(ph: str) -> str:
+    return f"******{ph[-4:]}" if len(ph) >= 4 else "******"
+
+
+def _first_valid_email(*candidates: str) -> str:
+    for raw in candidates:
+        v = (raw or "").strip()
+        if v and inv.EMAIL_RE.match(v):
+            return v
+    return ""
+
+
+async def _find_jeweller_for_reset(db: AsyncSession, identifier: str, jeweller_id: str = "") -> Optional[Jeweller]:
+    ident = identifier.strip().lower()
+    digits = "".join(c for c in ident if c.isdigit())
+    conds = [Jeweller.email == ident]
+    if len(digits) == 10 or (len(digits) == 11 and digits.startswith("0")) or (len(digits) == 12 and digits.startswith("91")):
+        conds.extend([Jeweller.phone == digits[-10:], Jeweller.phone == digits])
+    j = (await db.execute(select(Jeweller).where(or_(*conds)).limit(1))).scalar_one_or_none()
+    if j and jeweller_id and j.id != jeweller_id.strip():
+        return None
+    return j
+
+
+@api.post("/jeweller/forgot-password")
+async def jeweller_forgot_password(body: JewellerForgotBody, request: Request, db: AsyncSession = Depends(get_db)):
+    """Send a 6-digit Shop Panel password reset OTP via Platform/Shop Email or Mobile OTP."""
+    ip = _client_ip(request)
+    if ip and not _otp_ip_ok(ip):
+        raise HTTPException(429, "Too many reset attempts from this device. Please try again later.")
+
+    j = await _find_jeweller_for_reset(db, body.identifier, body.jeweller_id)
+    if not j:
+        raise HTTPException(404, "No shop account found with that email, username, or mobile number.")
+    if j.status != "active":
+        raise HTTPException(403, "This shop account is suspended. Contact Master Admin.")
+
+    now = time.time()
+    rl_key = f"jreset_rl:{j.id}"
+    rl_raw = await _json_setting(rl_key)
+    hits = [float(x) for x in (rl_raw.get("hits") or []) if now - float(x) < 3600]
+    if hits and now - hits[-1] < 45:
+        wait_s = max(1, int(45 - (now - hits[-1])))
+        raise HTTPException(429, f"Please wait {wait_s} seconds before requesting another code.")
+    if len(hits) >= 5:
+        raise HTTPException(429, "Too many password reset requests for this shop. Try again in an hour or ask Master Admin.")
+
+    inv_cfg = await _json_setting(f"inv:{j.id}")
+    shop_mail_raw = await _json_setting(f"mail:{j.id}")
+    to_email = _first_valid_email(j.email, j.support_email, inv_cfg.get("email", ""), shop_mail_raw.get("from_email", ""), shop_mail_raw.get("username", ""))
+    master_mail = await _mail_cfg("master")
+    shop_mail = await _mail_cfg(j.id)
+    smtp_cfg = master_mail or shop_mail
+    phone = norm_phone(j.phone) if len(norm_phone(j.phone or "")) == 10 else ""
+    otp_prov = await _otp_provider_for(j.id) if phone else None
+
+    if body.channel == "email":
+        if not to_email:
+            raise HTTPException(400, "No email address is registered for this shop. Use Mobile OTP or ask Master Admin to reset your password.")
+        if not smtp_cfg:
+            raise HTTPException(503, "Platform Email is not configured yet. Try Mobile OTP or ask Master Admin to set up Platform Email.")
+        chosen = "email"
+    elif body.channel == "phone":
+        if not phone:
+            raise HTTPException(400, "No 10-digit mobile number is registered for this shop.")
+        if not otp_prov and not ALLOW_DEMO_OTP:
+            raise HTTPException(503, "Mobile OTP service is not configured for this shop. Try Email or ask Master Admin.")
+        chosen = "phone"
+    else:
+        if to_email and smtp_cfg:
+            chosen = "email"
+        elif phone and (otp_prov or ALLOW_DEMO_OTP):
+            chosen = "phone"
+        elif not to_email and not phone:
+            raise HTTPException(400, "No email address or mobile number is on file. Ask Master Admin to reset your password.")
+        else:
+            raise HTTPException(503, "Neither Platform Email nor Mobile OTP is connected yet. Ask Master Admin to set up Platform Email or reset your password in Shops.")
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    nonce = secrets.token_urlsafe(12)
+    rec = {"nonce": nonce, "digest": otp_digest(code), "channel": chosen, "expires_at": int(now) + 900, "attempts": 0, "used": False, "created_at": now_iso()}
+
+    resp = {"ok": True, "reset_id": f"{j.id}.{nonce}", "channel": chosen, "expires_in": 900}
+    if chosen == "email":
+        send_cfg = {**smtp_cfg, "from_name": smtp_cfg.get("from_name") or ("Vaultra Gold" if master_mail else j.business_name)}
+        safe_shop = html_escape(j.business_name)
+        subj = f"Shop Panel password reset code · {j.business_name}"
+        txt = (f"Hello {j.owner_name},\n\nYour Vaultra Shop Panel password reset code for {j.business_name} is: {code}\n\n"
+               f"It expires in 15 minutes.\nIf you did not request this reset, you can safely ignore this e-mail.")
+        htm = (f"<div style='font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e6e0d2;border-radius:10px'>"
+               f"<h2 style='margin:0 0 8px;color:#111318'>Reset your Shop Panel password</h2>"
+               f"<p style='color:#4b5563;font-size:14px;line-height:1.5'>Enter this 6-digit verification code for <b>{safe_shop}</b>:</p>"
+               f"<div style='margin:18px 0;padding:14px 18px;background:#faf7ef;border:1px solid #e2cf98;border-radius:8px;font-size:28px;font-weight:700;letter-spacing:6px;text-align:center;color:#92400e'>{code}</div>"
+               f"<p style='color:#6b7280;font-size:12px'>This code expires in 15 minutes. If you didn't ask to reset your password, ignore this e-mail.</p></div>")
+        try:
+            await asyncio.to_thread(inv.send_mail, send_cfg, to_email, subj, txt, htm, (), ALLOW_LOCAL_SMTP)
+        except inv.MailError as e:
+            logger.warning("Shop password reset email failed for %s: %s", j.id, e)
+            raise HTTPException(502, f"Could not send reset e-mail: {e}")
+        resp["sent_via"] = "email"
+        resp["target"] = _mask_email(to_email)
+    else:
+        if otp_prov:
+            ok, err = await _otp_send(otp_prov, phone, code)
+            if not ok:
+                logger.warning("Shop password reset OTP failed for %s: %s", j.id, err)
+                raise HTTPException(502, "Could not send SMS/WhatsApp OTP right now. Please try Email or ask Master Admin.")
+            resp["sent_via"] = "whatsapp" if otp_prov["channel"] == "whatsapp" else "sms"
+        else:
+            resp["sent_via"] = "demo"
+            resp["demo_otp"] = code
+        resp["target"] = _mask_phone(phone)
+
+    hits.append(now)
+    await _setting(rl_key, json.dumps({"hits": hits}))
+    await _setting(f"jreset:{j.id}", json.dumps(rec))
+    return resp
+
+
+@api.post("/jeweller/reset-password")
+async def jeweller_reset_password(body: JewellerResetBody, db: AsyncSession = Depends(get_db)):
+    """Verify a Shop Panel password reset OTP and set a new password."""
+    jid, sep, nonce = body.reset_id.partition(".")
+    if not jid or not sep or not nonce:
+        raise HTTPException(400, "Invalid reset session. Request a new code.")
+    key = f"jreset:{jid}"
+    rec = await _json_setting(key)
+    if (not rec or rec.get("used") or not hmac.compare_digest(str(rec.get("nonce", "")), nonce)
+            or int(rec.get("expires_at") or 0) <= int(time.time()) or int(rec.get("attempts") or 0) >= 5):
+        raise HTTPException(401, "Invalid or expired reset code. Request a new code.")
+
+    if not hmac.compare_digest(str(rec.get("digest", "")), otp_digest(body.code)):
+        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+        await _setting(key, json.dumps(rec))
+        left = max(0, 5 - rec["attempts"])
+        raise HTTPException(401, f"Incorrect code. {left} attempts left")
+
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Shop account not found")
+    if j.status != "active":
+        raise HTTPException(403, "This shop account is suspended. Contact Master Admin.")
+
+    _strong_password(body.new_password, j.email.split("@")[0])
+    j.password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    rec["used"] = True
+    await _setting(key, json.dumps(rec))
+    LOGIN_FAILS.pop(f"jeweller:{j.email}", None)
+    await audit(db, "jeweller", j, "password.reset", j.email, {"channel": rec.get("channel")}, j.id)
+    await db.commit()
+    return {"ok": True, "email": j.email}
+
+
 @api.get("/master/dashboard")
 async def master_dashboard(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     jeweller_count = await db.execute(select(func.count()).select_from(Jeweller))
@@ -4119,6 +4290,25 @@ async def master_jeweller_impersonate(jeweller_id: str, admin: MasterAdmin = Dep
         "email": j.email,
         "admin_url": f"/api/admin/jeweller/s/{j.id}#t={tok}",
     }
+
+
+class MasterShopPasswordBody(BaseModel):
+    new_password: str = Field(min_length=10, max_length=200)
+
+
+@api.post("/master/jewellers/{jeweller_id}/password")
+async def master_jeweller_password(jeweller_id: str, body: MasterShopPasswordBody,
+                                   admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    """Master Console emergency reset for any shop owner's password."""
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Jeweller not found")
+    _strong_password(body.new_password, j.email.split("@")[0])
+    j.password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    LOGIN_FAILS.pop(f"jeweller:{j.email}", None)
+    await audit(db, "master", admin, "shop.password_reset", j.business_name, {"email": j.email}, j.id)
+    await db.commit()
+    return {"ok": True, "business_name": j.business_name, "email": j.email}
 
 
 @api.get("/master/pool")
@@ -6201,10 +6391,10 @@ async def jp_invoice_months(customer_id: str = "", jeweller: Jeweller = Depends(
     return {"months": out, "count": sum(m["count"] for m in out), "total": r2(sum(m["total"] for m in out)), "gst": r2(sum(m["gst"] for m in out))}
 
 
-# ── the shop's own mailbox ──
-async def _mail_cfg(jid: str) -> Optional[dict]:
-    """Decrypted, enabled SMTP login of a shop, or None."""
-    r = await _json_setting(f"mail:{jid}")
+# ── shared SMTP mailbox helpers (used by shops for invoices and Master for platform e-mails) ──
+async def _mail_cfg(scope: str) -> Optional[dict]:
+    """Decrypted, enabled SMTP login of a shop or 'master', or None."""
+    r = await _json_setting(f"mail:{scope}")
     pw = _dec(r.get("password_enc", ""))
     if not r.get("enabled") or not r.get("host") or not pw:
         return None
@@ -6213,11 +6403,15 @@ async def _mail_cfg(jid: str) -> Optional[dict]:
             "reply_to": r.get("reply_to", ""), "auto_invoice": bool(r.get("auto_invoice", True))}
 
 
-def _mail_public(r: dict, j) -> dict:
+def _mail_fallback_name(fallback_name) -> str:
+    return getattr(fallback_name, "business_name", None) or (fallback_name if isinstance(fallback_name, str) and fallback_name else "Vaultra Gold")
+
+
+def _mail_public(r: dict, fallback_name) -> dict:
     return {"connected": bool(r.get("host") and r.get("password_enc")), "enabled": bool(r.get("enabled")), "preset": r.get("preset") or "gmail",
             "host": r.get("host", ""), "port": int(r.get("port") or 587), "security": r.get("security") or "starttls",
             "username": r.get("username", ""), "password_saved": bool(r.get("password_enc")),
-            "from_email": r.get("from_email", ""), "from_name": r.get("from_name") or j.business_name, "reply_to": r.get("reply_to", ""),
+            "from_email": r.get("from_email", ""), "from_name": r.get("from_name") or _mail_fallback_name(fallback_name), "reply_to": r.get("reply_to", ""),
             "auto_invoice": bool(r.get("auto_invoice", True)), "verified_at": r.get("verified_at")}
 
 
@@ -6292,9 +6486,11 @@ class MailSettingsBody(BaseModel):
     auto_invoice: bool = True
 
 
-@api.put("/jeweller/v3/invoicing/email")
-async def jp_invoicing_email(body: MailSettingsBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    cur = await _json_setting(f"mail:{jeweller.id}")
+_MAIL_TEST_AT: dict = {}  # scope -> time of the last test mail
+
+
+async def _save_mail_cfg(scope: str, body: MailSettingsBody, actor_type: str, actor, db: AsyncSession, fallback_name, jid_audit: Optional[str] = None) -> dict:
+    cur = await _json_setting(f"mail:{scope}")
     preset = inv.SMTP_PRESETS.get(body.preset)
     if not preset:
         raise HTTPException(400, "Choose your e-mail provider")
@@ -6319,37 +6515,64 @@ async def jp_invoicing_email(body: MailSettingsBody, jeweller: Jeweller = Depend
     rec = {"preset": body.preset, "host": host, "port": port, "security": security, "username": username, "password_enc": _enc(password),
            "from_email": from_email, "from_name": body.from_name.strip()[:120], "reply_to": reply_to,
            "enabled": bool(body.enabled), "auto_invoice": bool(body.auto_invoice), "verified_at": None if changed else cur.get("verified_at")}
-    await _setting(f"mail:{jeweller.id}", json.dumps(rec))
-    await audit(db, "jeweller", jeweller, "mail.config_saved", jeweller.id, {"host": host, "enabled": rec["enabled"]}, jeweller.id)
+    await _setting(f"mail:{scope}", json.dumps(rec))
+    await audit(db, actor_type, actor, "mail.config_saved", jid_audit or scope, {"host": host, "enabled": rec["enabled"]}, jid_audit)
     await db.commit()
-    return _mail_public(rec, jeweller)
+    return _mail_public(rec, fallback_name)
+
+
+async def _test_mail_cfg(scope: str, to: str, fallback_name, subject: str, body_text: str) -> dict:
+    raw = await _json_setting(f"mail:{scope}")
+    pw = _dec(raw.get("password_enc", ""))
+    if not raw.get("host") or not pw:
+        raise HTTPException(400, "Save your e-mail settings first")
+    if time.time() - _MAIL_TEST_AT.get(scope, 0) < 15:
+        raise HTTPException(429, "Please wait a few seconds before sending another test")
+    _MAIL_TEST_AT[scope] = time.time()
+    cfg = {**raw, "password": pw, "from_name": raw.get("from_name") or _mail_fallback_name(fallback_name)}
+    try:
+        await asyncio.to_thread(inv.send_mail, cfg, to.strip(), subject, body_text, "", (), ALLOW_LOCAL_SMTP)
+    except inv.MailError as e:
+        raise HTTPException(400, str(e))
+    raw["verified_at"] = now_iso()
+    await _setting(f"mail:{scope}", json.dumps(raw))
+    return {"ok": True, "message": f"Test e-mail sent to {to.strip()}. Check the inbox (and the spam folder).", "email": _mail_public(raw, fallback_name)}
+
+
+@api.put("/jeweller/v3/invoicing/email")
+async def jp_invoicing_email(body: MailSettingsBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    return await _save_mail_cfg(jeweller.id, body, "jeweller", jeweller, db, jeweller, jeweller.id)
 
 
 class MailTestBody(BaseModel):
     to: str = Field(min_length=5, max_length=200)
 
 
-_MAIL_TEST_AT: dict = {}  # jeweller id -> time of the last test mail
-
-
 @api.post("/jeweller/v3/invoicing/email/test")
 async def jp_invoicing_email_test(body: MailTestBody, jeweller: Jeweller = Depends(get_current_jeweller)):
-    raw = await _json_setting(f"mail:{jeweller.id}")
-    pw = _dec(raw.get("password_enc", ""))
-    if not raw.get("host") or not pw:
-        raise HTTPException(400, "Save your e-mail settings first")
-    if time.time() - _MAIL_TEST_AT.get(jeweller.id, 0) < 15:
-        raise HTTPException(429, "Please wait a few seconds before sending another test")
-    _MAIL_TEST_AT[jeweller.id] = time.time()
-    cfg = {**raw, "password": pw, "from_name": raw.get("from_name") or jeweller.business_name}
-    try:
-        await asyncio.to_thread(inv.send_mail, cfg, body.to.strip(), f"Test e-mail from {jeweller.business_name}",
-                                f"This is a test e-mail from {jeweller.business_name}.\n\nIf you can read it, invoices will be sent to your customers from this address.", "", (), ALLOW_LOCAL_SMTP)
-    except inv.MailError as e:
-        raise HTTPException(400, str(e))
-    raw["verified_at"] = now_iso()
-    await _setting(f"mail:{jeweller.id}", json.dumps(raw))
-    return {"ok": True, "message": f"Test e-mail sent to {body.to.strip()}. Check the inbox (and the spam folder).", "email": _mail_public(raw, jeweller)}
+    return await _test_mail_cfg(
+        jeweller.id, body.to, jeweller, f"Test e-mail from {jeweller.business_name}",
+        f"This is a test e-mail from {jeweller.business_name}.\n\nIf you can read it, invoices will be sent to your customers from this address.",
+    )
+
+
+@api.get("/master/mail")
+async def ms_mail_get(admin: MasterAdmin = Depends(get_master_admin)):
+    return {"email": _mail_public(await _json_setting("mail:master"), "Vaultra Gold"), "presets": inv.SMTP_PRESETS}
+
+
+@api.put("/master/mail")
+async def ms_mail_put(body: MailSettingsBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    email = await _save_mail_cfg("master", body, "master", admin, db, "Vaultra Gold")
+    return {"email": email, "presets": inv.SMTP_PRESETS}
+
+
+@api.post("/master/mail/test")
+async def ms_mail_test(body: MailTestBody, admin: MasterAdmin = Depends(get_master_admin)):
+    return await _test_mail_cfg(
+        "master", body.to, "Vaultra Gold", "Test e-mail from Vaultra Gold",
+        "This is a test e-mail from Vaultra Gold.\n\nIf you can read it, Shop Panel password reset codes and platform e-mails can be sent from this address.",
+    )
 
 
 async def _send_invoice_email(txn_id: str, to: str = "", manual: bool = False) -> dict:

@@ -99,7 +99,7 @@ function makeApi(tokenKey) {
     if (!r.ok) {
       let msg = d.detail;
       if (Array.isArray(msg)) msg = msg.map((e) => { const f = (e.loc || []).slice(-1)[0]; const n = String(f || '').replace(/_/g, ' '); return (n ? n[0].toUpperCase() + n.slice(1) + ': ' : '') + String(e.msg || '').replace(/^Value error, /, ''); }).join(' · ');
-      if (r.status === 401 && !path.includes('/login')) {
+      if (r.status === 401 && !path.includes('/login') && !path.includes('/forgot-password') && !path.includes('/reset-password')) {
         tokDel(tokenKey);
         if (typeof logout === 'function') logout();
         msg = 'Session expired — please sign in again';

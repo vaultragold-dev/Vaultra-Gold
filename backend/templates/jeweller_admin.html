@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shop Panel</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css">
-<script src="/api/admin/assets/panel.js"></script>
+<script src="/api/admin/assets/panel.js?v=20261204a"></script>
 <script src="/api/admin/assets/panel_ext.js"></script>
 <script src="/api/admin/assets/panel_v4.js"></script>
 </head>
@@ -18,7 +18,7 @@ const S = {
   dash: null, dr: { range: '1d' }, orders: null, of: { side: 'all', metal: 'all', status: 'all', search: '' }, invx: { month: null, search: '' }, invMonths: null,
   hold: null, hsearch: '', customers: null, csearch: '', kyc: null, pickups: null, lookup: null,
   products: null, gifts: null, refs: null, settings: null, revealKey: false,
-  comm: { gold: 0, silver: 0, dirty: false },
+  comm: { gold: 0, silver: 0, dirty: false }, fp: null, loginIdent: '',
 };
 const NAV = [
   ['Overview', [['dashboard', 'Dashboard', 'dashboard'], ['commission', 'Commission', 'commission'], ['orders', 'Orders', 'orders'], ['holdings', 'Wallet & Holdings', 'wallet'], ['sips', 'SIP', 'refresh'], ['schemes', 'Gold Schemes', 'coin'], ['dues', 'Payments to Master', 'invoice']]],
@@ -38,13 +38,86 @@ function loginView() {
         <p>Track bookings, set your commission on the live rate, approve KYC and hand over redemptions — all in real time.</p></div>
       <div class="stats"><div><b>24K</b><span>99.9% pure</span></div><div><b>999</b><span>fine silver</span></div><div><b>Live</b><span>market rates</span></div></div>
     </div>
-    <div class="auth-form"><form class="auth-box" onsubmit="doLogin(event)">
+    <div class="auth-form">${S.fp ? forgotBox() : `<form class="auth-box" onsubmit="doLogin(event)">
       <h2>Welcome back</h2><p>Sign in to manage your store</p>
-      <div class="field"><label>Email or Username</label><input class="input" id="le" type="text" autocomplete="username" required placeholder="you@store.com or admin"></div>
+      <div class="field"><label>Email or Username</label><input class="input" id="le" type="text" autocomplete="username" required placeholder="you@store.com or admin" value="${esc(S.loginIdent || '')}"></div>
       <div class="field"><label>Password</label><input class="input" id="lp" type="password" autocomplete="current-password" required placeholder="••••••••"></div>
       <button class="btn primary" id="login-btn" type="submit">Sign in</button>
       <div class="err" id="lerr"></div>
-    </form></div></div>`;
+      <div style="margin-top:14px;text-align:center"><button type="button" class="btn ghost sm" id="fp-open" onclick="openForgot()" style="color:var(--gold)">Forgot password?</button></div>
+    </form>`}</div></div>`;
+}
+function forgotBox() {
+  const f = S.fp;
+  if (f.step === 'verify') {
+    const viaLabel = f.sent_via === 'email' ? 'E-mail' : f.sent_via === 'whatsapp' ? 'WhatsApp OTP' : f.sent_via === 'demo' ? 'Test OTP' : 'SMS OTP';
+    return `<form class="auth-box" onsubmit="doReset(event)">
+      <h2>Enter reset code</h2>
+      <p>6-digit code sent via <b>${viaLabel}</b> to <b>${esc(f.target)}</b> (valid 15 min).</p>
+      ${f.demo_otp ? `<div class="sub" style="margin:-6px 0 12px;padding:8px 10px;border:1px solid var(--goldline);background:var(--goldbg);border-radius:8px">Test mode code: <b>${esc(f.demo_otp)}</b></div>` : ''}
+      <div class="field"><label>6-digit reset code</label><input class="input" id="fp_code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required placeholder="000000"></div>
+      <div class="field"><label>New password</label><input class="input" id="fp_pw" type="password" autocomplete="new-password" required placeholder="Min 10 chars (letters + numbers)"></div>
+      <div class="field"><label>Confirm password</label><input class="input" id="fp_pw2" type="password" autocomplete="new-password" required placeholder="Re-enter new password"></div>
+      <button class="btn primary" id="fp-rst-btn" type="submit">Update password</button>
+      <div class="err" id="ferr"></div>
+      <div style="margin-top:14px;display:flex;justify-content:space-between;gap:8px">
+        <button type="button" class="btn ghost sm" onclick="S.fp={step:'req',ident:S.fp.ident,channel:S.fp.channel};render()">Request another code</button>
+        <button type="button" class="btn ghost sm" onclick="closeForgot()">← Back to Sign in</button>
+      </div>
+    </form>`;
+  }
+  const chOpt = (v, l) => `<option value="${v}" ${(f.channel || 'auto') === v ? 'selected' : ''}>${l}</option>`;
+  return `<form class="auth-box" onsubmit="doForgot(event)">
+    <h2>Forgot password</h2>
+    <p>Enter your login email, username, or 10-digit mobile number to receive a reset code.</p>
+    <div class="field"><label>Email, Username, or Mobile</label><input class="input" id="fp_id" type="text" required placeholder="you@store.com, admin, or 9876543210" value="${esc(f.ident || '')}"></div>
+    <div class="field"><label>Send code via</label><select class="select" id="fp_ch">${chOpt('auto', 'Automatic (Email first, else Mobile OTP)')}${chOpt('email', 'Email')}${chOpt('phone', 'Mobile OTP (SMS / WhatsApp)')}</select></div>
+    <button class="btn primary" id="fp-req-btn" type="submit">Send reset code</button>
+    <div class="err" id="ferr"></div>
+    <div style="margin-top:14px;text-align:center"><button type="button" class="btn ghost sm" onclick="closeForgot()">← Back to Sign in</button></div>
+  </form>`;
+}
+function openForgot() {
+  const cur = ($('#le')?.value || S.loginIdent || '').trim();
+  S.fp = { step: 'req', ident: cur, channel: 'auto' };
+  render();
+}
+function closeForgot() { S.fp = null; render(); }
+async function doForgot(e) {
+  e.preventDefault();
+  const ident = ($('#fp_id')?.value || '').trim();
+  const channel = $('#fp_ch')?.value || 'auto';
+  const b = $('#fp-req-btn'); b.disabled = true; b.textContent = 'Sending code…';
+  $('#ferr').textContent = '';
+  try {
+    const r = await api('/jeweller/forgot-password', { method: 'POST', body: { identifier: ident, channel, jeweller_id: S.tenant?.id || '' } });
+    S.fp = { step: 'verify', ident, channel, reset_id: r.reset_id, sent_via: r.sent_via, target: r.target, demo_otp: r.demo_otp || '' };
+    render();
+    toast('Reset code sent to ' + r.target);
+  } catch (err) {
+    $('#ferr').textContent = err.message;
+    b.disabled = false; b.textContent = 'Send reset code';
+  }
+}
+async function doReset(e) {
+  e.preventDefault();
+  const code = ($('#fp_code')?.value || '').replace(/\D/g, '');
+  const pw = $('#fp_pw')?.value || '';
+  const pw2 = $('#fp_pw2')?.value || '';
+  const ferr = $('#ferr'); ferr.textContent = '';
+  if (code.length !== 6) { ferr.textContent = 'Enter the 6-digit code'; return; }
+  if (pw !== pw2) { ferr.textContent = 'Passwords do not match'; return; }
+  if (pw.length < 10 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) { ferr.textContent = 'Use at least 10 characters with both letters and numbers'; return; }
+  const b = $('#fp-rst-btn'); b.disabled = true; b.textContent = 'Updating…';
+  try {
+    const r = await api('/jeweller/reset-password', { method: 'POST', body: { reset_id: S.fp.reset_id, code, new_password: pw } });
+    S.fp = null; S.loginIdent = r.email || '';
+    render();
+    toast('Password updated — please sign in with your new password');
+  } catch (err) {
+    ferr.textContent = err.message;
+    b.disabled = false; b.textContent = 'Update password';
+  }
 }
 async function doLogin(e) {
   e.preventDefault();

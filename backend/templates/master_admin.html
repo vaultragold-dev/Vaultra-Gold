@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vaultra · Master Console</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261201a">
-<script src="/api/admin/assets/panel.js"></script>
+<script src="/api/admin/assets/panel.js?v=20261204a"></script>
 <script src="/api/admin/assets/panel_ext.js"></script>
 </head>
 <body class="lux">
@@ -15,14 +15,14 @@ const api = makeApi('master_token');
 const S = { tab: localStorage.getItem('mp_tab') || 'overview', me: JSON.parse(localStorage.getItem('master_me') || 'null'), price: null,
   ov: null, r: { range: '30d' }, jewellers: null, rate: null, pools: null, invoices: null, txns: null, tf: { jeweller: '', type: 'all' }, customers: null, cs: '', cj: '' };
 </script>
-<script src="/api/admin/assets/master_ext.js"></script>
+<script src="/api/admin/assets/master_ext.js?v=20261204a"></script>
 <script src="/api/admin/assets/app_studio.js?v=20261130a"></script>
 <script>
 const NAV = [
   ['Platform', [['overview', 'Overview', 'dashboard'], ['jewellers', 'Shops', 'store'], ['studio', 'App Studio', 'image'], ['pricing', 'Pricing', 'commission'], ['rates', 'Market & Feed', 'rate'], ['catalogue', 'Catalogue', 'catalogue']]],
   ['Business', [['orders', 'Orders', 'orders'], ['customers', 'Customers', 'customers'], ['kyc', 'KYC', 'kyc'], ['transactions', 'Transactions', 'invoice'], ['settlement', 'Settlement', 'wallet'], ['dues', 'Shop Dues', 'invoice']]],
   ['Engagement', [['sips', 'SIP', 'refresh'], ['referrals', 'Referrals', 'referral'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target'], ['messages', 'Messages', 'bell']]],
-  ['Treasury', [['mt5', 'MT5 Bookings', 'rate'], ['pool', 'Gold Pool', 'pool'], ['invoices', 'Invoices', 'invoice'], ['security', 'Security & Controls', 'shield'], ['otp', 'OTP Service', 'kyc'], ['audit', 'Audit Log', 'log']]],
+  ['Treasury', [['mt5', 'MT5 Bookings', 'rate'], ['pool', 'Gold Pool', 'pool'], ['invoices', 'Invoices', 'invoice'], ['security', 'Security & Controls', 'shield'], ['otp', 'OTP Service', 'kyc'], ['mail', 'Platform Email', 'mail'], ['audit', 'Audit Log', 'log']]],
 ];
 const TITLES = Object.fromEntries(NAV.flatMap(([, i]) => i.map(([k, l]) => [k, l])));
 const loading = '<div class="grid g4"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
@@ -126,8 +126,32 @@ function vJewellers() {
       <td>${esc(j.owner_name)}<div class="sub">${esc(j.email)}</div></td><td class="r num">${j.customer_count}</td><td class="r num">${g4(j.total_grams)}</td>
       <td class="num">${inr(j.gold_commission_per_g)}/g gold<div class="sub">${inr(j.silver_commission_per_g)}/g silver</div></td>
       <td style="font-size:13px">${esc(j.domain || '—')}<div class="sub">${esc(j.admin_domain || '')}</div></td><td>${statusBadge(j.status)}</td>
-      <td class="r" style="white-space:nowrap"><button class="btn sm primary" onclick="openShopAdmin('${j.id}')" title="1-Click Login to Shop Admin">🚀 Open Shop Admin ↗</button> <button class="btn sm" onclick="domains('${j.id}')" data-domains="${j.id}">${icon('globe')} Domains</button> <button class="btn sm ${j.status === 'active' ? 'danger' : ''}" onclick="toggleJ('${j.id}')">${j.status === 'active' ? 'Suspend' : 'Activate'}</button> <button class="btn sm danger" onclick="deleteJ('${j.id}')" title="Delete permanently">Delete</button></td></tr>`).join('')}
+      <td class="r" style="white-space:nowrap"><button class="btn sm primary" onclick="openShopAdmin('${j.id}')" title="1-Click Login to Shop Admin">🚀 Open Shop Admin ↗</button> <button class="btn sm" onclick="domains('${j.id}')" data-domains="${j.id}">${icon('globe')} Domains</button> <button class="btn sm" onclick="resetShopPw('${j.id}')" title="Reset Shop Panel password">Password</button> <button class="btn sm ${j.status === 'active' ? 'danger' : ''}" onclick="toggleJ('${j.id}')">${j.status === 'active' ? 'Suspend' : 'Activate'}</button> <button class="btn sm danger" onclick="deleteJ('${j.id}')" title="Delete permanently">Delete</button></td></tr>`).join('')}
     </tbody></table></div></div>`;
+}
+function resetShopPw(id) {
+  const j = S.jewellers.find((x) => x.id === id); if (!j) return;
+  openModal(`<div class="modal-h"><div><h3>Reset Shop Password</h3><p>${esc(j.business_name)} · login: <code>${esc(j.email)}</code></p></div><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="field"><label>New password <span class="sub">(min 10 chars, letters + numbers)</span></label>
+        <div style="display:flex;gap:8px"><input class="input" id="spw_in" type="text" placeholder="e.g. ShopGold#2026" autocomplete="new-password"><button class="btn" type="button" onclick="genShopPw()">Generate</button></div>
+      </div>
+      <div class="sub">Give this password to the shop owner; they can change it anytime from Shop Panel → Settings.</div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="spw-save" onclick="saveShopPw('${id}')">Update password</button></div>`);
+}
+function genShopPw() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let out = 'Vg#';
+  for (let i = 0; i < 10; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  const el = $('#spw_in'); if (el) el.value = out;
+}
+async function saveShopPw(id) {
+  const pw = ($('#spw_in')?.value || '').trim();
+  if (pw.length < 10) return toast('Use at least 10 characters with letters and numbers', true);
+  const b = $('#spw-save'); if (b) b.disabled = true;
+  try { const r = await api(`/master/jewellers/${id}/password`, { method: 'POST', body: { new_password: pw } }); closeModal(); toast(`Password updated for ${r.business_name}`); }
+  catch (e) { toast(e.message, true); if (b) b.disabled = false; }
 }
 async function deleteJ(id) {
   const j = S.jewellers.find((x) => x.id === id); if (!j) return;
@@ -348,7 +372,7 @@ function vMotp() {
 
 const VIEWS = { dues: vDues, overview: vOverview, jewellers: vJewellers, studio: vStudio, security: vSecurity, rates: vRates, pool: vPool, invoices: vInvoices, transactions: vTransactions, customers: vCustomers, pricing: vPricing, catalogue: vMCatalogue, content: vMContent, orders: vMOrders, kyc: vMKyc, settlement: vSettlement, sips: vMSips, referrals: vMRefs, gifts: vMGifts, redemptions: vMRed, goals: vMGoals, audit: vAudit, mt5: vMt5 };
 const LOAD = { dues: loadDues, overview: loadOv, jewellers: loadJ, studio: loadStudio, security: loadCtl, rates: loadRate, pool: loadPool, invoices: loadInv, transactions: loadTx, customers: loadC, pricing: loadPricing, catalogue: loadMCat, content: loadMContent, orders: loadMOrders, kyc: loadMKyc, settlement: loadSettle, sips: loadMSips, referrals: loadMRefs, gifts: loadMGifts, redemptions: loadMRed, goals: loadMGoals, audit: loadAudit, mt5: loadMt5 };
-VIEWS.otp = vMotp; LOAD.otp = loadMotp; VIEWS.messages = vMMsg; LOAD.messages = loadMMsg;
+VIEWS.otp = vMotp; LOAD.otp = loadMotp; VIEWS.mail = vMmail; LOAD.mail = loadMmail; VIEWS.messages = vMMsg; LOAD.messages = loadMMsg;
 function boot() { if (!VIEWS[S.tab]) S.tab = 'overview'; render(); LOAD[S.tab](); if (S.tab !== 'jewellers') api('/master/jewellers').then((j) => { S.jewellers = j; }).catch(() => {}); }
 function feedAlert(p) {
   const f = p?.feed || S.feed;
