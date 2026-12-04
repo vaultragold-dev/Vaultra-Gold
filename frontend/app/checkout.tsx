@@ -68,10 +68,10 @@ export default function Checkout() {
         <WebView
           source={{ uri: url }}
           style={{ flex: 1 }}
-          originWhitelist={["https://*", "upi://*", "intent://*"]}
+          originWhitelist={["*"]}
           onShouldStartLoadWithRequest={(req) => {
-            // UPI apps (GPay / PhonePe / Paytm) must open outside the WebView
-            if (/^(upi|intent|phonepe|paytmmp|tez|gpay):/i.test(req.url)) {
+            // UPI apps (GPay / PhonePe / Paytm / BHIM ...) must open outside the WebView: hand over every app link
+            if (!/^(https?|about|data|blob|javascript):/i.test(req.url)) {
               Linking.openURL(req.url).catch(() => toast("info", "UPI app not found", "Choose another payment method"));
               return false;
             }

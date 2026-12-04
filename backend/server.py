@@ -2706,7 +2706,7 @@ async def pay_checkout_page(order_id: str, request: Request, sig: str = "", db: 
 <div class="amt">₹{o.total:,.2f}</div><p>Secured by Razorpay</p><button id="pay">Pay now</button>
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>var o={json.dumps(opts)};o.modal={{ondismiss:function(){{location.href={json.dumps(cancel)};}}}};
-var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
+{_WV_INTENT}var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
 
 
 async def _confirm_rzp_payment(db: AsyncSession, order_id: str, payment_id: str):
@@ -7958,7 +7958,7 @@ async def scheme_checkout_page(pid: str, request: Request, sig: str = "", db: As
 <div class="amt">₹{sp.amount:,.2f}</div><p>Secured by Razorpay</p><button id="pay">Pay now</button>
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>var o={json.dumps(opts)};o.modal={{ondismiss:function(){{location.href={json.dumps(cancel)};}}}};
-var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
+{_WV_INTENT}var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
 
 
 async def _confirm_scheme_rzp(db, pid: str, payment_id: str) -> bool:
@@ -8166,6 +8166,14 @@ async def _mandate_cancel(jid: str, kind: str, oid: str):
     await _mandate_put(kind, oid, m)
 
 
+# Since UPI Collect was withdrawn (NPCI, 28 Feb 2026) the only UPI flow on a phone is "intent": Checkout hands the
+# payment to GPay / PhonePe / Paytm. Inside an app's WebView Razorpay offers that only when told the WebView can open
+# those apps (webview_intent) - without it UPI is hidden and a UPI-only AutoPay order has no method left to show.
+# Set only inside a WebView (Android "; wv)", or iOS without "Safari/"), so a normal browser keeps its own flow.
+_WV_INTENT = ("var _ua=navigator.userAgent||'';if(/; wv\\)/.test(_ua)||(/iPhone|iPad|iPod/.test(_ua)&&!/Safari\\//.test(_ua)))"
+              "{o.webview_intent=true;}")
+
+
 def _apay_sig(ref: str) -> str:
     return _order_sig("apay:" + ref)
 
@@ -8204,7 +8212,7 @@ async def autopay_checkout_page(ref: str, request: Request, sig: str = "", db: A
 <div class="amt">₹{float(rec['amount']):,.2f}</div><p>Pay now and approve UPI AutoPay in your UPI app.<br>Next instalments are debited automatically ({html_escape(rec.get('freq', 'monthly'))}). Cancel anytime in the app.</p>
 <button id="pay">Pay &amp; set up AutoPay</button><script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>var o={json.dumps(opts)};o.modal={{ondismiss:function(){{location.href={json.dumps(cancel)};}}}};
-var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
+{_WV_INTENT}var rz=new Razorpay(o);document.getElementById('pay').onclick=function(){{rz.open();}};setTimeout(function(){{rz.open();}},300);</script>""")
 
 
 async def _claim_once(db, key: str, value: str = "1") -> bool:
