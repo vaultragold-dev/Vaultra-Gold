@@ -93,7 +93,7 @@ function makeApi(tokenKey) {
     const h = { 'Content-Type': 'application/json' };
     const t = tokGet(tokenKey);
     if (t) h.Authorization = 'Bearer ' + t;
-    if (opts.body && (opts.method || 'GET') !== 'GET') opts = { ...opts, body: checkBody(opts.body) };
+    if (opts.body && (opts.method || 'GET') !== 'GET' && !path.includes('/login')) opts = { ...opts, body: checkBody(opts.body) };
     const r = await fetch(API + path, { method: opts.method || 'GET', headers: h, body: opts.body ? JSON.stringify(opts.body) : undefined });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
