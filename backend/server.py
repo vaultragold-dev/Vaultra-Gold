@@ -2,7 +2,7 @@
 FastAPI + PostgreSQL (SQLAlchemy async)
 """
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Query, WebSocket, WebSocketDisconnect, UploadFile, File
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -14,7 +14,7 @@ from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, as
 from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
-import io, csv, zipfile
+import io, csv, zipfile, ssl, socket
 from html import escape as html_escape
 import white_label as wl
 import kyc_cashfree as ks
@@ -4431,12 +4431,9 @@ async def tenant_resolve(request: Request, host: str = "", db: AsyncSession = De
     }
 
 
-@api.put("/master/jewellers/{jeweller_id}/domains")
-async def master_set_domains(jeweller_id: str, body: DomainUpdate, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    j = (await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))).scalar_one_or_none()
-    if not j:
-        raise HTTPException(404, "Jeweller not found")
-    app_d, admin_d = normalize_domain(body.domain), normalize_domain(body.admin_domain)
+async def _apply_jeweller_domains(db: AsyncSession, j: Jeweller, domain: str, admin_domain: str):
+    """Normalize, validate, check uniqueness across shops, and apply app + admin domains."""
+    app_d, admin_d = normalize_domain(domain), normalize_domain(admin_domain)
     if app_d and app_d == admin_d:
         raise HTTPException(400, "App domain and admin domain must be different")
     for d in filter(None, (app_d, admin_d)):
@@ -4446,6 +4443,54 @@ async def master_set_domains(jeweller_id: str, body: DomainUpdate, admin: Master
         if name:
             raise HTTPException(409, f"{d} is already used by {name}")
     j.domain, j.admin_domain = app_d, admin_d
+
+
+def _check_tls_cert(host: str) -> bool:
+    """Return True if port 443 on `host` presents a trusted certificate matching `host`."""
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, 443), timeout=2.5) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host):
+                return True
+    except Exception:
+        return False
+
+
+def _clean_store_url(raw: str, label: str = "Store URL") -> str:
+    v = (raw or "").strip()
+    if not v:
+        return ""
+    if not v.startswith("https://") or len(v) > 400 or any(c.isspace() for c in v):
+        raise HTTPException(400, f"{label} must start with https:// and contain no spaces")
+    return v
+
+
+def _shop_app_links(j: Jeweller, host: str, base: str = "", links: Optional[dict] = None) -> dict:
+    """Build per-shop public App Showcase, Play Store, App Store, and Shop Panel URLs."""
+    links = links or {}
+    saved_play = (links.get("play_store_url") or "").strip()
+    saved_ios = (links.get("app_store_url") or "").strip()
+    play_url = saved_play or (f"https://play.google.com/store/apps/details?id={j.bundle_id}" if (j.app_status == "live" and j.bundle_id) else "")
+    shop_origin = f"https://{j.domain}" if j.domain else (f"https://{j.admin_domain}" if j.admin_domain else (base or (f"https://{host}" if host else "")).rstrip("/"))
+    app_page_url = f"{shop_origin}/api/app/{j.id}" if shop_origin else f"/api/app/{j.id}"
+    app_link = play_url or (f"https://{j.domain}" if j.domain else app_page_url)
+    admin_link = f"https://{j.admin_domain}" if j.admin_domain else (f"https://{host}/api/admin/jeweller" if host else "/api/admin/jeweller")
+    return {
+        "play_store_url": play_url,
+        "saved_play_store_url": saved_play,
+        "app_store_url": saved_ios,
+        "app_page_url": app_page_url,
+        "app_link": app_link,
+        "admin_link": admin_link,
+    }
+
+
+@api.put("/master/jewellers/{jeweller_id}/domains")
+async def master_set_domains(jeweller_id: str, body: DomainUpdate, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Jeweller not found")
+    await _apply_jeweller_domains(db, j, body.domain, body.admin_domain)
     await db.commit()
     return jeweller_dict(j)
 
@@ -4463,15 +4508,19 @@ async def master_domain_check(jeweller_id: str, request: Request, admin: MasterA
     j = (await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))).scalar_one_or_none()
     if not j:
         raise HTTPException(404, "Jeweller not found")
-    target = request_host(request)
+    target = (os.environ.get("PUBLIC_BASE_URL") or "").strip().replace("https://", "").replace("http://", "").split("/")[0] or request_host(request)
     target_ips = await _resolve_ips(target)
+    if not target_ips and os.environ.get("SERVER_PUBLIC_IP"):
+        target_ips = [os.environ["SERVER_PUBLIC_IP"].strip()]
     out = []
     for kind, d in (("app", j.domain), ("admin", j.admin_domain)):
         if not d:
             continue
         ips = await _resolve_ips(d)
+        points_here = bool(ips) and bool(set(ips) & set(target_ips))
+        ssl_ready = await asyncio.to_thread(_check_tls_cert, d) if points_here else False
         out.append({"kind": kind, "domain": d, "resolves_to": ips,
-                    "points_here": bool(ips) and bool(set(ips) & set(target_ips))})
+                    "points_here": points_here, "ssl_ready": ssl_ready})
     return {"cname_target": target, "target_ips": target_ips, "domains": out}
 
 
@@ -4776,14 +4825,15 @@ async def jp_referrals(jeweller: Jeweller = Depends(get_current_jeweller), db: A
 @api.get("/jeweller/v3/settings")
 async def jp_settings(request: Request, jeweller: Jeweller = Depends(get_current_jeweller)):
     host = request_host(request)
+    links = await _json_setting(f"store_links:{jeweller.id}")
+    app_urls = _shop_app_links(jeweller, host, _site_base(request), links)
     return jeweller_dict(jeweller) | {
         "owner_name": jeweller.owner_name, "phone": jeweller.phone, "email": jeweller.email,
         "address": jeweller.address, "city": jeweller.city, "state": jeweller.state, "pincode": jeweller.pincode,
         "store_lat": jeweller.store_lat, "store_lng": jeweller.store_lng, "store_hours": jeweller.store_hours or "",
         "joined": jeweller.created_at.isoformat() if jeweller.created_at else "",
         "app_key": jeweller.id,
-        "app_link": f"https://{jeweller.domain}" if jeweller.domain else f"https://{host}",
-        "admin_link": f"https://{jeweller.admin_domain}" if jeweller.admin_domain else f"https://{host}/api/admin/jeweller",
+        **app_urls,
     }
 
 
@@ -6784,8 +6834,10 @@ def _site_base(request: Request):
     return (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/") or _public_base(request)
 
 
-def app_studio_row(j, base):
+def app_studio_row(j, base, links: Optional[dict] = None):
     cfg = wl.tenant_config(j, base)
+    host = base.replace("https://", "").replace("http://", "").split("/")[0]
+    urls = _shop_app_links(j, host, base, links)
     return {"id": j.id, "business_name": j.business_name, "city": j.city, "status": j.status, "phone": j.phone, "email": j.email,
             "app_name": j.app_name or "", "bundle_id": j.bundle_id or "", "theme_preset": j.theme_preset or "",
             "primary_color": j.primary_color or "", "secondary_color": j.secondary_color or "",
@@ -6798,7 +6850,8 @@ def app_studio_row(j, base):
             "store_short": j.store_short or "", "store_long": j.store_long or "", "store_keywords": j.store_keywords or "",
             "domain": j.domain or "", "admin_domain": j.admin_domain or "", "suggested_bundle_id": wl.default_bundle_id(j.business_name), "config": cfg,
             "store_creds_key": getattr(j, "store_creds_key", "") or "", "app_build_number": int(getattr(j, "app_build_number", 0) or 0),
-            "karats": karat_rates(j.id), "silver_buy": silver_rate(j.id)[0]}
+            "karats": karat_rates(j.id), "silver_buy": silver_rate(j.id)[0],
+            "play_store_url": urls["saved_play_store_url"], "app_store_url": urls["app_store_url"], "app_page_url": urls["app_page_url"]}
 
 
 def _auto_status(j):
@@ -6823,10 +6876,21 @@ def _status_after_edit(j):
 async def ms_list(request: Request, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     base = _site_base(request)
     js = (await db.execute(select(Jeweller).order_by(Jeweller.created_at))).scalars().all()
+    link_rows = (await db.execute(text("SELECT key, value FROM app_settings WHERE key LIKE 'store_links:%'"))).fetchall()
+    links_by_j = {}
+    for k, v in link_rows:
+        try:
+            links_by_j[k.split(":", 1)[1]] = json.loads(v)
+        except Exception:
+            pass
+    cname_target = base.replace("https://", "").replace("http://", "").split("/")[0] or request_host(request)
+    target_ips = await _resolve_ips(cname_target)
+    server_ip = (os.environ.get("SERVER_PUBLIC_IP") or "").strip() or (target_ips[0] if target_ips else "13.233.54.98")
     presets = {k: {kk: vv for kk, vv in v.items()} for k, v in wl.THEME_PRESETS.items()}
     return {"presets": presets, "statuses": [{"key": s, "label": wl.APP_STATUS_LABEL[s]} for s in wl.APP_STATUSES],
             "fonts": wl.font_catalog(await _json_setting("studio:font_pairs")), "default_font": wl.DEFAULT_FONT,
-            "karats": karat_rates(), "price": price_payload(), "apps": [app_studio_row(j, base) for j in js]}
+            "cname_target": cname_target, "server_ip": server_ip,
+            "karats": karat_rates(), "price": price_payload(), "apps": [app_studio_row(j, base, links_by_j.get(j.id)) for j in js]}
 
 
 class FontPairBody(BaseModel):
@@ -6901,8 +6965,10 @@ class AppStudioUpdate(BaseModel):
     store_short: str = Field(default="", max_length=80)
     store_long: str = Field(default="", max_length=4000)
     store_keywords: str = Field(default="", max_length=100)
-    domain: str = ""
-    admin_domain: str = ""
+    domain: Optional[str] = None
+    admin_domain: Optional[str] = None
+    play_store_url: Optional[str] = None
+    app_store_url: Optional[str] = None
     # Suffix of the GitHub secrets that hold this jeweller's own Play / App Store credentials (e.g. SHARMA)
     store_creds_key: str = Field(default="", pattern=r"^[A-Za-z0-9_]{0,40}$")
 
@@ -6946,20 +7012,23 @@ async def ms_update(jid: str, body: AppStudioUpdate, request: Request, admin: Ma
     j.support_email, j.store_short, j.store_long, j.store_keywords = clean_email(body.support_email, label="Support email"), body.store_short.strip(), body.store_long.strip(), body.store_keywords.strip()
     if (body.store_creds_key or "").strip():  # blank keeps the auto-generated key (signing secrets live under it)
         j.store_creds_key = body.store_creds_key.strip().upper()
-    if body.domain is not None:
-        try:
-            j.domain = normalize_domain(body.domain)
-        except Exception:
-            pass
-    if body.admin_domain is not None:
-        try:
-            j.admin_domain = normalize_domain(body.admin_domain)
-        except Exception:
-            pass
+    if body.domain is not None or body.admin_domain is not None:
+        await _apply_jeweller_domains(
+            db, j,
+            body.domain if body.domain is not None else (j.domain or ""),
+            body.admin_domain if body.admin_domain is not None else (j.admin_domain or ""),
+        )
+    links = await _json_setting(f"store_links:{j.id}")
+    if body.play_store_url is not None or body.app_store_url is not None:
+        links = {
+            "play_store_url": _clean_store_url(body.play_store_url, "Google Play Store link") if body.play_store_url is not None else links.get("play_store_url", ""),
+            "app_store_url": _clean_store_url(body.app_store_url, "Apple App Store link") if body.app_store_url is not None else links.get("app_store_url", ""),
+        }
+        await _setting(f"store_links:{j.id}", json.dumps(links))
     j.app_status = _status_after_edit(j)
     await audit(db, "master", admin, "app.update", j.business_name, {"app_name": j.app_name, "bundle_id": bundle, "theme": j.theme_preset}, j.id)
     await db.commit()
-    return app_studio_row(j, _site_base(request))
+    return app_studio_row(j, _site_base(request), links)
 
 
 class AppStatusUpdate(BaseModel):
@@ -6978,7 +7047,7 @@ async def ms_status(jid: str, body: AppStatusUpdate, request: Request, admin: Ma
     j.app_status = body.status
     await audit(db, "master", admin, "app.status", j.business_name, {"status": body.status}, j.id)
     await db.commit()
-    return app_studio_row(j, _site_base(request))
+    return app_studio_row(j, _site_base(request), await _json_setting(f"store_links:{j.id}"))
 
 
 async def _file_bytes(url, db):
@@ -7335,7 +7404,7 @@ async def ms_trigger_build(jid: str, body: AppBuildTrigger, request: Request, ad
         "ok": True,
         "run_id": run_id,
         "message": f"Cloud build #{j.app_build_number} ({inputs['platform']}) started for {j.app_name}" + (" - will upload to the store when done" if body.submit else "") + "...",
-        "row": app_studio_row(j, public_url),
+        "row": app_studio_row(j, public_url, await _json_setting(f"store_links:{j.id}")),
     }
 
 
@@ -7619,6 +7688,91 @@ async def tenant_refund(jid: str, db: AsyncSession = Depends(get_db)):
 @api.get("/tenant/{jid}/delete-account", response_class=HTMLResponse)
 async def tenant_delete_account(jid: str, db: AsyncSession = Depends(get_db)):
     return await _tenant_policy_page(jid, "delete-account", db)
+
+
+def _render_customer_app_page(j: Jeweller, base: str, links: dict) -> str:
+    """White-label public Customer App page showing live rates, app store links & shop contact (no platform branding)."""
+    brand = html_escape(j.app_name or j.business_name)
+    shop = html_escape(j.business_name)
+    pri = html_escape(j.primary_color or "#B8860B")
+    bg = html_escape(j.background_color or "#FBF8F1")
+    karats = karat_rates(j.id)
+    sv = silver_rate(j.id)[0]
+    urls = _shop_app_links(j, "", base, links)
+    play_url = html_escape(urls["play_store_url"])
+    ios_url = html_escape(urls["app_store_url"])
+    logo_html = f'<img src="{html_escape(j.logo_url)}" alt="{brand}" style="width:68px;height:68px;border-radius:16px;object-fit:cover;border:1px solid #e5e0d4">' if j.logo_url else f'<div style="width:68px;height:68px;border-radius:16px;background:{pri};color:#fff;display:grid;place-items:center;font-size:26px;font-weight:700">{html_escape((j.business_name or "G")[:1].upper())}</div>'
+    addr = html_escape(", ".join(x for x in (j.address, j.city, j.state, j.pincode) if x) or (j.city or ""))
+    ph = html_escape(j.phone or "")
+    em = html_escape(j.support_email or (j.email if inv.EMAIL_RE.match(j.email or "") else ""))
+    store_btns = []
+    if play_url:
+        store_btns.append(f'<a class="btn primary" href="{play_url}" target="_blank" rel="noopener">Get on Google Play</a>')
+    if ios_url:
+        store_btns.append(f'<a class="btn" href="{ios_url}" target="_blank" rel="noopener">Download on App Store</a>')
+    btns_html = "".join(store_btns) if store_btns else f'<div class="note">Our mobile app ({html_escape(j.bundle_id or brand)}) is being published to app stores. Contact {shop} for early access or store assistance.</div>'
+    pols = _policy_urls(j.id, base)
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{brand} · Digital Gold &amp; Silver</title>
+<style>
+  body{{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:{bg};color:#171717;line-height:1.5}}
+  .wrap{{max-width:520px;margin:28px auto;padding:0 16px}}
+  .card{{background:#fff;border:1px solid #e8e2d5;border-radius:18px;padding:24px;box-shadow:0 8px 30px rgba(0,0,0,.05)}}
+  .head{{display:flex;gap:14px;align-items:center;margin-bottom:18px}}
+  h1{{margin:0;font-size:21px;line-height:1.25}}
+  .sub{{color:#6b7280;font-size:13px}}
+  .rates{{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}}
+  .rate{{background:#faf8f3;border:1px solid #ece5d5;border-radius:12px;padding:12px 14px}}
+  .rate .k{{font-size:11.5px;color:#6b7280;font-weight:600}}
+  .rate .v{{font-size:18px;font-weight:700;color:#111827;margin-top:2px}}
+  .btns{{display:flex;flex-direction:column;gap:10px;margin:18px 0}}
+  .btn{{display:block;text-align:center;padding:12px 16px;border-radius:11px;text-decoration:none;font-weight:600;font-size:14px;border:1px solid #d6cfc2;color:#111827;background:#fff}}
+  .btn.primary{{background:{pri};border-color:{pri};color:#fff}}
+  .note{{background:#faf8f3;border:1px dashed #d6cfc2;border-radius:11px;padding:12px 14px;font-size:13px;color:#4b5563;text-align:center}}
+  .meta{{margin-top:16px;padding-top:14px;border-top:1px solid #f1ede4;font-size:12.5px;color:#6b7280}}
+  .links{{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12px}}
+  .links a{{color:#4b5563}}
+</style></head><body><div class="wrap"><div class="card">
+  <div class="head">{logo_html}<div><h1>{brand}</h1><div class="sub">{shop}{(' · ' + html_escape(j.city)) if j.city else ''}</div></div></div>
+  <div class="rates">
+    <div class="rate"><div class="k">24K Gold (99.9%)</div><div class="v">&#8377;{karats.get('24K', 0):,.2f}/g</div></div>
+    <div class="rate"><div class="k">22K Jewellery</div><div class="v">&#8377;{karats.get('22K', 0):,.2f}/g</div></div>
+    <div class="rate"><div class="k">18K Gold</div><div class="v">&#8377;{karats.get('18K', 0):,.2f}/g</div></div>
+    <div class="rate"><div class="k">Silver 999</div><div class="v">&#8377;{sv:,.2f}/g</div></div>
+  </div>
+  <div class="btns">{btns_html}</div>
+  <div class="meta">
+    {f'<div>{addr}</div>' if addr else ''}
+    {f'<div>Support: <a href="tel:{ph}" style="color:inherit">{ph}</a>' + (f' · <a href="mailto:{em}" style="color:inherit">{em}</a>' if em else '') + '</div>' if ph or em else ''}
+    <div class="links">
+      <a href="{html_escape(pols['privacy'])}">Privacy Policy</a>
+      <a href="{html_escape(pols['terms'])}">Terms</a>
+      <a href="{html_escape(pols['refund'])}">Refund Policy</a>
+    </div>
+  </div>
+</div></div></body></html>"""
+
+
+@api.get("/app/{jid}", response_class=HTMLResponse)
+async def public_customer_app_page(jid: str, request: Request, db: AsyncSession = Depends(get_db)):
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid, Jeweller.status == "active"))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Store not found")
+    links = await _json_setting(f"store_links:{j.id}")
+    return HTMLResponse(_render_customer_app_page(j, _public_base(request), links), headers={"Cache-Control": "no-cache"})
+
+
+@api.get("/domain-entry")
+async def domain_entry(request: Request, db: AsyncSession = Depends(get_db)):
+    """Host-aware root handler for Nginx: admin domains → Shop Panel, app domains → Customer App Page."""
+    h = request_host(request)
+    j = (await db.execute(select(Jeweller).where(Jeweller.status == "active", or_(Jeweller.domain == h, Jeweller.admin_domain == h)))).scalars().first()
+    if j and j.domain == h:
+        links = await _json_setting(f"store_links:{j.id}")
+        return HTMLResponse(_render_customer_app_page(j, _public_base(request), links), headers={"Cache-Control": "no-cache"})
+    if h == "master.vaultragold.com":
+        return RedirectResponse("/api/admin/master", status_code=302)
+    return RedirectResponse("/api/admin/jeweller", status_code=302)
 
 
 class PolicyBody(BaseModel):

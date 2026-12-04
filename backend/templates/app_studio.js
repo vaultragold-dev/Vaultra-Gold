@@ -45,6 +45,8 @@ function pickDraft() {
     support_email: a.support_email || a.email,
     domain: a.domain || '',
     admin_domain: a.admin_domain || '',
+    play_store_url: a.play_store_url || '',
+    app_store_url: a.app_store_url || '',
     store_short: a.store_short || a.config.store.shortDescription,
     store_long: a.store_long || a.config.store.longDescription,
     store_keywords: a.store_keywords || a.config.store.keywords
@@ -1495,9 +1497,8 @@ function vStudio() {
       <div><b>${esc(x.app_name || x.business_name)}</b><div class="sub">${esc(x.business_name)}${x.city ? ' · ' + esc(x.city) : ''}</div></div>
       <span class="badge ${x.app_status === 'live' ? 'green' : x.app_status === 'details_pending' ? 'amber' : 'gold'}">${label[x.app_status] || x.app_status}</span></button>`).join('')}</div>`;
 
-  const serverIp = window.location.hostname || '13.233.54.98';
-  const appHostPart = (d.domain || '').split('.')[0] || 'gold';
-  const adminHostPart = (d.admin_domain || '').split('.')[0] || 'shop';
+  const cnameTarget = s.cname_target || window.location.hostname || 'master.vaultragold.com';
+  const serverIp = s.server_ip || '13.233.54.98';
 
   const wizardTabs = `<div style="display:flex;gap:6px;margin-bottom:14px;background:#f8fafc;padding:6px;border-radius:10px;border:1px solid #e2e8f0;overflow-x:auto">
     <button class="btn ${S.studioStep === 1 ? 'primary' : 'ghost'}" onclick="setStudioStep(1)" style="flex:1;min-width:130px;font-size:12px;padding:8px 10px">
@@ -1803,49 +1804,23 @@ function vStudio() {
       <div class="grid g2">
         <div class="field">
           <label>Jeweller Admin Portal Domain *</label>
-          <input class="input" id="st_admin_domain" placeholder="e.g. shop.sharmajewellers.in" value="${esc(d.admin_domain || '')}" oninput="dset('admin_domain',this.value)">
-          <div class="hint">Private portal for jeweller orders, KYC approval & rate controls</div>
+          <input class="input" id="st_admin_domain" placeholder="e.g. shop.mvzajewels.in" value="${esc(d.admin_domain || '')}" oninput="dset('admin_domain',this.value);refreshDnsGuide()">
+          <div class="hint">Private portal for jeweller orders, KYC approval & rate controls (do not type https://)</div>
         </div>
         <div class="field">
-          <label>Customer Web App Domain (PWA / Web Portal)</label>
-          <input class="input" id="st_domain" placeholder="e.g. gold.sharmajewellers.in" value="${esc(d.domain || '')}" oninput="dset('domain',this.value)">
-          <div class="hint">Online customer portal for live rates, SIP & catalogue</div>
+          <label>Customer Web / App Page Domain (optional)</label>
+          <input class="input" id="st_domain" placeholder="e.g. gold.mvzajewels.in" value="${esc(d.domain || '')}" oninput="dset('domain',this.value);refreshDnsGuide()">
+          <div class="hint">Optional custom domain for the shop's public Customer App Page & live rates</div>
         </div>
       </div>
 
-      <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:14px;margin:16px 0">
-        <div style="font-weight:700;color:#166534;font-size:13px;margin-bottom:6px">📋 Exact DNS Records to Give the Jeweller:</div>
-        <div style="font-size:12px;color:#15803d;margin-bottom:10px">The jeweller opens their domain registrar (GoDaddy, Hostinger, Cloudflare, BigRock) and adds these 2 records:</div>
-        <table style="width:100%;font-size:12px;border-collapse:collapse;background:#fff;border-radius:6px;overflow:hidden;border:1px solid #86efac">
-          <thead>
-            <tr style="background:#dcfce7;text-align:left;color:#166534">
-              <th style="padding:6px 10px">Type</th>
-              <th style="padding:6px 10px">Host / Subdomain</th>
-              <th style="padding:6px 10px">Points To / Target</th>
-              <th style="padding:6px 10px">TTL</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr style="border-bottom:1px solid #e2e8f0">
-              <td style="padding:8px 10px;font-weight:700">CNAME</td>
-              <td style="padding:8px 10px"><code>${esc(adminHostPart)}</code></td>
-              <td style="padding:8px 10px"><code>master.vaultragold.com</code> (or A record to <code>${serverIp}</code>)</td>
-              <td style="padding:8px 10px">Automatic / 3600</td>
-            </tr>
-            <tr>
-              <td style="padding:8px 10px;font-weight:700">CNAME</td>
-              <td style="padding:8px 10px"><code>${esc(appHostPart)}</code></td>
-              <td style="padding:8px 10px"><code>master.vaultragold.com</code> (or A record to <code>${serverIp}</code>)</td>
-              <td style="padding:8px 10px">Automatic / 3600</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <div id="dns-guide-box">${renderDnsGuide(d, s)}</div>
 
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0">
-        <button class="btn primary" onclick="checkDomainDNS('${a.id}')" id="btn-check-dns">🔍 Live Verify DNS Connection</button>
+        <button class="btn primary" onclick="checkDomainDNS('${a.id}')" id="btn-check-dns">🔍 Live Verify DNS & SSL</button>
+        ${d.admin_domain ? `<a class="btn" href="https://${esc(cleanDnsDomain(d.admin_domain))}" target="_blank" rel="noopener">🌐 Open ${esc(cleanDnsDomain(d.admin_domain))} ↗</a>` : ''}
         <button class="btn" onclick="openShopAdmin('${a.id}')" style="background:#16a34a;color:#fff">⚡ 1-Click Test Shop Admin ↗</button>
-        <div id="dns-verify-result" style="font-size:12px;width:100%"></div>
+        <div id="dns-verify-result" style="font-size:12px;width:100%;display:flex;gap:6px;flex-wrap:wrap"></div>
       </div>
 
       <div style="display:flex;justify-content:space-between;gap:10px;margin-top:18px;padding-top:14px;border-top:1px solid #e2e8f0">
@@ -1870,12 +1845,20 @@ function vStudio() {
       </div>
 
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;margin-top:16px">
-        <h4 style="margin:0 0 8px 0;font-size:13.5px">📱 Instant Mobile Web App Preview (Live Link):</h4>
-        <div style="font-size:12px;color:#475569;margin-bottom:8px">Test the jeweller's branded mobile interface directly in your browser or phone without downloading:</div>
-        <div style="display:flex;gap:10px;align-items:center">
-          <a href="https://master.vaultragold.com/api/admin/jeweller?token=preview" target="_blank" class="btn sm primary">🚀 Open Web App Preview ↗</a>
-          <span class="sub">Pre-connected to Mumbai Server & Live Rates</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+          <div>
+            <h4 style="margin:0 0 2px 0;font-size:13.5px">📱 Customer App Links &amp; Store URLs:</h4>
+            <div style="font-size:12px;color:#475569">Shown in this shop's <b>Settings → Customer app link</b> (never points to Master Console).</div>
+          </div>
+          <a href="${esc(a.app_page_url || ('/api/app/' + a.id))}" target="_blank" rel="noopener" class="btn sm primary">🌐 Open App Showcase Page ↗</a>
         </div>
+        <div class="grid g2">
+          <div class="field"><label>Google Play Store Link <span class="sub">(when published)</span></label>
+            <input class="input" id="st_play_url" placeholder="https://play.google.com/store/apps/details?id=${esc(d.bundle_id || a.suggested_bundle_id)}" value="${esc(d.play_store_url || '')}" oninput="dset('play_store_url',this.value)"></div>
+          <div class="field"><label>Apple App Store Link <span class="sub">(when published)</span></label>
+            <input class="input" id="st_ios_url" placeholder="https://apps.apple.com/in/app/..." value="${esc(d.app_store_url || '')}" oninput="dset('app_store_url',this.value)"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn sm primary" id="studio-save" onclick="studioSave()">Save Store Links</button></div>
       </div>
 
       <div style="display:flex;justify-content:space-between;gap:10px;margin-top:18px;padding-top:14px;border-top:1px solid #e2e8f0">
@@ -1950,9 +1933,72 @@ async function saveMarginsAndNext(nextStep) {
 }
 
 
+function cleanDnsDomain(raw) {
+  return String(raw || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').split('/')[0].split('?')[0].split(':')[0].replace(/\.+$/, '');
+}
+function splitDnsHost(raw, platformRoot) {
+  const dom = cleanDnsDomain(raw);
+  if (!dom || !dom.includes('.')) return null;
+  const parts = dom.split('.');
+  const twoLvl = new Set(['co.in', 'net.in', 'org.in', 'firm.in', 'gen.in', 'ind.in', 'com.au', 'co.uk', 'org.uk']);
+  const rootLen = (parts.length >= 3 && twoLvl.has(parts.slice(-2).join('.'))) ? 3 : 2;
+  const zone = parts.slice(-rootLen).join('.');
+  const host = parts.length > rootLen ? parts.slice(0, -rootLen).join('.') : '@';
+  const pZone = cleanDnsDomain(platformRoot).split('.').slice(-2).join('.');
+  return { clean: dom, zone, host, isApex: host === '@', isPlatform: !!pZone && zone === pZone };
+}
+function renderDnsGuide(d, s) {
+  const cnameTarget = s?.cname_target || 'master.vaultragold.com';
+  const serverIp = s?.server_ip || '13.233.54.98';
+  const items = [
+    ['Shop Admin Panel', d.admin_domain],
+    ['Customer App / Web', d.domain],
+  ].map(([label, raw]) => ({ label, info: splitDnsHost(raw, cnameTarget) })).filter((x) => x.info);
+  if (!items.length) {
+    return `<div class="note gray" style="margin:14px 0">Enter the jeweller's <b>Admin Domain</b> (for example <code>shop.mvzajewels.in</code>) above to generate exact DNS instructions.</div>`;
+  }
+  const hasOwn = items.some((x) => !x.info.isPlatform);
+  const hasPlat = items.some((x) => x.info.isPlatform);
+  const shopPlatClash = items.some((x) => x.info.isPlatform && x.info.host === 'shop');
+  const rows = items.map(({ label, info }) => {
+    const recType = info.isApex ? 'A' : 'CNAME';
+    const target = info.isApex
+      ? `<code>${esc(serverIp)}</code>`
+      : `<code>${esc(cnameTarget)}</code> <span class="sub">(or <b>A</b> record → <code>${esc(serverIp)}</code>)</span>`;
+    const panelName = info.isPlatform
+      ? `<b>${esc(info.zone)}</b> <span class="badge amber">Vaultra DNS</span>`
+      : `<b>${esc(info.zone)}</b> <span class="badge green">Jeweller's own DNS</span>`;
+    return `<tr style="border-bottom:1px solid #e2e8f0">
+      <td style="padding:8px 10px"><b>${label}</b><div class="sub">${esc(info.clean)}</div></td>
+      <td style="padding:8px 10px">${panelName}</td>
+      <td style="padding:8px 10px;font-weight:700">${recType}</td>
+      <td style="padding:8px 10px"><code>${esc(info.host)}</code></td>
+      <td style="padding:8px 10px">${target}</td>
+      <td style="padding:8px 10px">Automatic / 3600</td>
+    </tr>`;
+  }).join('');
+  return `<div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:14px;margin:16px 0">
+    <div style="font-weight:700;color:#166534;font-size:13px;margin-bottom:6px">📋 Exact DNS Records — Where &amp; What to Add</div>
+    ${hasOwn ? `<div style="font-size:12px;color:#14532d;margin-bottom:6px"><b>• Jeweller's own domain:</b> Add inside the <b>jeweller's own Hostinger / GoDaddy / Cloudflare</b> (NOT inside Vaultra's <code>vaultragold.com</code> DNS!). Each jeweller can use <code>Host = shop</code> in their own domain without clashing.</div>` : ''}
+    ${hasPlat ? `<div style="font-size:12px;color:#92400e;margin-bottom:6px"><b>• On Vaultra's <code>vaultragold.com</code> DNS:</b> Use a <b>unique</b> subdomain per shop (e.g. <code>mvza</code>, <code>ratnam</code> — not <code>shop</code> for everyone), or add one wildcard <code>A</code> record <code>* → ${esc(serverIp)}</code> once.</div>` : ''}
+    ${shopPlatClash ? `<div class="badge red" style="margin-bottom:8px">⚠ <code>shop.vaultragold.com</code> can only belong to one shop — use the jeweller's own domain (<code>shop.mvzajewels.in</code>) or a unique prefix like <code>mvza.vaultragold.com</code>.</div>` : ''}
+    <table style="width:100%;font-size:12px;border-collapse:collapse;background:#fff;border-radius:6px;overflow:hidden;border:1px solid #86efac">
+      <thead><tr style="background:#dcfce7;text-align:left;color:#166534">
+        <th style="padding:6px 10px">Portal</th><th style="padding:6px 10px">Add in DNS Panel</th><th style="padding:6px 10px">Type</th><th style="padding:6px 10px">Host / Name</th><th style="padding:6px 10px">Points To / Target</th><th style="padding:6px 10px">TTL</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div style="font-size:11.5px;color:#166534;margin-top:8px">🔒 Once DNS resolves to <code>${esc(serverIp)}</code>, Let's Encrypt HTTPS SSL issues automatically within 1–2 minutes (use <b>Live Verify DNS &amp; SSL</b> below to check).</div>
+  </div>`;
+}
+function refreshDnsGuide() {
+  const box = $('#dns-guide-box');
+  if (box && S.draft && S.studio) box.innerHTML = renderDnsGuide(S.draft, S.studio);
+}
+
 async function checkDomainDNS(id) {
   const resBox = $('#dns-verify-result');
-  if (resBox) resBox.innerHTML = '<span class="badge">Checking DNS propagation…</span>';
+  if (resBox) resBox.innerHTML = '<span class="badge">Checking DNS & SSL…</span>';
   try {
     const saved = await api('/master/app-studio/' + id, { method: 'PUT', body: S.draft });
     S.studio.apps = S.studio.apps.map((x) => x.id === saved.id ? saved : x);
@@ -1960,17 +2006,19 @@ async function checkDomainDNS(id) {
     if (!resBox) return;
     const doms = r.domains || [];
     if (!doms.length) {
-      resBox.innerHTML = '<span class="badge amber">No custom domain entered yet. Add App Domain or Admin Domain above.</span>';
+      resBox.innerHTML = '<span class="badge amber">No custom domain entered yet. Add Admin Domain or Customer Domain above.</span>';
       return;
     }
     const htmls = doms.map((d) => {
-      const label = d.kind === 'app' ? 'App Domain' : 'Admin Domain';
+      const label = d.kind === 'app' ? 'Customer Domain' : 'Admin Domain';
       if (d.points_here) {
-        return `<span class="badge green">✓ ${label} (${esc(d.domain)}) points to server IP (${(d.resolves_to||[]).join(', ')})</span>`;
-      } else {
-        const ips = (d.resolves_to && d.resolves_to.length) ? d.resolves_to.join(', ') : 'No IP found';
-        return `<span class="badge red">✗ ${label} (${esc(d.domain)}) currently resolves to [${ips}], needs to point to ${esc((r.target_ips||[window.location.hostname||'13.233.54.98']).join(', '))}</span>`;
+        const ssl = d.ssl_ready
+          ? '<span class="badge green">🔒 HTTPS SSL Active</span>'
+          : '<span class="badge amber">⏳ DNS Ready — SSL issuing (~1–2 min)</span>';
+        return `<span class="badge green">✓ ${label} (${esc(d.domain)}) → ${(d.resolves_to||[]).join(', ')}</span> ${ssl}`;
       }
+      const ips = (d.resolves_to && d.resolves_to.length) ? d.resolves_to.join(', ') : 'No IP found';
+      return `<span class="badge red">✗ ${label} (${esc(d.domain)}) resolves to [${esc(ips)}], expected ${esc((r.target_ips||['13.233.54.98']).join(', '))}</span>`;
     });
     resBox.innerHTML = htmls.join(' ');
   } catch (e) {

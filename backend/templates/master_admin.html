@@ -16,7 +16,7 @@ const S = { tab: localStorage.getItem('mp_tab') || 'overview', me: JSON.parse(lo
   ov: null, r: { range: '30d' }, jewellers: null, rate: null, pools: null, invoices: null, txns: null, tf: { jeweller: '', type: 'all' }, customers: null, cs: '', cj: '' };
 </script>
 <script src="/api/admin/assets/master_ext.js?v=20261204a"></script>
-<script src="/api/admin/assets/app_studio.js?v=20261130a"></script>
+<script src="/api/admin/assets/app_studio.js?v=20261204b"></script>
 <script>
 const NAV = [
   ['Platform', [['overview', 'Overview', 'dashboard'], ['jewellers', 'Shops', 'store'], ['studio', 'App Studio', 'image'], ['pricing', 'Pricing', 'commission'], ['rates', 'Market & Feed', 'rate'], ['catalogue', 'Catalogue', 'catalogue']]],
@@ -187,10 +187,10 @@ function onboard() {
         <input class="input" id="ob_app_d" placeholder="gold.sharmajewellers.com">
       </div>
       <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:12px;font-size:12px;color:#166534;grid-column:1/-1">
-        <div style="font-weight:700;margin-bottom:4px">📋 DNS Instructions for Jeweller (GoDaddy / Hostinger / Cloudflare):</div>
-        <div>1. Add <b>CNAME</b> Record: Host = <code>shop</code> &bull; Points To = <code>master.vaultragold.com</code></div>
-        <div>2. Add <b>CNAME</b> Record: Host = <code>gold</code> &bull; Points To = <code>master.vaultragold.com</code></div>
-        <div class="sub" style="margin-top:4px">Once added, <code>https://shop.their-domain.com</code> automatically opens their branded Shop Admin Panel!</div>
+        <div style="font-weight:700;margin-bottom:4px">📋 DNS Instructions for the JEWELLER's own Domain DNS (GoDaddy / Hostinger / Cloudflare — NOT Vaultra DNS):</div>
+        <div>1. Add <b>CNAME</b> Record in the jeweller's DNS: Host = <code>shop</code> &bull; Points To = <code>master.vaultragold.com</code></div>
+        <div>2. Optional Customer App Page <b>CNAME</b> Record: Host = <code>gold</code> &bull; Points To = <code>master.vaultragold.com</code></div>
+        <div class="sub" style="margin-top:4px">HTTPS SSL activates automatically within 1–2 min once DNS points here. For sub-domains on <code>vaultragold.com</code>, use a unique name per shop (e.g. <code>mvza.vaultragold.com</code>).</div>
       </div>
       <div class="field"><label>Brand colour</label><input class="input" id="ob_col" type="color" value="#D4AF37" style="padding:4px"></div>
       ${f('ob_m', 'Min. redemption (grams)', '1.0', 'number')}
@@ -251,13 +251,13 @@ function domains(id) {
     <div class="modal-b" style="display:flex;flex-direction:column;gap:14px">
       <div class="field"><label>Customer app domain</label><input class="input" id="d_app" placeholder="gold.store.in" value="${esc(j.domain || '')}"></div>
       <div class="field"><label>Shop panel domain</label><input class="input" id="d_admin" placeholder="admin.store.in" value="${esc(j.admin_domain || '')}"></div>
-      <div class="note">${icon('globe')}<span>Ask the jeweller to add a <b>CNAME</b> record for each domain pointing to <code>${esc(location.hostname)}</code>, then link the same domains in your hosting settings for HTTPS.</span></div>
+      <div class="note">${icon('globe')}<span>Add the <b>CNAME</b> record (→ <code>${esc(location.hostname)}</code>) in the <b>jeweller's own domain DNS</b> (GoDaddy / Hostinger / Cloudflare — NOT in Vaultra's DNS). HTTPS SSL activates automatically within 1–2 minutes once DNS resolves.</span></div>
       <div id="dns"></div></div>
-    <div class="modal-f"><button class="btn" onclick="checkDns('${id}')">Check DNS</button><button class="btn primary" onclick="saveDomains('${id}')" id="save-domains">Save</button></div>`);
+    <div class="modal-f"><button class="btn" onclick="checkDns('${id}')">Check DNS &amp; SSL</button><button class="btn primary" onclick="saveDomains('${id}')" id="save-domains">Save</button></div>`);
 }
 async function saveDomains(id) { try { await api(`/master/jewellers/${id}/domains`, { method: 'PUT', body: { domain: $('#d_app').value, admin_domain: $('#d_admin').value } }); toast('Domains saved'); S.jewellers = await api('/master/jewellers'); render(); checkDns(id); } catch (e) { toast(e.message, true); } }
 async function checkDns(id) { try { const c = await api(`/master/jewellers/${id}/domain-check`); const el = $('#dns'); if (!el) return;
-  el.innerHTML = c.domains.length ? `<div class="card">${c.domains.map((d) => `<div class="kv" style="padding:10px 14px"><span>${esc(d.domain)} · ${d.kind}</span><b>${d.points_here ? '<span class="badge green">Connected</span>' : '<span class="badge amber">DNS pending</span>'}</b></div>`).join('')}</div>` : '<div class="note gray">No domains saved yet.</div>';
+  el.innerHTML = c.domains.length ? `<div class="card">${c.domains.map((d) => `<div class="kv" style="padding:10px 14px"><span>${esc(d.domain)} · ${d.kind}</span><b>${d.points_here ? `<span class="badge green">DNS Connected</span> ${d.ssl_ready ? '<span class="badge green">SSL Active</span>' : '<span class="badge amber">SSL issuing…</span>'}` : '<span class="badge amber">DNS pending</span>'}</b></div>`).join('')}</div>` : '<div class="note gray">No domains saved yet.</div>';
 } catch (e) { toast(e.message, true); } }
 
 /* rates */
