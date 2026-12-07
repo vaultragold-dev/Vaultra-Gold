@@ -9,7 +9,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 FONT_DIR = Path(__file__).resolve().parent / "fonts"  # GNU FreeSans: has ₹ and → glyphs (Inter does not)
 
@@ -1103,6 +1103,15 @@ def delete_account_html(j=None):
 </html>"""
 
 
+def _img_to_png_bytes(img: Image.Image) -> bytes:
+    """Re-encode any uploaded image (WebP, JPEG, HEIC, etc.) as a genuine PNG so Android AAPT2 & iOS always accept it."""
+    im = ImageOps.exif_transpose(img)
+    has_alpha = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+    out = io.BytesIO()
+    im.convert("RGBA" if has_alpha else "RGB").save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+
 def build_app_kit(j, api_base, rates, logo_bytes=None, splash_bytes=None):
     cfg = tenant_config(j, api_base, logo_bytes, splash_bytes)
     p = dict(preset(j.theme_preset))
@@ -1129,10 +1138,10 @@ def build_app_kit(j, api_base, rates, logo_bytes=None, splash_bytes=None):
         z.writestr("assets/icon.png", make_icon(name, p, logo))
         z.writestr("assets/adaptive-icon.png", make_icon(name, p, logo, transparent=True))
         z.writestr("assets/splash.png", splash_data)
-        if logo_bytes:
-            z.writestr("assets/logo-original.png", logo_bytes)
-        if splash_bytes:
-            z.writestr("assets/splash-original.png", splash_bytes)
+        if logo:
+            z.writestr("assets/logo-original.png", _img_to_png_bytes(logo))
+        if splash_img:
+            z.writestr("assets/splash-original.png", _img_to_png_bytes(splash_img))
         for i, kind in enumerate(("home", "rates", "vault"), 1):
             z.writestr(f"store/screenshots/{i}-{kind}.png", make_screenshot(kind, name, p, rates, logo))
         z.writestr("store/feature-graphic.png", make_feature_graphic(name, p, logo))

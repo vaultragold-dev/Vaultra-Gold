@@ -7494,6 +7494,18 @@ async def ms_build_status(jid: str, admin: MasterAdmin = Depends(get_master_admi
                 msgs = [a.get("message", "") for a in an.json() if a.get("annotation_level") == "failure"]
                 msgs = [m for m in msgs if m and not m.startswith("Process completed with exit code")] or msgs
                 error = (msgs[0] if msgs else "")[:600]
+            if not error or error.startswith("Process completed with exit code"):
+                try:
+                    lr = _requests.get(f"https://api.github.com/repos/{gh_repo}/actions/jobs/{failed_job.get('id')}/logs",
+                                       headers=headers, allow_redirects=False, timeout=12)
+                    loc = lr.headers.get("Location")
+                    raw_log = _requests.get(loc, timeout=15).text if loc else (lr.text if lr.status_code == 200 else "")
+                    hits = [ln.split("Z ", 1)[-1].strip() for ln in raw_log.splitlines()
+                            if any(k in ln for k in ("ERROR:", "AAPT:", "Execution failed for task", "Caused by:", "error: "))]
+                    if hits:
+                        error = " · ".join(hits[-2:])[:600]
+                except Exception:
+                    pass
         return {
             "run_id": run_id,
             "status": run_data.get("status"),

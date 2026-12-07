@@ -156,6 +156,13 @@ jobs:
                   j.background_color = thm.get("backgroundColor") or ""
                   j.text_color = thm.get("textColor") or ""
                   j.app_font = thm.get("font") or ""
+                  if thm.get("fontScale") is not None:
+                      j.font_scale = thm["fontScale"]
+                  j.button_color = thm.get("buttonColor") or ""
+                  sup = data.get("support") or {}
+                  if sup.get("email"):
+                      j.support_email = sup["email"]
+                      j.email = sup["email"]
                   si = data.get("storeInfo") or {}
                   j.address = si.get("address") or ""
                   j.city = si.get("city") or j.city
@@ -186,14 +193,24 @@ jobs:
           Path("frontend/tenant.config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
           assets_dir = Path("frontend/tenant-assets")
           assets_dir.mkdir(parents=True, exist_ok=True)
+          from PIL import Image
+          def _write_png(dest: Path, raw: bytes):
+              if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                  dest.write_bytes(raw)
+              else:
+                  im = Image.open(io.BytesIO(raw))
+                  out = io.BytesIO()
+                  im.convert("RGBA" if im.mode in ("RGBA", "LA") else "RGB").save(out, "PNG")
+                  dest.write_bytes(out.getvalue())
+
           with zipfile.ZipFile(io.BytesIO(kit_bytes)) as zf:
               for name in ("icon.png", "adaptive-icon.png", "splash.png"):
-                  (assets_dir / name).write_bytes(zf.read(f"assets/{name}"))
+                  _write_png(assets_dir / name, zf.read(f"assets/{name}"))
               # The in-app brand splash shows this same image right after the native splash (seamless, same size)
-              Path("frontend/assets/images/splash-image.png").write_bytes(zf.read("assets/splash.png"))
+              _write_png(Path("frontend/assets/images/splash-image.png"), zf.read("assets/splash.png"))
               # Full-screen poster for the in-app splash (uploaded splash image), else the square splash
               full = "assets/splash-original.png" if "assets/splash-original.png" in zf.namelist() else "assets/splash.png"
-              Path("frontend/assets/images/splash-full.png").write_bytes(zf.read(full))
+              _write_png(Path("frontend/assets/images/splash-full.png"), zf.read(full))
 
           # Push notifications: only when the shop has connected its own Firebase project (Shop panel -> Push Notifications).
           # The file must be for this exact package name, otherwise the Android build would fail.
@@ -332,17 +349,25 @@ jobs:
           EXPO_PUBLIC_BACKEND_URL: ${{ inputs.api_base_url }}
           APP_VERSION_CODE: ${{ inputs.version_code }}
         run: |
+          set -o pipefail
           chmod +x gradlew
           GOPTS="--no-daemon --build-cache -PreactNativeArchitectures=arm64-v8a,armeabi-v7a -Dorg.gradle.parallel=true -Dorg.gradle.jvmargs=-Xmx3072m"
+          run_gradle() {
+            if ! ./gradlew "$@" $GOPTS 2>&1 | tee /tmp/gradle.log; then
+              ERR=$(grep -E 'ERROR:|Execution failed for task|AAPT:|Caused by:' /tmp/gradle.log | tail -n 3 | tr '\n' ' ' | sed 's/  */ /g')
+              [ -n "$ERR" ] && echo "::error::${ERR:0:450}"
+              exit 1
+            fi
+          }
           if [ "$TARGET_PLATFORM" = "android_apk" ]; then
             echo "Building Release APK only (Fast Mode)..."
-            ./gradlew assembleRelease $GOPTS
+            run_gradle assembleRelease
           elif [ "$TARGET_PLATFORM" = "android_bundle" ]; then
             echo "Building Play Store AAB Bundle only..."
-            ./gradlew bundleRelease $GOPTS
+            run_gradle bundleRelease
           else
             echo "Building both Release APK and Play Store AAB..."
-            ./gradlew assembleRelease bundleRelease $GOPTS
+            run_gradle assembleRelease bundleRelease
           fi
 
       - name: Verify release signature (never debug-signed)
