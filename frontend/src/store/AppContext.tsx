@@ -231,7 +231,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => { alive = false; };
   }, [tenant]);
 
-  // Live rates: server pushes every MT5 tick over a WebSocket (no polling delay).
+  // Live rates: server pushes every bullion rate tick over a WebSocket (no polling delay).
   // HTTP polling is only a fallback while the socket is reconnecting.
   useEffect(() => {
     let active = true;

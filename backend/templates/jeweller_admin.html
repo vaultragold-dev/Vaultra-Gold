@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shop Panel</title>
-<link rel="stylesheet" href="/api/admin/assets/panel.css">
-<script src="/api/admin/assets/panel.js?v=20261204a"></script>
-<script src="/api/admin/assets/panel_ext.js"></script>
-<script src="/api/admin/assets/panel_v4.js"></script>
+<link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
+<script src="/api/admin/assets/panel.js?v=20261207a"></script>
+<script src="/api/admin/assets/panel_ext.js?v=20261207a"></script>
+<script src="/api/admin/assets/panel_v4.js?v=20261207a"></script>
 </head>
 <body>
 <div id="root"></div>
@@ -19,11 +19,12 @@ const S = {
   hold: null, hsearch: '', customers: null, csearch: '', kyc: null, pickups: null, lookup: null,
   products: null, gifts: null, refs: null, settings: null, revealKey: false,
   comm: { gold: 0, silver: 0, dirty: false }, fp: null, loginIdent: '',
+  audit: null, audf: { q: '', action: 'all' },
 };
 const NAV = [
   ['Overview', [['dashboard', 'Dashboard', 'dashboard'], ['commission', 'Commission', 'commission'], ['orders', 'Orders', 'orders'], ['holdings', 'Wallet & Holdings', 'wallet'], ['sips', 'SIP', 'refresh'], ['schemes', 'Gold Schemes', 'coin'], ['dues', 'Payments to Master', 'invoice']]],
   ['Customers', [['customers', 'Customers', 'customers'], ['kyc', 'KYC', 'kyc'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target'], ['messages', 'Messages', 'bell']]],
-  ['Store', [['catalogue', 'Catalogue', 'catalogue'], ['coins', 'Coins', 'coin'], ['content', 'App Content', 'image'], ['links', 'Contact & Social Links', 'referral'], ['referral', 'Referral', 'referral'], ['store', 'Store Locator', 'store'], ['payments', 'Payments & API', 'shield'], ['invoicing', 'Invoices & E-mail', 'mail'], ['policies', 'Policies', 'shield'], ['push', 'Push Notifications', 'bell'], ['otp', 'OTP & SMS', 'kyc'], ['settings', 'Settings', 'settings']]],
+  ['Store', [['catalogue', 'Catalogue', 'catalogue'], ['coins', 'Coins', 'coin'], ['content', 'App Content', 'image'], ['links', 'Contact & Social Links', 'referral'], ['referral', 'Referral', 'referral'], ['store', 'Store Locator', 'store'], ['payments', 'Payments & API', 'shield'], ['invoicing', 'Invoices & E-mail', 'mail'], ['policies', 'Policies', 'shield'], ['push', 'Push Notifications', 'bell'], ['otp', 'OTP & SMS', 'kyc'], ['audit', 'Audit Log', 'log'], ['settings', 'Settings', 'settings']]],
 ];
 const TITLES = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([k, l]) => [k, l])));
 
@@ -147,7 +148,9 @@ function shell(content) {
     </aside>
     <main class="main">
       <div class="top"><button class="btn ghost sm menu-btn" onclick="$('#side').classList.toggle('open')">${icon('menu')}</button>
-        <h1>${TITLES[S.tab]}</h1><div class="spacer"></div><div data-testid="shop-chip" style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;margin-right:12px">${j.logo_url ? `<img src="${esc(j.logo_url)}" style="width:26px;height:26px;border-radius:7px;object-fit:cover">` : ''}${esc(j.business_name || '')}</div>${rateChip(S.price)}</div>
+        <h1>${TITLES[S.tab]}</h1><div class="spacer"></div>
+        <button id="shop-bell-btn" class="btn sm" onclick="go('messages')" title="${S.msgs?.unread ? S.msgs.unread + ' unread notification(s) from Master' : 'Notifications & Messages'}" style="position:relative;display:inline-flex;align-items:center;gap:6px;margin-right:10px;${S.msgs?.unread ? 'background:#FEF3C7;border-color:#F59E0B;color:#92400E;font-weight:700;box-shadow:0 0 0 2px rgba(245,158,11,0.18)' : ''}">${icon('bell')}${S.msgs?.unread ? `<span id="shop-bell-count" style="background:#DC2626;color:#fff;font-size:11px;font-weight:700;min-width:18px;height:18px;line-height:18px;border-radius:99px;padding:0 5px;text-align:center">${S.msgs.unread}</span>` : `<span id="shop-bell-count" style="display:none"></span>`}</button>
+        <div data-testid="shop-chip" style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;margin-right:12px">${j.logo_url ? `<img src="${esc(j.logo_url)}" style="width:26px;height:26px;border-radius:7px;object-fit:cover">` : ''}${esc(j.business_name || '')}</div>${rateChip(S.price)}</div>
       <div class="content" id="content">${j.id && !j.gstin && S.tab !== 'invoicing' ? `<div class="feed-alert" style="margin:0 0 16px" data-testid="gst-missing"><div class="fa-dot"></div><div><b>GSTIN is mandatory</b><p>Add your shop's GSTIN so every customer invoice is a valid GST tax invoice.</p></div><button class="btn sm primary" onclick="go('invoicing')">Add GSTIN</button></div>` : ''}${content}</div>
     </main></div>`;
 }
@@ -193,7 +196,24 @@ function vDashboard() {
     <p>Here is how your store is doing ${rangeLabel(S.dr)}.</p></div>${rangeBar(S.dr, onDashRange)}</div>`;
   if (!d) return head + loading;
   const b = d.booked, c = d.customers, du = S.mydues?.summary;
-  return head + (du ? `<div class="card pad" onclick="go('dues')" data-testid="dues-banner" style="cursor:pointer;margin-bottom:16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;border-color:${du.remaining > 0 ? '#F1C7C0' : 'var(--line)'}">
+  const unreadMsgs = (S.msgs?.updates || []).filter((u) => !u.read);
+  const masterNoticeCard = unreadMsgs.length ? `<div class="card pad" data-testid="master-unread-notice" style="margin-bottom:16px;background:linear-gradient(135deg,#FFFBEB 0%,#FEF3C7 100%);border:1.5px solid #F59E0B;box-shadow:0 4px 14px rgba(245,158,11,0.12)">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="width:34px;height:34px;border-radius:10px;background:#F59E0B;color:#fff;display:inline-flex;align-items:center;justify-content:center">${icon('bell')}</span>
+        <div><b style="font-size:15px;color:#78350F">${unreadMsgs.length} New Notification${unreadMsgs.length === 1 ? '' : 's'} from Vaultra Master</b>
+        <div class="sub" style="color:#92400E">Stays highlighted here until you open or mark it read.</div></div>
+      </div>
+      <button class="btn sm primary" onclick="go('messages')">Open Messages →</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      ${unreadMsgs.slice(0, 3).map((u) => `<div style="background:#fff;border:1px solid #FDE68A;border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div style="flex:1;min-width:200px"><div style="display:flex;align-items:center;gap:6px"><span class="badge amber">New</span><b>${esc(u.title)}</b><span class="sub">· ${dt(u.created_at)}</span></div>
+        <div class="sub" style="margin-top:4px;color:var(--ink2);white-space:pre-wrap">${esc(u.message)}</div></div>
+        <button class="btn sm" onclick="msgRead('${esc(u.id)}')">Mark read</button></div>`).join('')}
+      ${unreadMsgs.length > 3 ? `<div class="sub" style="color:#92400E">+ ${unreadMsgs.length - 3} more unread update(s) in Messages</div>` : ''}
+    </div></div>` : '';
+  return head + masterNoticeCard + (du ? `<div class="card pad" onclick="go('dues')" data-testid="dues-banner" style="cursor:pointer;margin-bottom:16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;border-color:${du.remaining > 0 ? '#F1C7C0' : 'var(--line)'}">
     <div style="flex:1;min-width:200px"><div style="font-size:12px;color:var(--mute)">Remaining to pay Master</div><div class="num" style="font-size:26px;font-weight:700;color:${du.remaining > 0 ? '#B42318' : 'inherit'}">${inr0(du.remaining)}</div></div>
     <div class="kv" style="min-width:160px"><span>Total payable</span><b>${inr0(du.payable)}</b></div><div class="kv" style="min-width:140px"><span>Paid</span><b>${inr0(du.paid)}</b></div><span class="btn sm">View details →</span></div>` : '') + `
   <div class="card pad" onclick="dashInfo('commission')" data-testid="commission-earned" style="cursor:pointer;margin-bottom:16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;background:#ECFDF3;border-color:#ABEFC6">
@@ -276,7 +296,7 @@ function vCommission() {
       <button class="btn gold" id="save-commission" onclick="saveComm()" style="height:44px;padding:0 22px">Save commission</button>
       <span style="font-size:12px;color:var(--mute)" id="comm-status">${S.comm.dirty ? 'Unsaved changes' : (S.me.commission_updated_at ? 'Last updated ' + dt(S.me.commission_updated_at) : '')}</span>
     </div>
-    <div class="note gray section">${icon('rate')}<span>${p.live ? 'Rates update every few seconds from the market feed.' : p.offline ? 'Live rate feed is down — customer buying is paused until it returns.' : 'Market feed is not connected yet — showing indicative rates. Customer prices will follow the live rate as soon as it connects.'}</span></div>`;
+    <div class="note gray section">${icon('rate')}<span>${p.live ? 'Rates update live every few seconds.' : p.offline ? 'Live bullion rates are temporarily paused — customer buying waits until they resume.' : 'Live bullion rates are connecting — showing indicative rates until live pricing resumes.'}</span></div>`;
 }
 function commInput(metal, v) {
   S.comm[metal] = v; S.comm.dirty = true;
@@ -723,11 +743,76 @@ function vOtp() {
     + step(3, 'Send a test OTP', `<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" id="otp_test" placeholder="Your 10-digit mobile number" maxlength="10" style="max-width:260px"><button class="btn" onclick="otpTest()">Send test OTP</button></div><div class="sub" style="margin-top:6px">If it arrives on your phone, your customers' login OTPs will work too.</div>`);
 }
 
+const SHOP_AUDIT_LABEL = {
+  'commission.update': 'Commission changed', 'pricing.update': 'Pricing changed', 'product.making': 'Making % changed',
+  'product.add': 'Product added', 'product.delete': 'Product removed', 'banner.add': 'Banner added', 'banner.delete': 'Banner removed',
+  'faq.add': 'FAQ added', 'faq.delete': 'FAQ removed', 'kyc.approved': 'KYC approved', 'kyc.rejected': 'KYC rejected',
+  'policies.update': 'Policies updated', 'scheme.status': 'Scheme status changed', 'shop.edit': 'Shop edited',
+  'shop.password_reset': 'Password reset', 'shop.open_panel': 'Panel opened', 'shop.status': 'Status changed',
+};
+async function loadShopAudit() {
+  try { S.audit = await api('/jeweller/v3/audit?limit=300'); } catch (e) { toast(e.message, true); }
+  if (S.tab === 'audit') render();
+}
+async function clearShopAudit() {
+  if (!confirm('Clear your shop audit log?\n\nThis removes your saved audit log history permanently.')) return;
+  try {
+    const r = await api('/jeweller/v3/audit', { method: 'DELETE' });
+    toast(`Cleared ${r.deleted || 0} audit log entr${r.deleted === 1 ? 'y' : 'ies'}`);
+    loadShopAudit();
+  } catch (e) { toast(e.message, true); }
+}
+function fmtShopAuditDetail(d) {
+  if (!d || typeof d !== 'object') return '—';
+  const parts = [];
+  for (const [k, v] of Object.entries(d)) {
+    if (k === 'ip' || k === 'device' || v === '' || v === null || v === undefined) continue;
+    const str = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    parts.push(`${k}: ${str.length > 60 ? str.slice(0, 57) + '…' : str}`);
+  }
+  return parts.length ? parts.join(' · ') : '—';
+}
+function vShopAudit() {
+  const f = S.audf || (S.audf = { q: '', action: 'all' });
+  const head = `<div class="page-head"><div><h2>Audit Log</h2><p>Every change made in your shop panel — with IP address and desktop/device details.</p></div>
+    <div class="toolbar"><button class="btn sm" onclick="loadShopAudit()">↻ Refresh</button><button class="btn sm danger" id="shop-audit-clear" onclick="clearShopAudit()">Clear Audit Log</button></div></div>`;
+  if (!S.audit) return head + loading;
+  const actions = [...new Set(S.audit.map((a) => a.action).filter(Boolean))].sort();
+  const q = (f.q || '').trim().toLowerCase();
+  const rows = S.audit.filter((a) => {
+    if (f.action !== 'all' && a.action !== f.action) return false;
+    if (q) {
+      const hay = `${a.actor || ''} ${a.action || ''} ${SHOP_AUDIT_LABEL[a.action] || ''} ${a.target || ''} ${a.ip || ''} ${a.device || ''} ${fmtShopAuditDetail(a.detail)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const filtActive = !!(q || f.action !== 'all');
+  const bar = `<div class="card pad" style="margin-bottom:16px"><div class="toolbar" style="flex-wrap:wrap;gap:8px">
+    <input class="input search" id="saud-q" placeholder="Search action, target, IP, device…" value="${esc(f.q)}" oninput="S.audf.q=this.value;render()" style="min-width:220px">
+    <select class="select" onchange="S.audf.action=this.value;render()" style="width:auto">
+      <option value="all" ${f.action === 'all' ? 'selected' : ''}>All actions</option>
+      ${actions.map((ac) => `<option value="${esc(ac)}" ${f.action === ac ? 'selected' : ''}>${esc(SHOP_AUDIT_LABEL[ac] || ac)}</option>`).join('')}
+    </select>
+    ${filtActive ? `<button class="btn sm" onclick="S.audf={q:'',action:'all'};render()">Reset</button>` : ''}
+    <span class="sub" style="margin-left:auto">${rows.length} of ${S.audit.length} entries</span>
+  </div></div>`;
+  return head + bar + `<div class="card"><div class="table-wrap"><table><thead><tr><th>When</th><th>By</th><th>Action</th><th>Target</th><th>IP &amp; Device</th><th>Details</th></tr></thead><tbody>
+    ${rows.length ? rows.map((a) => `<tr><td style="white-space:nowrap">${dt(a.created_at)}</td>
+      <td><b>${esc(a.actor)}</b><div class="sub" style="text-transform:capitalize">${esc(a.actor_type)}</div></td>
+      <td><span class="badge gold plain">${esc(SHOP_AUDIT_LABEL[a.action] || a.action.replace('.', ' · '))}</span></td>
+      <td><b>${esc(a.target || '—')}</b></td>
+      <td style="white-space:nowrap"><code>${esc(a.ip || '—')}</code><div class="sub">${esc(a.device || 'Legacy log')}</div></td>
+      <td class="sub" style="max-width:260px;word-break:break-word">${esc(fmtShopAuditDetail(a.detail))}</td></tr>`).join('') : emptyRow(6, filtActive ? 'No audit entries match these filters' : 'No audit logs yet')}
+  </tbody></table></div></div>`;
+}
+
 const VIEWS = { dues: () => `<div class="page-head"><div><h2>Payments to Master</h2><p>You pay Master the metal value + GST of every customer purchase and keep your commission. Master enters each payment when received.</p></div></div>` + (S.mydues ? duesDetail(S.mydues, false) : loading), dashboard: vDashboard, commission: () => { syncComm(); return vCommission(); }, orders: vOrders, holdings: vHoldings, customers: vCustomers, kyc: vKyc, redemptions: vRedemptions, catalogue: vCatalogue2, content: vContent, sips: vSips, goals: vGoals, gifts: vGifts, referral: vReferral, store: vStore, settings: vSettings };
 const LOAD = { dues: async () => { try { S.mydues = await api('/jeweller/v3/dues'); } catch (e) { toast(e.message, true); } if (S.tab === 'dues') render(); }, dashboard: () => { loadDash(); api('/jeweller/v3/dues').then((d) => { S.mydues = d; if (S.tab === 'dashboard') render(); }).catch(() => {}); }, commission: loadDash, orders: loadOrders, holdings: loadHold, customers: loadCustomers, kyc: loadKyc, redemptions: loadPickups, catalogue: loadCat, content: loadContent, sips: loadSips, goals: loadGoals, gifts: loadGifts, referral: loadRefs, store: loadSettings, settings: loadSettings };
 VIEWS.payments = vPayments; LOAD.payments = loadPayments; VIEWS.otp = vOtp; LOAD.otp = loadOtp;
 VIEWS.schemes = vSchemes; LOAD.schemes = loadSchemes; VIEWS.coins = vCoins; LOAD.coins = loadCat; VIEWS.links = vLinks; LOAD.links = loadLinks; VIEWS.policies = vPolicies; LOAD.policies = loadPolicies;
 VIEWS.messages = vMsgs; LOAD.messages = loadMsgs; VIEWS.invoicing = vInvoicing; LOAD.invoicing = loadInvoicing; VIEWS.push = vPush; LOAD.push = loadPush;
+VIEWS.audit = vShopAudit; LOAD.audit = loadShopAudit;
 
 async function boot() {
   try { if (!S.me) S.me = await api('/jeweller/me'); } catch (e) { tokDel('jeweller_token'); render(); return; }
@@ -752,7 +837,7 @@ function applyShopLiveTick(data) {
 
   const gChip = $('#ratechip-gold-val');
   if (gChip) {
-    gChip.textContent = inr(data.base_rate);
+    gChip.textContent = (data.has_live === false || data.rates_hidden) ? '—' : inr(data.base_rate);
     if (goldUp || goldDown) {
       gChip.style.color = goldUp ? '#16a34a' : '#dc2626';
       setTimeout(() => { if (gChip) gChip.style.color = 'inherit'; }, 500);
@@ -760,7 +845,7 @@ function applyShopLiveTick(data) {
   }
   const sChip = $('#ratechip-silver-val');
   if (sChip && sRate !== undefined) {
-    sChip.textContent = inr(sRate);
+    sChip.textContent = (data.has_live === false || data.rates_hidden) ? '—' : inr(sRate);
     if (silverUp || silverDown) {
       sChip.style.color = silverUp ? '#16a34a' : '#dc2626';
       setTimeout(() => { if (sChip) sChip.style.color = 'inherit'; }, 500);
@@ -778,13 +863,14 @@ function applyShopLiveTick(data) {
 
 function startShopRatesWs() {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${proto}//${window.location.host}/ws/rates`;
+  const jid = S.me?.id || S.tenant?.id || '';
+  const wsUrl = `${proto}//${window.location.host}/ws/rates${jid ? '?jeweller_id=' + encodeURIComponent(jid) : ''}`;
   try {
     const ws = new WebSocket(wsUrl);
     ws.onmessage = (e) => {
       try {
         const payload = JSON.parse(e.data);
-        if (payload && payload.base_rate) applyShopLiveTick(payload);
+        if (payload && payload.base_rate !== undefined) applyShopLiveTick(payload);
       } catch (_) {}
     };
     ws.onclose = () => setTimeout(startShopRatesWs, 2000);
@@ -823,6 +909,7 @@ async function pollRedeemRequests() {
   } catch {}
 }
 setInterval(pollRedeemRequests, 8000);
+setInterval(() => { if (S.me && typeof loadMsgs === 'function') loadMsgs(true); }, 25000);
 (async () => {
   try { const r = await fetch(`${API}/tenant/resolve?host=${encodeURIComponent(location.hostname)}`); if (r.ok) { S.tenant = (await r.json()).jeweller; document.title = S.tenant.business_name + ' · Shop Panel'; } } catch {}
   // Opened by the Master: the one-time sign-in arrives after the # (it is never sent to the server or kept in history)

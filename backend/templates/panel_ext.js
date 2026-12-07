@@ -52,7 +52,7 @@ function vCatalogue2() {
   const byP = (k) => c.products.find((p) => p.purity === k);
   const comm = ['24K', '22K', '18K'].filter(byP).map((k) => `${k} ${inr(byP(k).commission_per_g)}`).join(' · ');
   return head + (p0 ? `<div class="grid g3" style="margin-bottom:16px">
-      ${kpi('Live gold rate', inr(p0.live_rate) + '<small>/g</small>', '24K, from market feed', 'rate')}
+      ${kpi('Live gold rate', inr(p0.live_rate) + '<small>/g</small>', '24K live bullion rate', 'rate')}
       ${kpi('Your commission', `<span style="font-size:18px">${comm}</span><small>/g</small>`, 'per purity · edit in Commission', 'commission')}
       ${kpi('Products', c.products.length, 'shown in the app', 'catalogue', 'blue')}</div>` : '') + `
     <div class="card"><div class="table-wrap"><table><thead><tr><th>Image</th><th>Product</th><th>Category</th><th class="r">Weight</th><th>Purity</th><th class="r">Rate / g</th><th>Making %</th><th class="r">Total price</th><th></th></tr></thead><tbody>
@@ -475,13 +475,38 @@ function duesDetail(d, master) {
 })();
 
 /* ── Messages (shop): write to customers' app inbox, read updates sent to this shop ── */
-async function loadMsgs() {
-  try { const [m, c] = await Promise.all([api('/jeweller/v3/messages'), S.msgCust || api('/jeweller/customers?search=')]); S.msgs = m; S.msgCust = c; } catch (e) { toast(e.message, true); }
+async function loadMsgs(silent) {
+  const prevUnread = S.msgs?.unread;
+  try {
+    const [m, c] = await Promise.all([api('/jeweller/v3/messages'), S.msgCust || api('/jeweller/customers?search=')]);
+    S.msgs = m; S.msgCust = c;
+  } catch (e) { if (!silent) toast(e.message, true); return; }
   if (S.tab === 'messages') return render();
-  // on other tabs only refresh the "new updates" count in the menu, without redrawing a form someone may be typing in
-  const btn = $('.nav button[data-tab="messages"]'); if (!btn) return;
-  btn.querySelector('.count')?.remove();
-  if (S.msgs?.unread) btn.insertAdjacentHTML('beforeend', `<span class="count">${S.msgs.unread}</span>`);
+  // Re-render dashboard if unread count changed so the home-page Master alert card appears/disappears live
+  if (S.tab === 'dashboard' && prevUnread !== S.msgs?.unread) return render();
+  // On other tabs update sidebar count AND top-header notification bell without disturbing open forms
+  const btn = $('.nav button[data-tab="messages"]');
+  if (btn) {
+    btn.querySelector('.count')?.remove();
+    if (S.msgs?.unread) btn.insertAdjacentHTML('beforeend', `<span class="count">${S.msgs.unread}</span>`);
+  }
+  const bell = $('#shop-bell-btn');
+  const cnt = $('#shop-bell-count');
+  if (bell && cnt) {
+    const u = Number(S.msgs?.unread || 0);
+    bell.title = u ? `${u} unread notification(s) from Master` : 'Notifications & Messages';
+    if (u > 0) {
+      bell.style.background = '#FEF3C7'; bell.style.borderColor = '#F59E0B'; bell.style.color = '#92400E'; bell.style.fontWeight = '700';
+      bell.style.boxShadow = '0 0 0 2px rgba(245,158,11,0.18)';
+      cnt.style.display = 'inline-block'; cnt.style.background = '#DC2626'; cnt.style.color = '#fff';
+      cnt.style.fontSize = '11px'; cnt.style.fontWeight = '700'; cnt.style.minWidth = '18px'; cnt.style.height = '18px';
+      cnt.style.lineHeight = '18px'; cnt.style.borderRadius = '99px'; cnt.style.padding = '0 5px'; cnt.style.textAlign = 'center';
+      cnt.textContent = String(u);
+    } else {
+      bell.style.background = ''; bell.style.borderColor = ''; bell.style.color = ''; bell.style.fontWeight = ''; bell.style.boxShadow = '';
+      cnt.style.display = 'none'; cnt.textContent = '';
+    }
+  }
 }
 function vMsgs() {
   const head = `<div class="page-head"><div><h2>Messages</h2><p>Write to your customers' app inbox and read updates sent to your shop.</p></div></div>`;

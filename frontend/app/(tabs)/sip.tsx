@@ -25,7 +25,7 @@ export default function SipScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const toast = useToast();
-  const { token, tenant, price, refresh } = useApp();
+  const { token, user, tenant, price, refresh } = useApp();
   const [amount, setAmount] = useState(1000);
   const [freq, setFreq] = useState<(typeof FREQS)[number]>("monthly");
   const [metal, setMetal] = useState<"gold" | "silver">("gold");
@@ -102,11 +102,31 @@ export default function SipScreen() {
   };
 
   const yearly = amount * PER_YEAR[freq];
-  const rate = metal === "silver" ? price?.silver?.buy : price?.buy;
+  const sipPaused = !!price?.offline || !!price?.rates_hidden || price?.has_live === false || price?.booking_enabled === false;
+  const minInv = price?.min_investment ?? 500;
+  const maxInv = price?.max_investment ?? 200000;
+  const rate = sipPaused ? 0 : (metal === "silver" ? price?.silver?.buy : price?.buy);
   const yearlyGrams = rate ? (yearly * 0.97) / rate : 0; // after 3% GST
 
   const start = async () => {
     if (!token) return router.push("/login");
+    if (sipPaused) {
+      toast("info", "Booking paused", "Live rates or booking are currently turned off for this store.");
+      return;
+    }
+    if (user?.kyc_status !== "approved" && price?.kyc_required_to_buy !== false) {
+      toast("info", "KYC Required", "Please complete and submit your KYC in Profile before starting a SIP.");
+      router.push("/profile");
+      return;
+    }
+    if (amount < minInv) {
+      toast("info", `Minimum investment is ₹${minInv.toLocaleString("en-IN")}`);
+      return;
+    }
+    if (amount > maxInv) {
+      toast("info", `Maximum per order is ₹${maxInv.toLocaleString("en-IN")}`);
+      return;
+    }
     setBusy(true);
     try {
       const r = await api("/sips", { method: "POST", body: { amount, frequency: freq, metal, tenant } });
@@ -133,7 +153,8 @@ export default function SipScreen() {
     try {
       const r = await api(path, { method });
       if (r?.status === "processing") toast("success", "Debit requested", r.message);
-      else toast("success", msg, r?.grams ? `+${grams(r.grams)} added to vault` : undefined);
+      else if (r?.status === "cancelling") toast("info", "Confirming AutoPay cancel", r.message || "Auto-debit is blocked while your bank confirms mandate revocation.");
+      else toast("success", msg, r?.grams ? `+${grams(r.grams)} added to vault` : r?.message);
       load();
       refresh();
     } catch (e: any) {
@@ -181,7 +202,7 @@ export default function SipScreen() {
               In 1 year you&apos;ll save {inr(yearly, 0)} ≈ <Text style={{ fontFamily: fonts.bold }}>{grams(yearlyGrams, 3)}</Text> of {metal === "silver" ? "999 silver" : "24K gold"}
             </Text>
           </View>
-          <Button title={token ? `Start ${metal === "silver" ? "Silver" : "Gold"} SIP` : "Sign in to start SIP"} loading={busy} onPress={start} icon={<Zap size={18} color={colors.onGold} />} testID="sip-start-button" />
+          <Button title={sipPaused ? "Booking currently paused" : token ? `Start ${metal === "silver" ? "Silver" : "Gold"} SIP` : "Sign in to start SIP"} disabled={sipPaused} loading={busy} onPress={start} icon={<Zap size={18} color={colors.onGold} />} testID="sip-start-button" />
           </LiquidGlass>
         </LiquidGlass>
 
@@ -206,36 +227,49 @@ export default function SipScreen() {
                 <StatusBadge status={s.status} testID={`sip-status-${s.id}`} />
               </View>
               <View style={styles.mandate} testID={`sip-mandate-${s.id}`}>
-                <Text style={styles.mandateTitle}>UPI AutoPay · {s.status === "pending" ? "Waiting for approval" : autopay[s.id] === "active" ? (s.status === "active" ? "Active" : "Paused") : s.mandate_ref?.startsWith("TEST") ? "Test mode" : s.status === "active" ? "Active" : s.status === "paused" ? "Paused" : "Revoked"}</Text>
-                <Text style={styles.sipMeta}>{s.status === "pending" ? "Finish the first payment and approve AutoPay in your UPI app" : `Mandate ${s.mandate_ref || "—"}`}</Text>
+                <Text style={styles.mandateTitle}>UPI AutoPay · {s.status === "pending" ? "Waiting for approval" : s.status === "cancelling" ? "Revoking mandate with bank…" : autopay[s.id] === "active" ? (s.status === "active" ? "Active" : "Paused") : s.mandate_ref?.startsWith("TEST") ? "Test mode" : s.status === "active" ? "Active" : s.status === "paused" ? "Paused" : "Revoked"}</Text>
+                <Text style={styles.sipMeta}>{s.status === "pending" ? "Finish the first payment and approve AutoPay in your UPI app" : s.status === "cancelling" ? "Auto-debit is blocked. Confirming NPCI/UPI mandate cancellation (you can also cancel in GPay/PhonePe AutoPay)." : `Mandate ${s.mandate_ref || "—"}`}</Text>
                 <Text style={styles.sipMeta}>
-                  {s.status === "active" ? `Next auto-debit ${shortDate(s.next_run)} · ${inr(s.amount, 0)}` : "Auto-debit paused"}
+                  {s.status === "active" ? `Next auto-debit ${shortDate(s.next_run)} · ${inr(s.amount, 0)}` : s.status === "cancelling" ? "No future debits will be charged" : "Auto-debit paused"}
                 </Text>
                 {s.last_status === "waiting" ? <Text style={[styles.sipMeta, { color: colors.warning }]}>Debit waiting — will retry automatically</Text> : null}
                 {s.last_run ? <Text style={styles.sipMeta}>Last debit {shortDate(s.last_run)} · {s.metal === "silver" ? "silver" : "gold"} credited automatically</Text> : null}
               </View>
               <View style={styles.sipActions}>
-                <Button
-                  size="sm"
-                  variant="gold"
-                  title="Pay extra now"
-                  disabled={s.status !== "active"}
-                  onPress={() => act(`/sips/${s.id}/run`, "POST", "SIP installment paid")}
-                  style={{ flex: 1 }}
-                  testID={`sip-run-${s.id}`}
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  title={s.status === "active" ? "Pause" : "Resume"}
-                  icon={s.status === "active" ? <Pause size={14} color={colors.onSurface} /> : <Play size={14} color={colors.onSurface} />}
-                  onPress={() => act(`/sips/${s.id}/toggle`, "POST", s.status === "active" ? "SIP paused" : "SIP resumed")}
-                  style={{ flex: 1 }}
-                  testID={`sip-toggle-${s.id}`}
-                />
-                <Pressable onPress={() => setCancelId(s.id)} style={styles.trash} testID={`sip-cancel-${s.id}`}>
-                  <Trash2 size={18} color={colors.error} />
-                </Pressable>
+                {s.status === "cancelling" ? (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    title="Retry Mandate Cancel"
+                    onPress={() => act(`/sips/${s.id}`, "DELETE", "SIP cancelled")}
+                    style={{ flex: 1 }}
+                    testID={`sip-retry-cancel-${s.id}`}
+                  />
+                ) : (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="gold"
+                      title="Pay extra now"
+                      disabled={s.status !== "active" || sipPaused}
+                      onPress={() => act(`/sips/${s.id}/run`, "POST", "SIP installment paid")}
+                      style={{ flex: 1 }}
+                      testID={`sip-run-${s.id}`}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      title={s.status === "active" ? "Pause" : "Resume"}
+                      icon={s.status === "active" ? <Pause size={14} color={colors.onSurface} /> : <Play size={14} color={colors.onSurface} />}
+                      onPress={() => act(`/sips/${s.id}/toggle`, "POST", s.status === "active" ? "SIP paused" : "SIP resumed")}
+                      style={{ flex: 1 }}
+                      testID={`sip-toggle-${s.id}`}
+                    />
+                    <Pressable onPress={() => setCancelId(s.id)} style={styles.trash} testID={`sip-cancel-${s.id}`}>
+                      <Trash2 size={18} color={colors.error} />
+                    </Pressable>
+                  </>
+                )}
               </View>
             </Card>
           ))

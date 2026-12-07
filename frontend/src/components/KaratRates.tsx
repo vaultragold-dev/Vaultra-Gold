@@ -14,14 +14,14 @@ const ROWS: { key: "24K" | "22K" | "18K"; label: string; purity: string }[] = [
 /** Live per-gram rates: MCX 24K scaled by purity + this jeweller's margin per karat (computed by the backend). */
 export function KaratRates() {
   const { price } = useApp();
-  const noRate = !price || price.has_live === false;
+  const noRate = !price || price.has_live === false || !!price.rates_hidden;
   const fmt = (n?: number) => (noRate || !n ? "—" : `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
   return (
     <LiquidGlass layer={1} radius={26} style={styles.cardWrap} innerStyle={styles.outerPad} testID="karat-rates">
       <LiquidGlass layer={2} radius={20} innerStyle={styles.card}>
       <View style={styles.head}>
         <Text style={styles.title}>Today&apos;s Rates</Text>
-        <Text style={styles.sub}>{price?.offline ? "Paused" : price?.live ? "LIVE · PER GRAM" : "PER GRAM"}</Text>
+        <Text style={styles.sub}>{price?.rates_hidden ? "RATES PAUSED" : price?.offline ? "PAUSED" : price?.live ? "LIVE · PER GRAM" : "PER GRAM"}</Text>
       </View>
       {ROWS.map((r) => (
         <View key={r.key} style={styles.row} testID={`karat-rate-${r.key}`}>

@@ -19,14 +19,17 @@ const fmt2 = (n?: number) => (n ? `₹${n.toLocaleString("en-IN", { minimumFract
  */
 export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver") => void } = {}) {
   const { price } = useApp();
-  const show = !!price && price.has_live !== false;
-  const live = !!price?.live;
-  const paused = !!price?.offline || !!price?.rates_hidden || price?.has_live === false;
+  const ratesOff = !price || price.has_live === false || !!price.rates_hidden;
+  const show = !ratesOff;
+  const live = !!price?.live && !ratesOff;
+  const bookingOff = price?.booking_enabled === false;
+  const paused = !!price?.offline || ratesOff || bookingOff;
   const goldUp = (price?.change_pct ?? 0) >= 0;
   const silverUp = (price?.silver?.change_pct ?? 0) >= 0;
   const g24 = show ? price?.buy : undefined;
   const g22 = show ? price?.karats?.["22K"] : undefined;
   const s999 = show ? price?.silver?.buy : undefined;
+  const btnPauseText = ratesOff || price?.offline ? t("rates_paused") : "Booking Paused";
 
   return (
     <LiquidGlass layer={1} radius={26} style={styles.outerWrap} innerStyle={styles.outerInner} testID="price-cards">
@@ -46,16 +49,16 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
       <View style={styles.row}>
         {/* Gold */}
         <Pressable
-          style={({ pressed }) => [styles.half, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.half, pressed && !paused && styles.pressed]}
           onPress={() => onSelect?.("gold")}
-          disabled={!onSelect}
+          disabled={!onSelect || paused}
           testID="price-card-gold-buy"
           accessibilityRole="button"
           accessibilityLabel={`Gold 24K ${fmt0(g24)} per gram. Buy gold`}
         >
           <View style={styles.labelRow}>
             <Text style={styles.metalTag} testID="gold-rate-source" numberOfLines={1}>GOLD 24K</Text>
-            {!paused ? (
+            {!ratesOff && !price?.offline ? (
               <Text style={[styles.trend, { color: goldUp ? colors.success : colors.error }]} numberOfLines={1}>
                 {goldUp ? "▲" : "▼"}{Math.abs(price?.change_pct ?? 0).toFixed(1)}%
               </Text>
@@ -70,9 +73,9 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
           <Text style={styles.sub} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} testID="gold-22k-price">
             22K  <Text style={styles.subValue}>{fmt0(g22)}</Text>/g
           </Text>
-          <View style={styles.buyGold}>
+          <View style={[styles.buyGold, paused && { opacity: 0.6 }]}>
             <GoldFill radius={11} />
-            <Text style={styles.buyGoldText} numberOfLines={1}>{paused ? t("rates_paused") : "Buy Gold →"}</Text>
+            <Text style={styles.buyGoldText} numberOfLines={1}>{paused ? btnPauseText : "Buy Gold →"}</Text>
           </View>
         </Pressable>
 
@@ -80,16 +83,16 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
 
         {/* Silver */}
         <Pressable
-          style={({ pressed }) => [styles.half, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.half, pressed && !paused && styles.pressed]}
           onPress={() => onSelect?.("silver")}
-          disabled={!onSelect}
+          disabled={!onSelect || paused}
           testID="price-card-silver-buy"
           accessibilityRole="button"
           accessibilityLabel={`Silver 999 ${fmt2(s999)} per gram. Buy silver`}
         >
           <View style={styles.labelRow}>
             <Text style={[styles.metalTag, { color: colors.silverTone }]} numberOfLines={1}>SILVER 999</Text>
-            {!paused ? (
+            {!ratesOff && !price?.offline ? (
               <Text style={[styles.trend, { color: silverUp ? colors.success : colors.error }]} numberOfLines={1}>
                 {silverUp ? "▲" : "▼"}{Math.abs(price?.silver?.change_pct ?? 0).toFixed(1)}%
               </Text>
@@ -104,8 +107,8 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
           <Text style={styles.sub} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
             1 kg  <Text style={styles.subValue}>{s999 ? fmt0(s999 * 1000) : "—"}</Text>
           </Text>
-          <View style={styles.buySilver}>
-            <Text style={styles.buySilverText} numberOfLines={1}>{paused ? t("rates_paused") : "Buy Silver →"}</Text>
+          <View style={[styles.buySilver, paused && { opacity: 0.6 }]}>
+            <Text style={styles.buySilverText} numberOfLines={1}>{paused ? btnPauseText : "Buy Silver →"}</Text>
           </View>
         </Pressable>
       </View>

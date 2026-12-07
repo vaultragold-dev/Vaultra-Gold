@@ -160,7 +160,7 @@ const ICON = {
 const icon = (k) => `<svg viewBox="0 0 24 24">${ICON[k] || ''}</svg>`;
 
 const statusBadge = (s) => {
-  const m = { completed: 'green', collected: 'green', approved: 'green', active: 'green', pending: 'amber', processing: 'amber', failed: 'red', rejected: 'red', reversed: 'red', suspended: 'red', not_submitted: 'plain' };
+  const m = { completed: 'green', collected: 'green', approved: 'green', active: 'green', pending: 'amber', processing: 'amber', cancelling: 'amber', failed: 'red', rejected: 'red', reversed: 'red', suspended: 'red', not_submitted: 'plain' };
   const label = s === 'not_submitted' ? 'Not submitted' : s;
   return `<span class="badge ${m[s] || ''}">${esc(label)}</span>`;
 };

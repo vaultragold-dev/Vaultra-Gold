@@ -1737,7 +1737,7 @@ function vStudio() {
         <h3 class="card-t" style="margin:0">Step 3: Rates, Margins & Karat Controls</h3>
         <span class="badge green">Pricing Engine</span>
       </div>
-      <p class="sub" style="margin-top:0;margin-bottom:14px">Configure this jeweller's custom margins on top of the live MT5 MCX feed. Customers will see these exact calibrated prices in the app.</p>
+      <p class="sub" style="margin-top:0;margin-bottom:14px">Configure this jeweller's custom margins on top of the live bullion rate. Customers will see these exact calibrated prices in the app.</p>
       
       <div class="grid g2">
         <div class="field">
@@ -2176,30 +2176,121 @@ async function studioDownload(id, kind) {
   } catch (e) { toast(e.message, true); }
 }
 
-/* Master console: Security & Controls — live-rate visibility, booking switch, minimum investment */
-S.ctl = null;
-const loadCtl = () => safe(async () => { S.ctl = await api('/master/v3/controls'); }, 'security');
+/* Master console: Security & Controls — live-rate visibility, booking switch, limits, and auto price-dip alerts */
+S.ctl = null; S.dip = null;
+const loadCtl = () => safe(async () => {
+  const [c, d] = await Promise.all([api('/master/v3/controls'), api('/master/v3/dip-alerts').catch(() => null)]);
+  S.ctl = c;
+  if (d) S.dip = d;
+}, 'security');
 const sw = (id, on, onchange) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} onchange="${onchange}"><span></span></label>`;
 function vSecurity() {
-  const head = ph('Security & Controls', 'Turn live rates and booking on or off for all shops, or only for one shop\'s customers.');
+  const head = ph('Security & Controls', 'Turn live rates and booking on or off for all shops, or per shop. Switches apply to customer apps immediately.');
   const c = S.ctl; if (!c) return head + loading;
   const g = c.global;
-  return head + `<div class="card pad"><h3 class="card-t">All shops <span class="sub">applies to every shop owner and all their customers</span></h3>
-    <div class="ctl-row"><div><b>Show live rates</b><div class="sub">Off hides every price in all customer apps</div></div>${sw('g_rates', g.rates, 'ctlSet()')}</div>
-    <div class="ctl-row"><div><b>Allow booking</b><div class="sub">Off stops all new buys and SIP payments on every shop</div></div>${sw('g_booking', g.booking, 'ctlSet()')}</div>
-    <div class="ctl-row"><div><b>Pause buying when rates stop moving</b><div class="sub">If gold and silver do not move for 3 minutes during market hours (Mon-Fri, 9:00 am to 11:30 pm), new buys and SIPs wait until the rate updates again. Turn off on a market holiday to allow buying at the last rate.</div></div>${sw('g_freeze', g.freeze_guard !== false, 'ctlSet()')}</div>
-    <div class="ctl-row"><div><b>Minimum investment (gold & silver)</b><div class="sub">Smallest buy or SIP amount a customer can place</div></div><div class="prefix" style="width:140px"><span>₹</span><input class="input num" id="g_min" type="number" min="10" step="50" value="${g.min_investment}"></div></div>
-    <div class="ctl-row"><div><b>Maximum purchase per order</b><div class="sub">Largest single buy a customer can place (gold & silver)</div></div><div class="prefix" style="width:160px"><span>₹</span><input class="input num" id="g_max" type="number" min="100" step="1000" value="${g.max_investment || 200000}"></div></div>
-    <div class="ctl-row"><div><b>Daily purchase limit per customer</b><div class="sub">Total a customer can buy in one day across all orders</div></div><div class="prefix" style="width:160px"><span>₹</span><input class="input num" id="g_daily" type="number" min="100" step="1000" value="${g.daily_limit || 200000}"></div></div>
-    <div style="margin-top:12px"><button class="btn primary" onclick="ctlSave()" id="ctl-save">Save controls</button></div></div>
-    <div class="card section"><div class="card-h"><h3>Per shop <span class="sub" style="font-weight:400">only that shop's customers are affected</span></h3></div><div class="table-wrap"><table><thead><tr><th>Shop</th><th>Live rates</th><th>Booking</th><th>KYC needed to buy</th><th>Customers see</th></tr></thead><tbody>
-    ${c.shops.map((s) => `<tr><td><b>${esc(s.name)}</b><div class="sub">${statusBadge(s.status)}</div></td><td>${sw('r_' + s.id, s.rates, 'ctlSet()')}</td><td>${sw('b_' + s.id, s.booking, 'ctlSet()')}</td><td>${sw('k_' + s.id, s.kyc_buy !== false, 'ctlSet()')}${s.kyc_buy === false ? ' <span class="badge amber">Testing: no KYC</span>' : ''}</td>
-      <td>${s.effective.rates ? '<span class="badge green">Rates on</span>' : '<span class="badge red">Rates hidden</span>'} ${s.effective.booking && s.effective.rates ? '<span class="badge green">Booking on</span>' : '<span class="badge red">Booking off</span>'}</td></tr>`).join('')}</tbody></table></div></div>`;
+  const dip = S.dip;
+  const dc = dip?.config || {};
+  const ds = dip?.status || {};
+  const dipSection = dip ? `<div class="card pad section" data-testid="dip-alerts-card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+      <div><h3 class="card-t" style="margin:0">Automatic Gold &amp; Silver Dip Alerts <span class="badge ${dc.enabled ? 'green' : 'plain'}">${dc.enabled ? 'Active' : 'Paused'}</span></h3>
+        <div class="sub" style="margin-top:2px">When Gold or Silver drops by a configured % from its rolling 24-hour high, all active customers automatically receive BOTH a <b>Push Notification</b> and an <b>in-app Bell notice</b> encouraging them to buy the dip or start a SIP.</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn sm" onclick="dipTest('gold')">⚡ Send Gold Dip Alert</button>
+        <button class="btn sm" onclick="dipTest('silver')">⚡ Send Silver Dip Alert</button>
+        <button class="btn sm primary" id="dip-save" onclick="dipSave()">Save Dip Alerts</button>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-bottom:12px">
+      <div class="card pad" style="background:var(--goldbg,#fdfaf3);border-color:var(--goldline,#eadfc8)">
+        <div style="display:flex;justify-content:space-between;align-items:center"><b>Gold 24K · 24h Tracker</b><span class="badge ${ds.gold?.drop_pct > 0 ? 'amber' : 'green'}">${ds.gold?.drop_pct ? '-' + ds.gold.drop_pct + '% from high' : 'At 24h high'}</span></div>
+        <div class="sub" style="margin-top:6px">Current: <b>${inr(ds.gold?.current)}/g</b> · 24h High: <b>${inr(ds.gold?.peak)}/g</b></div>
+      </div>
+      <div class="card pad" style="background:#f8fafc;border-color:#e2e8f0">
+        <div style="display:flex;justify-content:space-between;align-items:center"><b>Silver 999 · 24h Tracker</b><span class="badge ${ds.silver?.drop_pct > 0 ? 'amber' : 'green'}">${ds.silver?.drop_pct ? '-' + ds.silver.drop_pct + '% from high' : 'At 24h high'}</span></div>
+        <div class="sub" style="margin-top:6px">Current: <b>${inr(ds.silver?.current)}/g</b> · 24h High: <b>${inr(ds.silver?.peak)}/g</b></div>
+      </div>
+    </div>
+    <div class="ctl-row"><div><b>Enable automatic price-dip notifications</b><div class="sub">Monitors live rates 24/7 and pushes alerts automatically when a dip threshold is crossed</div></div>${sw('dip_on', dc.enabled !== false, '')}</div>
+    <div class="grid g3" style="margin-top:12px">
+      <div class="field"><label>Gold dip % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="dip_g_th" value="${esc((dc.gold_thresholds || [5, 10]).join(', '))}" placeholder="5, 10"></div>
+      <div class="field"><label>Silver dip % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="dip_s_th" value="${esc((dc.silver_thresholds || [5, 10]).join(', '))}" placeholder="5, 10"></div>
+      <div class="field"><label>Cooldown between alerts (hours)</label><input class="input num" id="dip_cd" type="number" min="1" max="168" value="${dc.cooldown_hours || 24}"></div>
+    </div>
+    <div class="grid g2" style="margin-top:10px">
+      <div class="field"><label>Gold notification title <span class="sub">({pct}, {rate})</span></label><input class="input" id="dip_gt" maxlength="120" value="${esc(dc.gold_title || '')}"></div>
+      <div class="field"><label>Silver notification title <span class="sub">({pct}, {rate})</span></label><input class="input" id="dip_st" maxlength="120" value="${esc(dc.silver_title || '')}"></div>
+      <div class="field"><label>Gold notification message</label><textarea class="input" id="dip_gm" rows="2" maxlength="500" style="height:auto;padding:8px 10px">${esc(dc.gold_message || '')}</textarea></div>
+      <div class="field"><label>Silver notification message</label><textarea class="input" id="dip_sm" rows="2" maxlength="500" style="height:auto;padding:8px 10px">${esc(dc.silver_message || '')}</textarea></div>
+    </div>
+    ${(dip.history || []).length ? `<div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>When</th><th>Metal</th><th>Trigger</th><th class="r">Rate</th><th class="r">24h High</th><th class="r">Customers Notified</th></tr></thead><tbody>
+      ${dip.history.slice(0, 8).map((h) => `<tr><td>${dt(h.at)}</td><td>${metalTag(h.metal)}</td><td><span class="badge ${h.manual ? 'blue' : 'amber'}">${h.pct}% dip${h.manual ? ' (manual)' : ''}</span></td><td class="r num">${inr(h.rate)}/g</td><td class="r num">${inr(h.peak)}/g</td><td class="r num"><b>${h.recipients}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
+  </div>` : '';
+  return head + `<div class="card pad"><h3 class="card-t">All shops <span class="sub">switches save &amp; sync to all customer apps immediately</span></h3>
+    <div class="ctl-row"><div><b>Show live rates</b><div class="sub">Off hides every price in all customer apps immediately</div></div>${sw('g_rates', g.rates, 'ctlSave(true)')}</div>
+    <div class="ctl-row"><div><b>Allow booking</b><div class="sub">Off stops all new buys, SIPs and scheme bookings on every shop immediately</div></div>${sw('g_booking', g.booking, 'ctlSave(true)')}</div>
+    <div class="ctl-row"><div><b>Pause buying when rates stop moving</b><div class="sub">If gold and silver do not move for 3 minutes during market hours (Mon-Fri, 9:00 am to 11:30 pm), new buys and SIPs wait until the rate updates again. Turn off on a market holiday to allow buying at the last rate.</div></div>${sw('g_freeze', g.freeze_guard !== false, 'ctlSave(true)')}</div>
+    <div class="ctl-row"><div><b>Minimum investment (gold &amp; silver)</b><div class="sub">Smallest buy or SIP amount a customer can place</div></div><div class="prefix" style="width:140px"><span>₹</span><input class="input num" id="g_min" type="number" min="10" step="50" value="${g.min_investment}" oninput="ctlSet()"></div></div>
+    <div class="ctl-row"><div><b>Maximum purchase per order</b><div class="sub">Largest single buy a customer can place (gold &amp; silver)</div></div><div class="prefix" style="width:160px"><span>₹</span><input class="input num" id="g_max" type="number" min="100" step="1000" value="${g.max_investment || 200000}" oninput="ctlSet()"></div></div>
+    <div class="ctl-row"><div><b>Daily purchase limit per customer</b><div class="sub">Total a customer can buy in one day across all orders</div></div><div class="prefix" style="width:160px"><span>₹</span><input class="input num" id="g_daily" type="number" min="100" step="1000" value="${g.daily_limit || 200000}" oninput="ctlSet()"></div></div>
+    <div style="margin-top:12px;display:flex;align-items:center;gap:12px"><button class="btn primary" onclick="ctlSave(false)" id="ctl-save">Save controls</button><span class="sub" id="ctl-sync-note">All toggles sync instantly over live WebSocket</span></div></div>
+    <div class="card section"><div class="card-h"><h3>Per shop <span class="sub" style="font-weight:400">only that shop's customers are affected · toggles save instantly</span></h3></div><div class="table-wrap"><table><thead><tr><th>Shop</th><th>Live rates</th><th>Booking</th><th>KYC needed to buy</th><th>Customers see</th></tr></thead><tbody>
+    ${c.shops.map((s) => `<tr><td><b>${esc(s.name)}</b><div class="sub">${statusBadge(s.status)}</div></td><td>${sw('r_' + s.id, s.rates, 'ctlSave(true)')}</td><td>${sw('b_' + s.id, s.booking, 'ctlSave(true)')}</td><td>${sw('k_' + s.id, s.kyc_buy !== false, 'ctlSave(true)')}${s.kyc_buy === false ? ' <span class="badge amber">Testing: no KYC</span>' : ''}</td>
+      <td>${s.effective.rates ? '<span class="badge green">Rates on</span>' : '<span class="badge red">Rates hidden</span>'} ${s.effective.booking && s.effective.rates ? '<span class="badge green">Booking on</span>' : '<span class="badge red">Booking off</span>'}</td></tr>`).join('')}</tbody></table></div></div>` + dipSection;
 }
 function ctlSet() { const b = $('#ctl-save'); if (b) b.textContent = 'Save controls · unsaved changes'; }
-async function ctlSave() {
-  const shops = {}; S.ctl.shops.forEach((s) => { shops[s.id] = { rates: $('#r_' + s.id).checked, booking: $('#b_' + s.id).checked, kyc_buy: $('#k_' + s.id).checked }; });
-  try { await api('/master/v3/controls', { method: 'PUT', body: { rates: $('#g_rates').checked, booking: $('#g_booking').checked, freeze_guard: $('#g_freeze').checked, min_investment: Number($('#g_min').value || 500), max_investment: Number($('#g_max').value || 200000), daily_limit: Number($('#g_daily').value || 200000), shops } }); toast('Controls saved'); loadCtl(); } catch (e) { toast(e.message, true); }
+async function ctlSave(instant) {
+  if (!S.ctl) return;
+  const shops = {};
+  S.ctl.shops.forEach((s) => {
+    shops[s.id] = { rates: !!$('#r_' + s.id)?.checked, booking: !!$('#b_' + s.id)?.checked, kyc_buy: !!$('#k_' + s.id)?.checked };
+  });
+  const body = {
+    rates: !!$('#g_rates')?.checked,
+    booking: !!$('#g_booking')?.checked,
+    freeze_guard: !!$('#g_freeze')?.checked,
+    min_investment: Number($('#g_min')?.value || 500),
+    max_investment: Number($('#g_max')?.value || 200000),
+    daily_limit: Number($('#g_daily')?.value || 200000),
+    shops,
+  };
+  try {
+    await api('/master/v3/controls', { method: 'PUT', body });
+    toast(instant ? 'Applied & pushed to customer apps' : 'Controls saved & pushed to customer apps');
+    loadCtl();
+  } catch (e) { toast(e.message, true); loadCtl(); }
+}
+function _parsePctList(str) {
+  return String(str || '').split(/[\s,]+/).map((x) => parseFloat(x.replace('%', ''))).filter((n) => !isNaN(n) && n >= 0.1 && n <= 50);
+}
+async function dipSave() {
+  const b = $('#dip-save'); if (b) b.disabled = true;
+  try {
+    const body = {
+      enabled: !!$('#dip_on')?.checked,
+      gold_thresholds: _parsePctList($('#dip_g_th')?.value),
+      silver_thresholds: _parsePctList($('#dip_s_th')?.value),
+      cooldown_hours: Math.max(1, Math.min(168, Number($('#dip_cd')?.value || 24))),
+      gold_title: ($('#dip_gt')?.value || '').trim(),
+      gold_message: ($('#dip_gm')?.value || '').trim(),
+      silver_title: ($('#dip_st')?.value || '').trim(),
+      silver_message: ($('#dip_sm')?.value || '').trim(),
+    };
+    await api('/master/v3/dip-alerts', { method: 'PUT', body });
+    toast('Dip alert settings saved');
+    loadCtl();
+  } catch (e) { toast(e.message, true); if (b) b.disabled = false; }
+}
+async function dipTest(metal) {
+  const pctStr = prompt(`Send a live ${metal === 'silver' ? 'Silver 999' : 'Gold 24K'} dip push + bell alert to ALL active customers right now?\n\nEnter dip percentage to show (e.g. 5 or 10):`, '5');
+  if (pctStr === null) return;
+  const pct = parseFloat(pctStr);
+  if (isNaN(pct) || pct <= 0 || pct > 50) return toast('Enter a valid percentage between 0.1 and 50', true);
+  try {
+    const r = await api('/master/v3/dip-alerts/test', { method: 'POST', body: { metal, pct } });
+    toast(`Dip alert sent to ${r.recipients} customer${r.recipients === 1 ? '' : 's'} (Bell + Push)`);
+    loadCtl();
+  } catch (e) { toast(e.message, true); }
 }
 
 

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
 import io, csv, zipfile, ssl, socket
+from contextvars import ContextVar
 from html import escape as html_escape
 import white_label as wl
 import kyc_cashfree as ks
@@ -41,6 +42,60 @@ CASHFREE_KYC_CLIENT_SECRET = os.environ.get('CASHFREE_KYC_CLIENT_SECRET', '')
 app = FastAPI(title="Vaultra DigiGold API")
 api = APIRouter(prefix="/api")
 bearer = HTTPBearer(auto_error=False)
+_REQ_META: ContextVar[dict] = ContextVar("_REQ_META", default={})
+
+
+def _parse_device(ua: str) -> str:
+    """Turn a raw User-Agent string into a clean 'Browser · OS/Device' label for audit logs."""
+    s = (ua or "").strip()
+    if not s:
+        return "Unknown device"
+    low = s.lower()
+    if "iphone" in low:
+        os_name = "iPhone"
+    elif "ipad" in low:
+        os_name = "iPad"
+    elif "android" in low:
+        os_name = "Android Mobile"
+    elif "windows" in low:
+        os_name = "Windows Desktop"
+    elif "mac os x" in low or "macintosh" in low:
+        os_name = "macOS Desktop"
+    elif "cros" in low:
+        os_name = "Chromebook"
+    elif "linux" in low:
+        os_name = "Linux Desktop"
+    else:
+        os_name = "Client"
+    if "edg/" in low or "edga/" in low:
+        br = "Edge"
+    elif "opr/" in low or "opera" in low:
+        br = "Opera"
+    elif "firefox/" in low or "fxios" in low:
+        br = "Firefox"
+    elif "chrome/" in low or "crios" in low:
+        br = "Chrome"
+    elif "safari/" in low:
+        br = "Safari"
+    elif "expo" in low or "okhttp" in low or "darwin" in low:
+        br = "Mobile App"
+    elif "python" in low or "curl" in low or "httpx" in low:
+        br = "API Client"
+    else:
+        br = "Browser"
+    return f"{br} · {os_name}"
+
+
+@app.middleware("http")
+async def _capture_req_meta(request: Request, call_next):
+    tok = _REQ_META.set({
+        "ip": _client_ip(request),
+        "device": _parse_device(request.headers.get("user-agent") or ""),
+    })
+    try:
+        return await call_next(request)
+    finally:
+        _REQ_META.reset(tok)
 logger = logging.getLogger("vaultra")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # request URLs carry the feed API key
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -198,7 +253,7 @@ def _mark_live():
     RATE_MOVE["frozen"] = rates_frozen()
     if RATE_MOVE["frozen"]:
         mins = int((now_utc() - RATE_MOVE["at"]).total_seconds() // 60)
-        RATE_FEED.update(source="offline", error=f"Rates have not moved for {mins} min during market hours. Check that the MT5 terminal on the rate server is connected to the broker.")
+        RATE_FEED.update(source="offline", error=f"Rates have not moved for {mins} min during market hours. Check that the live bullion rate server is connected.")
     else:
         RATE_FEED.update(source="mt5", last_live_at=now_utc(), error="")
 
@@ -443,7 +498,7 @@ async def ensure_metaapi(client) -> bool:
         META["account_id"] = await _setting("metaapi_account_id") or ""
     if not META["account_id"]:
         if not (MT5_LOGIN and MT5_INVESTOR_PASSWORD and MT5_SERVER):
-            RATE_FEED["error"] = "Add MT5 login, investor password and server (or a MetaApi account ID)"
+            RATE_FEED["error"] = "Bullion rate feed credentials are not configured"
             return False
         txid = await _setting("metaapi_txid")
         if not txid:
@@ -453,29 +508,29 @@ async def ensure_metaapi(client) -> bool:
             "name": f"vaultra-rates-{MT5_LOGIN}", "login": MT5_LOGIN, "password": MT5_INVESTOR_PASSWORD,
             "server": MT5_SERVER, "platform": "mt5", "magic": 0, "region": METAAPI_REGION})
         if r.status_code == 202:
-            RATE_FEED["error"] = "MetaApi is connecting your MT5 account…"
+            RATE_FEED["error"] = "Connecting live bullion rate account…"
             return False
         if r.status_code >= 400:
             try:
                 msg = r.json().get("message", "")
             except Exception:
                 msg = ""
-            RATE_FEED["error"] = f"MetaApi could not add the MT5 account ({r.status_code}). {msg}"[:200]
+            RATE_FEED["error"] = f"Could not connect live rate account ({r.status_code}). {msg}"[:200]
             return False
         META["account_id"] = r.json().get("id", "")
         await _setting("metaapi_account_id", META["account_id"])
     r = await client.get(f"{METAAPI_PROVISIONING}/users/current/accounts/{META['account_id']}", headers=h)
     if r.status_code >= 400:
-        RATE_FEED["error"] = f"MetaApi account not reachable ({r.status_code})"
+        RATE_FEED["error"] = f"Live rate account not reachable ({r.status_code})"
         return False
     a = r.json()
     META.update(state=a.get("state", ""), connection=a.get("connectionStatus", ""))
     if META["state"] in ("UNDEPLOYED", "DRAFT"):
         await client.post(f"{METAAPI_PROVISIONING}/users/current/accounts/{META['account_id']}/deploy", headers=h)
-        RATE_FEED["error"] = "Starting the MT5 connection on MetaApi…"
+        RATE_FEED["error"] = "Starting live bullion rate connection…"
         return False
     if META["state"] != "DEPLOYED" or META["connection"] != "CONNECTED":
-        RATE_FEED["error"] = f"MetaApi account is {META['state'].lower() or 'starting'} / {META['connection'].lower() or 'connecting'}"
+        RATE_FEED["error"] = f"Live rate connection is {META['state'].lower() or 'starting'} / {META['connection'].lower() or 'connecting'}"
         return False
     META["ready"] = True
     return True
@@ -486,7 +541,7 @@ async def _metaapi_symbol(client, symbol: str, unit: float):
     h = {"auth-token": METAAPI_TOKEN, "Accept": "application/json"}
     r = await client.get(f"{base}/symbols/{symbol}/current-price", params={"keepSubscription": "true"}, headers=h)
     if r.status_code == 404:
-        raise ValueError(f"Symbol {symbol} not found on your MT5 account — check the exact symbol name in MT5 Market Watch")
+        raise ValueError(f"Symbol {symbol} not found on live rate feed")
     if r.status_code >= 400:
         META["ready"] = r.status_code not in (401, 403, 409)
         raise ValueError(f"MetaApi {symbol}: HTTP {r.status_code}")
@@ -529,6 +584,7 @@ def _set_live(state, px, prev):
     state["open"] = r2(prev + prem)
     state["anchor"] = state["base"]
     state["updated_at"] = now_iso()
+    _schedule_dip_check("silver" if state is SILVER_PRICE else "gold", state["base"])
 
 
 def _simulate(state, jitter):
@@ -1118,10 +1174,15 @@ async def add_to_pool(db: AsyncSession, txn: Transaction, customer: Customer):
             )
             cust_row = cust_result.one_or_none()
             cust_name = f"{cust_row[0]} {cust_row[1]}".strip() if cust_row else "Customer"
+            t_row = (await db.execute(select(Transaction).where(Transaction.id == c.transaction_id))).scalar_one_or_none()
+            t_metal = _txn_metal(t_row) if t_row else _txn_metal(txn)
+            t_amt = r2(t_row.total) if t_row else 0.0
+            t_rate = r2(t_row.rate) if t_row else 0.0
             details.append({
+                "transaction_id": c.transaction_id,
                 "jeweller_id": c.jeweller_id, "jeweller_name": j_name,
                 "customer_id": c.customer_id, "customer_name": cust_name,
-                "grams": r4(c.grams)
+                "metal": t_metal, "grams": r4(c.grams), "rate": t_rate, "amount": t_amt
             })
         invoice = BifurcationInvoice(
             id=str(uuid.uuid4()), pool_id=pool.id,
@@ -2335,6 +2396,7 @@ async def order_status(order_id: str, customer: Customer = Depends(get_current_c
 
 @api.post("/orders/buy")
 async def buy(body: BuyRequest, request: Request, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    require_live_rates()
     if customer.kyc_status != "approved":
         if controls_for(customer.jeweller_id)["kyc_buy"]:
             raise HTTPException(403, "KYC verification is required before purchasing gold or silver. Please submit your KYC in your profile.")
@@ -2585,7 +2647,7 @@ async def _pay_public(jid: str, request: Request) -> dict:
         "verified_at": r.get("verified_at"),
         "connected_via": r.get("via", "keys"),
         "webhook_url": f"{base}/api/payments/razorpay/webhook/{jid}",
-        "webhook_events": ["payment.captured", "order.paid", "payment.failed"],
+        "webhook_events": ["payment.captured", "order.paid", "payment.failed", "token.cancelled", "token.paused", "token.confirmed"],
         "referral_link": link,
         "oauth_available": bool(os.environ.get("RAZORPAY_OAUTH_CLIENT_ID")),
     }
@@ -2785,6 +2847,13 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
         except Exception as e:
             logging.warning("Refund/dispute webhook for shop %s failed: %s: %s", jid, type(e).__name__, str(e)[:200])
             raise HTTPException(500, "Could not process the event")  # Razorpay retries, nothing is half-applied
+        return {"ok": True}
+    if name in ("token.cancelled", "token.paused", "token.confirmed", "token.rejected"):
+        try:
+            tok_ent = ((evt.get("payload") or {}).get("token") or {}).get("entity") or {}
+            await _handle_token_webhook(db, jid, name, tok_ent)
+        except Exception as e:
+            logging.warning("Token webhook %s for shop %s failed: %s: %s", name, jid, type(e).__name__, str(e)[:200])
         return {"ok": True}
     ent = ((evt.get("payload") or {}).get("payment") or {}).get("entity") or {}
     rzp_order = ent.get("order_id") or (((evt.get("payload") or {}).get("order") or {}).get("entity") or {}).get("id")
@@ -3004,7 +3073,10 @@ async def list_sips(customer: Customer = Depends(get_current_customer), db: Asyn
 @api.post("/sips")
 async def create_sip(body: SipCreate, request: Request, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     require_live_rates()
+    if customer.kyc_status != "approved" and controls_for(customer.jeweller_id)["kyc_buy"]:
+        raise HTTPException(403, "KYC verification is required before starting a SIP. Please submit your KYC in your profile.")
     require_booking(customer.jeweller_id, body.amount)
+    await require_daily_limit(db, customer, body.amount)
     cfg = await _pay_cfg(customer.jeweller_id)
     if not cfg and not ALLOW_MOCK_PAYMENTS:
         raise HTTPException(503, "Online payments are not set up for this store yet. Please contact the store.")
@@ -3047,10 +3119,21 @@ async def cancel_sip(sip_id: str, customer: Customer = Depends(get_current_custo
     sip = result.scalar_one_or_none()
     if not sip:
         raise HTTPException(404, "SIP not found")
-    sip.status = "cancelled"
-    await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
+    res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
+    if res.get("revoked"):
+        sip.status = "cancelled"
+        sip.last_status = "cancelled"
+        sip.last_error = ""
+        await db.commit()
+        return {"ok": True, "status": "cancelled", "mandate_status": res.get("status", "cancelled"),
+                "message": res.get("message") or "SIP cancelled and UPI AutoPay mandate revoked."}
+    # Mandate revoke could not be confirmed yet: block all future debits immediately and keep retrying in background
+    sip.status = "cancelling"
+    sip.last_status = "cancelling"
+    sip.last_error = (res.get("message") or "Waiting for bank/UPI AutoPay cancellation confirmation")[:200]
     await db.commit()
-    return {"ok": True}
+    return {"ok": False, "status": "cancelling", "mandate_status": "cancelling",
+            "message": "Auto-debit is stopped, and we are confirming mandate cancellation with your bank/UPI app. You can tap Retry or cancel it directly in your UPI app's AutoPay section."}
 
 
 SIP_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
@@ -3227,6 +3310,10 @@ async def sip_scheduler():
             await _autopay_due_schemes()
         except Exception as e:
             logger.warning(f"Scheme auto-debit pass failed: {type(e).__name__}: {str(e)[:200]}")
+        try:
+            await _retry_cancelling_sips()
+        except Exception as e:
+            logger.warning(f"SIP cancel-retry pass failed: {type(e).__name__}: {str(e)[:200]}")
 
 
 # ─── Gifts ────────────────────────────────────────────────────────────────────
@@ -4113,11 +4200,18 @@ async def master_dashboard(admin: MasterAdmin = Depends(get_master_admin), db: A
 async def master_jewellers(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Jeweller).order_by(desc(Jeweller.created_at)))
     jewellers = result.scalars().all()
+    inv_rows = (await db.execute(text("SELECT key, value FROM app_settings WHERE key LIKE 'inv:%'"))).all()
+    gst_map = {}
+    for k, v in inv_rows:
+        try:
+            gst_map[k[4:]] = (json.loads(v or "{}").get("gstin") or "").upper()
+        except ValueError:
+            pass
     out = []
     for j in jewellers:
         cust_count = await db.execute(select(func.count()).select_from(Customer).where(Customer.jeweller_id == j.id))
         grams_sum = await db.execute(select(func.sum(Customer.gold_grams)).where(Customer.jeweller_id == j.id))
-        out.append(jeweller_dict(j) | {"customer_count": cust_count.scalar() or 0, "total_grams": r4(grams_sum.scalar() or 0)})
+        out.append(jeweller_dict(j) | {"gstin": gst_map.get(j.id, ""), "customer_count": cust_count.scalar() or 0, "total_grams": r4(grams_sum.scalar() or 0)})
     return out
 
 
@@ -4171,9 +4265,118 @@ async def master_onboard_jeweller(body: JewellerOnboard, admin: MasterAdmin = De
             description=f"Exquisite {name} in hallmarked gold. Weight: {grams}g. BIS Hallmarked."
         ))
 
+    await audit(db, "master", admin, "shop.onboard", j.business_name, {"email": j.email, "city": j.city, "gstin": gstin}, j.id)
     await db.commit()
     cache_margins(j)
-    return jeweller_dict(j)
+    return jeweller_dict(j) | {"gstin": gstin}
+
+
+class MasterJewellerEdit(BaseModel):
+    business_name: Optional[str] = None
+    owner_name: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[str] = None
+    gstin: Optional[str] = None
+    primary_color: Optional[str] = None
+    min_redemption_grams: Optional[float] = None
+    domain: Optional[str] = None
+    admin_domain: Optional[str] = None
+
+
+@api.put("/master/jewellers/{jeweller_id}")
+async def master_edit_jeweller(jeweller_id: str, body: MasterJewellerEdit,
+                               admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Jeweller not found")
+    changes = {}
+    if body.business_name is not None:
+        v = body.business_name.strip()
+        if not v:
+            raise HTTPException(400, "Business name cannot be empty")
+        if v != j.business_name:
+            j.business_name = v
+            changes["business_name"] = v
+    if body.owner_name is not None:
+        v = body.owner_name.strip()
+        if not v:
+            raise HTTPException(400, "Owner name cannot be empty")
+        if v != j.owner_name:
+            j.owner_name = v
+            changes["owner_name"] = v
+    if body.phone is not None:
+        p = norm_phone(clean_phone10(body.phone, "Phone"))
+        dup = (await db.execute(select(Jeweller.id).where(Jeweller.phone == p, Jeweller.id != j.id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(400, "Another shop already uses this phone number")
+        if p != j.phone:
+            j.phone = p
+            changes["phone"] = p
+    if body.email is not None:
+        em = clean_email(body.email, required=True, label="Login email").strip().lower()
+        dup = (await db.execute(select(Jeweller.id).where(func.lower(Jeweller.email) == em, Jeweller.id != j.id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(400, "Another shop already uses this login email")
+        if em != (j.email or "").lower():
+            j.email = em
+            changes["email"] = em
+    if body.pincode is not None:
+        pin = body.pincode.strip()
+        if pin and not re.fullmatch(r"\d{6}", pin):
+            raise HTTPException(400, "Pincode must be 6 digits")
+        j.pincode = pin
+        changes["pincode"] = pin
+    for fld in ("address", "city", "state", "primary_color"):
+        val = getattr(body, fld)
+        if val is not None:
+            v = val.strip()
+            if v != (getattr(j, fld) or ""):
+                setattr(j, fld, v)
+                changes[fld] = v
+    if body.min_redemption_grams is not None:
+        mg = float(body.min_redemption_grams)
+        if mg <= 0:
+            raise HTTPException(400, "Minimum redemption grams must be greater than 0")
+        j.min_redemption_grams = mg
+        changes["min_redemption_grams"] = mg
+    if body.domain is not None:
+        nd = normalize_domain(body.domain)
+        if nd:
+            dup = (await db.execute(select(Jeweller.id).where(or_(Jeweller.domain == nd, Jeweller.admin_domain == nd), Jeweller.id != j.id))).scalar_one_or_none()
+            if dup:
+                raise HTTPException(400, f"Domain '{nd}' is already used by another shop")
+        if nd != (j.domain or ""):
+            j.domain = nd
+            changes["domain"] = nd
+    if body.admin_domain is not None:
+        ad = normalize_domain(body.admin_domain)
+        if ad:
+            dup = (await db.execute(select(Jeweller.id).where(or_(Jeweller.domain == ad, Jeweller.admin_domain == ad), Jeweller.id != j.id))).scalar_one_or_none()
+            if dup:
+                raise HTTPException(400, f"Admin domain '{ad}' is already used by another shop")
+        if ad != (j.admin_domain or ""):
+            j.admin_domain = ad
+            changes["admin_domain"] = ad
+    cur_inv = await _json_setting(f"inv:{j.id}")
+    gstin_out = (cur_inv.get("gstin") or "").upper()
+    if body.gstin is not None:
+        g = body.gstin.strip().upper()
+        if g:
+            if not inv.GSTIN_RE.match(g) or not inv.gst_state(g):
+                raise HTTPException(400, "Invalid GSTIN format (15 characters, e.g. 24ABCDE1234F1Z5)")
+            cur_inv.update({"gstin": g, "state": inv.gst_state(g), "pan": g[2:12]})
+            await _setting(f"inv:{j.id}", json.dumps(cur_inv))
+            if g != gstin_out:
+                changes["gstin"] = g
+            gstin_out = g
+    await audit(db, "master", admin, "shop.edit", j.business_name, changes or {"updated": True}, j.id)
+    await db.commit()
+    cache_margins(j)
+    return jeweller_dict(j) | {"gstin": gstin_out}
 
 
 @api.post("/master/jewellers/{jeweller_id}/toggle")
@@ -4183,6 +4386,7 @@ async def master_toggle_jeweller(jeweller_id: str, admin: MasterAdmin = Depends(
     if not j:
         raise HTTPException(404, "Jeweller not found")
     j.status = "suspended" if j.status == "active" else "active"
+    await audit(db, "master", admin, "shop.status", j.business_name, {"status": j.status}, j.id)
     await db.commit()
     return {"id": j.id, "status": j.status}
 
@@ -4321,22 +4525,115 @@ async def master_pool(admin: MasterAdmin = Depends(get_master_admin), db: AsyncS
 
 @api.get("/master/bifurcation-invoices")
 async def master_invoices(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(BifurcationInvoice).order_by(desc(BifurcationInvoice.created_at)).limit(20))
-    return [{"id": i.id, "pool_id": i.pool_id, "total_grams": r4(i.total_grams),
-             "details": i.details, "status": i.status,
-             "created_at": i.created_at.isoformat()} for i in result.scalars().all()]
+    invs = (await db.execute(select(BifurcationInvoice).order_by(desc(BifurcationInvoice.created_at)).limit(100))).scalars().all()
+    pool_ids = [i.pool_id for i in invs if i.pool_id]
+    # Backfill metal & amount for historical invoices that were generated before those fields were stored in details JSON
+    by_txn_id = {}
+    by_pool_key = {}
+    if pool_ids:
+        rows = (await db.execute(
+            select(PoolContribution, Transaction)
+            .outerjoin(Transaction, Transaction.id == PoolContribution.transaction_id)
+            .where(PoolContribution.pool_id.in_(pool_ids))
+            .order_by(PoolContribution.created_at)
+        )).all()
+        for pc, t in rows:
+            info = {
+                "transaction_id": pc.transaction_id,
+                "metal": _txn_metal(t) if t else "gold",
+                "amount": r2(t.total) if t else 0.0,
+                "rate": r2(t.rate) if t else 0.0,
+            }
+            if pc.transaction_id:
+                by_txn_id[pc.transaction_id] = info
+            key = (pc.pool_id, pc.jeweller_id, pc.customer_id, round(float(pc.grams or 0), 4))
+            by_pool_key.setdefault(key, []).append(info)
+    out = []
+    for i in invs:
+        raw_det = i.details if isinstance(i.details, list) else (i.details or {}).get("contributions", [])
+        used = {}
+        enriched = []
+        total_amt = 0.0
+        metals = set()
+        for d in raw_det:
+            item = dict(d or {})
+            info = by_txn_id.get(item.get("transaction_id")) if item.get("transaction_id") else None
+            if not info:
+                key = (i.pool_id, item.get("jeweller_id"), item.get("customer_id"), round(float(item.get("grams") or 0), 4))
+                idx = used.get(key, 0)
+                cands = by_pool_key.get(key) or []
+                if idx < len(cands):
+                    info = cands[idx]
+                    used[key] = idx + 1
+            if info:
+                if not item.get("metal"):
+                    item["metal"] = info["metal"]
+                if not item.get("amount"):
+                    item["amount"] = info["amount"]
+                if not item.get("rate"):
+                    item["rate"] = info["rate"]
+                if not item.get("transaction_id") and info.get("transaction_id"):
+                    item["transaction_id"] = info["transaction_id"]
+            item["metal"] = "silver" if str(item.get("metal", "")).lower() == "silver" else "gold"
+            item["amount"] = r2(float(item.get("amount") or 0))
+            total_amt += item["amount"]
+            metals.add(item["metal"])
+            enriched.append(item)
+        out.append({
+            "id": i.id, "pool_id": i.pool_id, "total_grams": r4(i.total_grams),
+            "total_amount": r2(total_amt), "metals": sorted(metals) or ["gold"],
+            "details": enriched, "status": i.status,
+            "created_at": i.created_at.isoformat() if i.created_at else "",
+        })
+    return out
 
 
 @api.get("/master/transactions")
-async def master_transactions(jeweller_id: str = "", type: str = "",
+async def master_transactions(jeweller_id: str = "", type: str = "", metal: str = "", status: str = "",
+                              search: str = "", start: str = "", end: str = "", limit: int = 500,
                               admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    q = select(Transaction)
+    lim = max(1, min(int(limit or 500), 1000))
+    q = select(Transaction, Customer.first_name, Customer.last_name, Customer.phone).outerjoin(Customer, Customer.id == Transaction.customer_id)
     if jeweller_id:
         q = q.where(Transaction.jeweller_id == jeweller_id)
     if type and type != "all":
         q = q.where(Transaction.type == type)
-    result = await db.execute(q.order_by(desc(Transaction.created_at)).limit(200))
-    return [txn_dict(t) for t in result.scalars().all()]
+    if metal and metal != "all":
+        if metal == "silver":
+            q = q.where(or_(Transaction.metal == "silver", Transaction.type == "buy_silver"))
+        elif metal == "gold":
+            q = q.where(and_(or_(Transaction.metal.is_(None), Transaction.metal != "silver"), Transaction.type != "buy_silver"))
+    if status and status != "all":
+        q = q.where(Transaction.status == status)
+    if start:
+        try:
+            s_dt = datetime.fromisoformat(start).replace(tzinfo=timezone.utc) if "T" not in start else datetime.fromisoformat(start)
+            q = q.where(Transaction.created_at >= s_dt)
+        except ValueError:
+            pass
+    if end:
+        try:
+            e_dt = (datetime.fromisoformat(end).replace(tzinfo=timezone.utc) + timedelta(days=1)) if "T" not in end else datetime.fromisoformat(end)
+            q = q.where(Transaction.created_at < e_dt)
+        except ValueError:
+            pass
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        q = q.where(or_(
+            Transaction.invoice_no.ilike(pat),
+            Customer.first_name.ilike(pat),
+            Customer.last_name.ilike(pat),
+            Customer.phone.ilike(pat),
+            Transaction.note.ilike(pat),
+        ))
+    result = await db.execute(q.order_by(desc(Transaction.created_at)).limit(lim))
+    out = []
+    for t, fn, ln, ph in result.all():
+        d = txn_dict(t)
+        d["customer_name"] = f"{fn or ''} {ln or ''}".strip() or "Customer"
+        d["customer_phone"] = ph or ""
+        out.append(d)
+    return out
 
 
 @api.get("/master/customers")
@@ -4927,8 +5224,14 @@ def _storage_get(path):
 
 async def audit(db, actor_type, actor, action, target="", detail=None, jeweller_id=None):
     name = getattr(actor, "business_name", None) or getattr(actor, "name", None) or getattr(actor, "username", "")
+    det = dict(detail) if isinstance(detail, dict) else ({"info": detail} if detail is not None else {})
+    meta = _REQ_META.get() or {}
+    if meta.get("ip") and "ip" not in det:
+        det["ip"] = meta["ip"]
+    if meta.get("device") and "device" not in det:
+        det["device"] = meta["device"]
     db.add(AuditLog(actor_type=actor_type, actor_id=getattr(actor, "id", ""), actor_name=name or "",
-                    jeweller_id=jeweller_id, action=action, target=str(target)[:200], detail=detail or {}))
+                    jeweller_id=jeweller_id, action=action, target=str(target)[:200], detail=det))
 
 
 IMG_MAX_SIDE = 1600   # px; banners and product photos look sharp on any phone at this size
@@ -5049,7 +5352,9 @@ async def _banner_add(db, jid, body, actor_type, actor):
     b = Banner(jeweller_id=jid, title=body.title.strip(), subtitle=body.subtitle.strip(), eyebrow=body.eyebrow.strip(),
                image_url=body.image_url, link=body.link, sort=n)
     db.add(b)
-    await audit(db, actor_type, actor, "banner.add", body.title or "banner", jeweller_id=jid)
+    b_label = body.title.strip() or body.eyebrow.strip() or "Image banner"
+    await audit(db, actor_type, actor, "banner.add", b_label,
+                {"eyebrow": body.eyebrow.strip(), "title": body.title.strip(), "subtitle": body.subtitle.strip()[:80]}, jeweller_id=jid)
     await db.commit()
     return banner_dict(b)
 
@@ -5424,9 +5729,17 @@ async def mc_put(body: ControlsUpdate, admin: MasterAdmin = Depends(get_master_a
     CONTROLS["global"] = {"rates": body.rates, "booking": body.booking, "freeze_guard": body.freeze_guard, "min_investment": r2(body.min_investment),
                           "max_investment": r2(body.max_investment), "daily_limit": r2(body.daily_limit)}
     CONTROLS["shops"] = {k: {"rates": bool(v.get("rates", True)), "booking": bool(v.get("booking", True)), "kyc_buy": bool(v.get("kyc_buy", True))} for k, v in body.shops.items()}
+    # Apply freeze_guard change immediately without waiting for the next market tick
+    was_frozen = RATE_MOVE.get("frozen", False)
+    RATE_MOVE["frozen"] = rates_frozen()
+    if was_frozen and not RATE_MOVE["frozen"] and RATE_FEED["source"] == "offline" and PRICE.get("real"):
+        RATE_FEED.update(source="mt5", error="")
+    elif RATE_MOVE["frozen"] and RATE_FEED["source"] == "mt5":
+        RATE_FEED.update(source="offline", error="Rates have not moved during market hours. Buying is paused until rates update.")
     await _setting("platform_controls", json.dumps(CONTROLS))
     await audit(db, "master", admin, "controls.update", "platform", CONTROLS, None)
     await db.commit()
+    schedule_broadcast()
     return {"ok": True, "global": CONTROLS["global"]}
 
 
@@ -5578,7 +5891,7 @@ async def mt5_trading_locked() -> bool:
 async def _mt5_place(metal, volume):
     symbol = mt5_book_symbol(await mt5_cfg(), metal)
     if await mt5_trading_locked():
-        return symbol, {"success": False, "error": "MT5 trading is LOCKED by the owner - no orders are sent to the real account"}
+        return symbol, {"success": False, "error": "Bullion cover trading is LOCKED by the owner - no orders are sent to the real account"}
     headers, params = _mt5_auth()
     vol = round(float(volume), 2)
     async with httpx.AsyncClient(timeout=15) as client:
@@ -5587,7 +5900,7 @@ async def _mt5_place(metal, volume):
     try:
         d = r.json()
     except ValueError:
-        d = {"error": f"MT5 server answered {r.status_code}"}
+        d = {"error": f"Bullion desk server answered {r.status_code}"}
     return symbol, d
 
 
@@ -5612,7 +5925,7 @@ async def mt5_book(metal, add_grams=0.0, trigger="auto"):
         try:
             symbol, d = await _mt5_place(metal, volume)
         except Exception as e:
-            symbol, d = "", {"error": f"MT5 server not reachable ({type(e).__name__})"}
+            symbol, d = "", {"error": f"Bullion server not reachable ({type(e).__name__})"}
         ok = bool(d.get("success"))
         async with AsyncSessionLocal() as db:
             db.add(Mt5Booking(metal=metal, symbol=symbol, volume=volume, grams=grams, trigger=trigger,
@@ -5669,9 +5982,9 @@ async def mt5_set_cfg(body: Mt5Cfg, admin: MasterAdmin = Depends(get_master_admi
     if body.max_volume < body.min_volume:
         raise HTTPException(400, "Largest volume cannot be smaller than the smallest volume")
     if body.enabled and await mt5_trading_locked():
-        raise HTTPException(423, "MT5 trading is locked by the owner for the real account. Auto-booking cannot be turned on until it is unlocked.")
+        raise HTTPException(423, "Bullion cover trading is locked by the owner for the real account. Auto-booking cannot be turned on until it is unlocked.")
     await _setting("mt5_booking_cfg", json.dumps(body.model_dump()))
-    await audit(db, "master", admin, "mt5.config", "MT5 booking", body.model_dump())
+    await audit(db, "master", admin, "mt5.config", "Bullion cover", body.model_dump())
     await db.commit()
     return {"ok": True}
 
@@ -5685,22 +5998,22 @@ async def mt5_retry(admin: MasterAdmin = Depends(get_master_admin)):
 @api.get("/master/v3/mt5-positions")
 async def mt5_positions(admin: MasterAdmin = Depends(get_master_admin)):
     if not MT5_RATES_URL:
-        raise HTTPException(400, "MT5 server is not configured")
+        raise HTTPException(400, "Bullion desk server is not configured")
     headers, params = _mt5_auth()
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.get(_mt5_base() + "/positions", params=params, headers=headers)
         return r.json()
     except Exception as e:
-        raise HTTPException(502, f"MT5 server not reachable ({type(e).__name__})")
+        raise HTTPException(502, f"Bullion desk server not reachable ({type(e).__name__})")
 
 
 @api.post("/master/v3/mt5-bookings/dry-run")
 async def mt5_dry_run(metal: str = "gold", grams: float = 0.0, admin: MasterAdmin = Depends(get_master_admin)):
     """DRY RUN - shows exactly which account / symbol / volume the next booking would use and asks the broker
-    (MT5 order_check) whether it would be accepted. NEVER places an order; works while trading is locked."""
+    whether it would be accepted. NEVER places an order; works while trading is locked."""
     if not MT5_RATES_URL:
-        raise HTTPException(400, "MT5 server is not configured")
+        raise HTTPException(400, "Bullion desk server is not configured")
     metal = "silver" if metal == "silver" else "gold"
     cfg, pend = await mt5_cfg(), await mt5_pending()
     lot_g = cfg["silver_lot_g" if metal == "silver" else "gold_lot_g"]
@@ -5715,12 +6028,12 @@ async def mt5_dry_run(metal: str = "gold", grams: float = 0.0, admin: MasterAdmi
         async with httpx.AsyncClient(timeout=15) as client:
             r = await client.get(_mt5_base() + "/order_check", params=params | {"symbol": symbol, "type": "BUY", "volume": volume}, headers=headers)
         if r.status_code == 404:
-            raise HTTPException(502, "The MT5 server script is old - copy the new mt5_live_rates.py to the RDP and restart it")
+            raise HTTPException(502, "The bullion desk script is outdated — please update and restart it")
         d = r.json()
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(502, f"MT5 server not reachable ({type(e).__name__})")
+        raise HTTPException(502, f"Bullion desk server not reachable ({type(e).__name__})")
     return {"metal": metal, "symbol": symbol, "volume": volume, "grams_covered": r4(volume * lot_g), "lot_g": lot_g,
             "pending_grams": pend.get(metal, 0), "trading_locked": await mt5_trading_locked(), "auto_booking": cfg["enabled"], "check": d}
 
@@ -7826,11 +8139,251 @@ async def jp_policies_save(body: PolicyBody, request: Request, jeweller: Jewelle
     return {"details": d, "missing": pol.missing(d), "docs": pol.DOCS, "urls": _policy_urls(jeweller.id, _site_base(request))}
 
 
+def _audit_row(a: AuditLog) -> dict:
+    det = dict(a.detail or {}) if isinstance(a.detail, dict) else {}
+    ip = det.pop("ip", "")
+    device = det.pop("device", "")
+    return {
+        "id": a.id, "actor_type": a.actor_type, "actor": a.actor_name, "jeweller_id": a.jeweller_id or "",
+        "action": a.action, "target": a.target, "detail": det, "ip": ip, "device": device,
+        "created_at": a.created_at.isoformat() if a.created_at else "",
+    }
+
+
 @api.get("/master/v3/audit")
-async def mp_audit(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    rows = (await db.execute(select(AuditLog).order_by(desc(AuditLog.created_at)).limit(300))).scalars().all()
-    return [{"id": a.id, "actor_type": a.actor_type, "actor": a.actor_name, "action": a.action, "target": a.target,
-             "detail": a.detail or {}, "created_at": a.created_at.isoformat() if a.created_at else ""} for a in rows]
+async def mp_audit(search: str = "", actor_type: str = "", jeweller_id: str = "", action: str = "", limit: int = 500,
+                   admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    q = select(AuditLog)
+    if actor_type and actor_type != "all":
+        q = q.where(AuditLog.actor_type == actor_type)
+    if jeweller_id:
+        q = q.where(AuditLog.jeweller_id == jeweller_id)
+    if action and action != "all":
+        q = q.where(AuditLog.action == action)
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        q = q.where(or_(AuditLog.actor_name.ilike(pat), AuditLog.action.ilike(pat), AuditLog.target.ilike(pat)))
+    lim = max(1, min(int(limit or 500), 1000))
+    rows = (await db.execute(q.order_by(desc(AuditLog.created_at)).limit(lim))).scalars().all()
+    return [_audit_row(a) for a in rows]
+
+
+@api.delete("/master/v3/audit")
+async def mp_audit_clear(jeweller_id: str = "", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    q = delete(AuditLog)
+    if jeweller_id:
+        q = q.where(AuditLog.jeweller_id == jeweller_id)
+    res = await db.execute(q)
+    await db.commit()
+    return {"ok": True, "deleted": res.rowcount or 0}
+
+
+@api.get("/jeweller/v3/audit")
+async def jp_audit(search: str = "", action: str = "", limit: int = 300,
+                   jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    q = select(AuditLog).where(or_(AuditLog.jeweller_id == jeweller.id,
+                                   and_(AuditLog.actor_type == "jeweller", AuditLog.actor_id == jeweller.id)))
+    if action and action != "all":
+        q = q.where(AuditLog.action == action)
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        q = q.where(or_(AuditLog.actor_name.ilike(pat), AuditLog.action.ilike(pat), AuditLog.target.ilike(pat)))
+    lim = max(1, min(int(limit or 300), 500))
+    rows = (await db.execute(q.order_by(desc(AuditLog.created_at)).limit(lim))).scalars().all()
+    return [_audit_row(a) for a in rows]
+
+
+@api.delete("/jeweller/v3/audit")
+async def jp_audit_clear(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    res = await db.execute(delete(AuditLog).where(or_(AuditLog.jeweller_id == jeweller.id,
+                                                      and_(AuditLog.actor_type == "jeweller", AuditLog.actor_id == jeweller.id))))
+    await db.commit()
+    return {"ok": True, "deleted": res.rowcount or 0}
+
+
+# ─── Automatic Price-Drop (Dip) Push + In-App Bell Alert Engine ───────────────
+DIP_DEFAULT_CFG = {
+    "enabled": True,
+    "gold_thresholds": [5.0, 10.0],
+    "silver_thresholds": [5.0, 10.0],
+    "cooldown_hours": 24,
+    "gold_title": "Gold Dip Alert — {pct}% Off 24h High!",
+    "gold_message": "24K Gold just dipped {pct}% (now ₹{rate}/g). Great time to buy the dip or start a Gold SIP!",
+    "silver_title": "Silver Dip Alert — {pct}% Off 24h High!",
+    "silver_message": "Silver 999 just dipped {pct}% (now ₹{rate}/g). Great time to buy silver or start a Silver SIP!",
+}
+DIP_STATE = {
+    "gold": {"peak": 0.0, "peak_at": 0.0, "fired": {}},
+    "silver": {"peak": 0.0, "peak_at": 0.0, "fired": {}},
+}
+DIP_LAST_CHECK = {"gold": 0.0, "silver": 0.0}
+DIP_LOCK = asyncio.Lock()
+DIP_TASKS = set()
+
+
+async def dip_cfg() -> dict:
+    saved = await _json_setting("dip_alerts")
+    return DIP_DEFAULT_CFG | (saved if isinstance(saved, dict) else {})
+
+
+def _schedule_dip_check(metal: str, current_base: float):
+    if not current_base or current_base <= 0:
+        return
+    now_t = time.time()
+    st = DIP_STATE[metal]
+    if not st["peak"] or now_t - st["peak_at"] > 86400 or current_base > st["peak"]:
+        st["peak"] = float(current_base)
+        st["peak_at"] = now_t
+    if now_t - DIP_LAST_CHECK[metal] < 30:
+        return
+    DIP_LAST_CHECK[metal] = now_t
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    t = loop.create_task(_check_dip_safe(metal, float(current_base)))
+    DIP_TASKS.add(t)
+    t.add_done_callback(DIP_TASKS.discard)
+
+
+async def _check_dip_safe(metal: str, current_base: float):
+    try:
+        await evaluate_dip_alerts(metal, current_base)
+    except Exception as e:
+        logger.warning(f"Dip alert check error ({metal}): {type(e).__name__}: {str(e)[:160]}")
+
+
+async def _broadcast_dip_notification(db: AsyncSession, metal: str, pct: float, cfg: dict) -> int:
+    """Create in-app Bell notifications for all active customers of all active shops (push_worker delivers FCM push automatically)."""
+    shops = (await db.execute(select(Jeweller.id).where(Jeweller.status == "active"))).scalars().all()
+    if not shops:
+        return 0
+    customers = (await db.execute(select(Customer.id, Customer.jeweller_id).where(
+        Customer.status == "active", Customer.jeweller_id.in_(shops)))).all()
+    if not customers:
+        return 0
+    pct_str = f"{pct:g}"
+    title_tpl = cfg.get(f"{metal}_title") or DIP_DEFAULT_CFG[f"{metal}_title"]
+    msg_tpl = cfg.get(f"{metal}_message") or DIP_DEFAULT_CFG[f"{metal}_message"]
+    shop_rate_cache = {}
+    count = 0
+    for cid, jid in customers:
+        if jid not in shop_rate_cache:
+            ctl = controls_for(jid)
+            if not ctl["rates"]:
+                shop_rate_cache[jid] = None
+            else:
+                r = silver_rate(jid)[0] if metal == "silver" else gold_rate(jid)[0]
+                shop_rate_cache[jid] = f"{r:,.2f}"
+        rate_str = shop_rate_cache[jid]
+        if rate_str is None:
+            continue
+        title = title_tpl.replace("{pct}", pct_str).replace("{rate}", rate_str)[:120]
+        body = msg_tpl.replace("{pct}", pct_str).replace("{rate}", rate_str)[:500]
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=cid, type="price_dip", title=title, message=body))
+        count += 1
+    return count
+
+
+async def evaluate_dip_alerts(metal: str, current_base: float, force_pct: Optional[float] = None, db: Optional[AsyncSession] = None) -> dict:
+    """Track 24h peak for gold/silver; when price dips >= configured threshold (outside cooldown), notify all active customers."""
+    metal = "silver" if metal == "silver" else "gold"
+    async with DIP_LOCK:
+        cfg = await dip_cfg()
+        now_t = time.time()
+        st = DIP_STATE[metal]
+        if not st["peak"] or now_t - st["peak_at"] > 86400 or current_base > st["peak"]:
+            st["peak"] = float(current_base)
+            st["peak_at"] = now_t
+        peak = st["peak"] or current_base
+        drop_pct = round(((peak - current_base) / peak) * 100.0, 2) if peak > 0 and current_base < peak else 0.0
+        triggered_th = None
+        if force_pct is not None:
+            triggered_th = float(force_pct)
+        elif cfg.get("enabled", True):
+            cooldown = max(1, int(cfg.get("cooldown_hours") or 24)) * 3600
+            ths = sorted([float(x) for x in (cfg.get(f"{metal}_thresholds") or []) if float(x) > 0], reverse=True)
+            for th in ths:
+                last_at = float(st["fired"].get(str(th), 0.0))
+                if drop_pct >= th and (now_t - last_at) >= cooldown:
+                    triggered_th = th
+                    break
+        sent = 0
+        if triggered_th is not None:
+            if db is not None:
+                sent = await _broadcast_dip_notification(db, metal, triggered_th, cfg)
+            else:
+                async with AsyncSessionLocal() as sdb:
+                    sent = await _broadcast_dip_notification(sdb, metal, triggered_th, cfg)
+                    await sdb.commit()
+            if force_pct is None:
+                st["fired"][str(triggered_th)] = now_t
+                # Also suppress lower thresholds within same cooldown window so a sudden 10% drop doesn't double-alert 5% too
+                for th in (cfg.get(f"{metal}_thresholds") or []):
+                    if float(th) <= triggered_th:
+                        st["fired"][str(float(th))] = now_t
+            hist = await _json_setting("dip_history")
+            items = hist.get("items", []) if isinstance(hist, dict) else []
+            items.insert(0, {"metal": metal, "pct": triggered_th, "drop_pct": drop_pct, "rate": r2(current_base),
+                             "peak": r2(peak), "recipients": sent, "manual": force_pct is not None, "at": now_iso()})
+            await _setting("dip_history", json.dumps({"items": items[:30]}))
+        await _setting("dip_peaks", json.dumps(DIP_STATE))
+        return {"triggered": triggered_th is not None, "threshold": triggered_th, "drop_pct": drop_pct, "peak": r2(peak), "recipients": sent}
+
+
+class DipAlertCfgBody(BaseModel):
+    enabled: bool = True
+    gold_thresholds: List[float] = Field(default_factory=lambda: [5.0, 10.0])
+    silver_thresholds: List[float] = Field(default_factory=lambda: [5.0, 10.0])
+    cooldown_hours: int = Field(default=24, ge=1, le=168)
+    gold_title: str = Field(default=DIP_DEFAULT_CFG["gold_title"], max_length=120)
+    gold_message: str = Field(default=DIP_DEFAULT_CFG["gold_message"], max_length=500)
+    silver_title: str = Field(default=DIP_DEFAULT_CFG["silver_title"], max_length=120)
+    silver_message: str = Field(default=DIP_DEFAULT_CFG["silver_message"], max_length=500)
+
+
+class DipAlertTestBody(BaseModel):
+    metal: str = Field("gold", pattern="^(gold|silver)$")
+    pct: float = Field(5.0, gt=0, le=50)
+
+
+@api.get("/master/v3/dip-alerts")
+async def mp_dip_get(admin: MasterAdmin = Depends(get_master_admin)):
+    cfg = await dip_cfg()
+    hist = await _json_setting("dip_history")
+    status = {}
+    for metal, cur in (("gold", PRICE["base"]), ("silver", SILVER_PRICE["base"])):
+        st = DIP_STATE[metal]
+        peak = st["peak"] or cur
+        drop = round(((peak - cur) / peak) * 100.0, 2) if peak > 0 and cur < peak else 0.0
+        status[metal] = {
+            "current": r2(cur), "peak": r2(peak), "drop_pct": drop,
+            "peak_at": datetime.fromtimestamp(st["peak_at"], tz=timezone.utc).isoformat() if st["peak_at"] else "",
+        }
+    return {"config": cfg, "status": status, "history": (hist.get("items") if isinstance(hist, dict) else []) or []}
+
+
+@api.put("/master/v3/dip-alerts")
+async def mp_dip_put(body: DipAlertCfgBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    data = body.model_dump()
+    data["gold_thresholds"] = sorted({round(float(x), 2) for x in data["gold_thresholds"] if 0.1 <= float(x) <= 50})
+    data["silver_thresholds"] = sorted({round(float(x), 2) for x in data["silver_thresholds"] if 0.1 <= float(x) <= 50})
+    if not data["gold_thresholds"] and not data["silver_thresholds"]:
+        raise HTTPException(400, "Add at least one dip percentage threshold (between 0.1% and 50%)")
+    await _setting("dip_alerts", json.dumps(data))
+    await audit(db, "master", admin, "dip_alerts.update", "Price-dip alerts",
+                {"enabled": data["enabled"], "gold": data["gold_thresholds"], "silver": data["silver_thresholds"], "cooldown_hours": data["cooldown_hours"]})
+    await db.commit()
+    return {"ok": True, "config": data}
+
+
+@api.post("/master/v3/dip-alerts/test")
+async def mp_dip_test(body: DipAlertTestBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    cur = SILVER_PRICE["base"] if body.metal == "silver" else PRICE["base"]
+    res = await evaluate_dip_alerts(body.metal, cur, force_pct=body.pct, db=db)
+    await audit(db, "master", admin, "dip_alerts.send", f"{body.metal.title()} {body.pct:g}% dip", {"recipients": res["recipients"]})
+    await db.commit()
+    return {"ok": True, **res}
 
 
 @app.get("/api/admin/master")
@@ -7894,6 +8447,11 @@ async def startup():
     saved_ctl = await _setting("platform_controls")
     if saved_ctl:
         CONTROLS.update(json.loads(saved_ctl))
+    saved_peaks = await _json_setting("dip_peaks")
+    if isinstance(saved_peaks, dict):
+        for m_key in ("gold", "silver"):
+            if isinstance(saved_peaks.get(m_key), dict):
+                DIP_STATE[m_key].update(saved_peaks[m_key])
     side = await _setting("rate_side")
     if side in RATE_SIDES:
         RATE_SIDE["v"] = side
@@ -8228,6 +8786,7 @@ class EnrollBody(BaseModel):
 
 @api.post("/schemes/{sid}/enroll")
 async def scheme_enroll(sid: str, body: EnrollBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    require_booking(customer.jeweller_id)
     s = (await db.execute(select(GoldScheme).where(GoldScheme.id == sid, GoldScheme.is_active == True))).scalar_one_or_none()
     if not s or s.jeweller_id != customer.jeweller_id:
         raise HTTPException(404, "Scheme not found")
@@ -8267,6 +8826,7 @@ def _sp_sig(pid: str) -> str:
 @api.post("/me/schemes/{eid}/pay")
 async def scheme_pay(eid: str, request: Request, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     """Next monthly instalment, paid online through the shop's own payment gateway."""
+    require_booking(customer.jeweller_id)
     e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == eid, SchemeEnrollment.customer_id == customer.id))).scalar_one_or_none()
     if not e or e.status != "active":
         raise HTTPException(404, "Active scheme not found")
@@ -8540,19 +9100,145 @@ async def _mandate_put(kind: str, oid: str, rec: dict):
     await _setting(f"mandate:{kind}:{oid}", json.dumps(rec))
 
 
-async def _mandate_cancel(jid: str, kind: str, oid: str):
-    """Stop future auto-debits: cancel the token at Razorpay (best effort) and mark the mandate cancelled."""
+async def _mandate_cancel(jid: str, kind: str, oid: str) -> dict:
+    """Revoke UPI AutoPay mandate at Razorpay/NPCI (POST .../cancel) and re-verify token status via GET.
+    Returns {'ok': bool, 'revoked': bool, 'status': str, 'message': str}."""
     m = await _mandate_get(kind, oid)
     if not m:
-        return
+        return {"ok": True, "revoked": True, "status": "none", "message": "No active mandate found."}
+    if m.get("status") == "cancelled" and m.get("rzp_status") in ("cancelled", "cancellation_initiated", "rejected", "test"):
+        return {"ok": True, "revoked": True, "status": m.get("rzp_status"), "message": "Mandate already revoked."}
     cfg = await _pay_cfg(jid)
-    if cfg and m.get("token") and m.get("customer"):
-        try:
-            await _rzp_call(cfg, "DELETE", f"/customers/{m['customer']}/tokens/{m['token']}")
-        except HTTPException as e:
-            logger.warning(f"Mandate cancel at Razorpay failed for {kind}:{oid}: {e.detail}")
-    m["status"] = "cancelled"
+    if not cfg or not m.get("customer"):
+        m["status"] = "cancelled"
+        m["rzp_status"] = "test"
+        await _mandate_put(kind, oid, m)
+        return {"ok": True, "revoked": True, "status": "cancelled", "message": "AutoPay mandate stopped."}
+    token_id = m.get("token") or ""
+    if not token_id:
+        # Mandate setup was never completed/confirmed at Razorpay
+        m["status"] = "cancelled"
+        m["rzp_status"] = "no_token"
+        await _mandate_put(kind, oid, m)
+        return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate was not active; SIP cancelled."}
+    cust_id = m["customer"]
+    err_msg = ""
+    try:
+        # Real Razorpay UPI AutoPay revocation API (sends NPCI revoke to bank/UPI app — unlike DELETE which only hides token!)
+        await _rzp_call(cfg, "POST", f"/customers/{cust_id}/tokens/{token_id}/cancel", {})
+    except HTTPException as e:
+        detail = str(e.detail or "")
+        low = detail.lower()
+        if any(w in low for w in ("already cancelled", "already revoked", "not found", "does not exist", "deleted", "invalid token")):
+            m["status"] = "cancelled"
+            m["rzp_status"] = "cancelled"
+            m["cancelled_at"] = now_iso()
+            await _mandate_put(kind, oid, m)
+            return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate was already cancelled at Razorpay/NPCI."}
+        err_msg = detail
+        logger.warning(f"Mandate POST cancel failed for {kind}:{oid}: {detail}")
+    # Re-verify actual token recurring_status at Razorpay
+    try:
+        tok = await _rzp_call(cfg, "GET", f"/customers/{cust_id}/tokens/{token_id}")
+        rzp_st = str(tok.get("recurring_status") or tok.get("status") or "").lower()
+        if rzp_st in ("cancelled", "cancellation_initiated", "rejected", "expired", "deleted"):
+            m["status"] = "cancelled"
+            m["rzp_status"] = rzp_st
+            m["cancelled_at"] = now_iso()
+            m.pop("cancel_error", None)
+            await _mandate_put(kind, oid, m)
+            return {"ok": True, "revoked": True, "status": rzp_st,
+                    "message": "UPI AutoPay mandate cancellation confirmed with Razorpay/NPCI."}
+        err_msg = err_msg or f"Mandate status is still '{rzp_st or 'confirmed'}' at Razorpay"
+    except HTTPException as e:
+        detail = str(e.detail or "")
+        if "not found" in detail.lower() or e.status_code == 404:
+            m["status"] = "cancelled"
+            m["rzp_status"] = "cancelled"
+            m["cancelled_at"] = now_iso()
+            await _mandate_put(kind, oid, m)
+            return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate no longer exists at Razorpay."}
+        err_msg = err_msg or detail
+    m["status"] = "cancelling"
+    m["cancel_error"] = (err_msg or "Could not verify mandate cancellation")[:200]
+    m["cancel_attempts"] = int(m.get("cancel_attempts") or 0) + 1
     await _mandate_put(kind, oid, m)
+    return {"ok": False, "revoked": False, "status": "cancelling", "message": m["cancel_error"]}
+
+
+async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok_ent: dict):
+    """Sync UPI AutoPay token lifecycle events (token.cancelled / token.paused / token.confirmed) from Razorpay/UPI apps."""
+    tok_id = tok_ent.get("id") or ""
+    if not tok_id:
+        return
+    rows = (await db.execute(text("SELECT key, value FROM app_settings WHERE key LIKE 'mandate:%'"))).all()
+    for key, raw in rows:
+        try:
+            m = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if m.get("token") != tok_id or (m.get("jid") and m.get("jid") != jid):
+            continue
+        parts = key.split(":", 2)
+        if len(parts) != 3:
+            continue
+        _, kind, oid = parts
+        if event_name in ("token.cancelled", "token.rejected"):
+            m["status"] = "cancelled"
+            m["rzp_status"] = event_name.split(".", 1)[1]
+            m["cancelled_at"] = now_iso()
+            await _mandate_put(kind, oid, m)
+            if kind == "sip":
+                sip = (await db.execute(select(SIP).where(SIP.id == oid))).scalar_one_or_none()
+                if sip and sip.status != "cancelled":
+                    sip.status = "cancelled"
+                    sip.last_status = "cancelled"
+                    sip.last_error = ""
+                    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip",
+                                        title="SIP AutoPay Cancelled",
+                                        message="Your UPI AutoPay mandate was cancelled and your SIP has been stopped. Your saved metal remains safe in your vault."))
+                    await db.commit()
+            elif kind == "se":
+                en = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == oid))).scalar_one_or_none()
+                if en and en.status == "active":
+                    db.add(Notification(id=str(uuid.uuid4()), customer_id=en.customer_id, type="scheme",
+                                        title="Scheme AutoPay Revoked",
+                                        message="Your UPI AutoPay mandate was cancelled. You can still pay future instalments manually in the app."))
+                    await db.commit()
+        elif event_name == "token.paused":
+            m["status"] = "paused"
+            m["rzp_status"] = "paused"
+            await _mandate_put(kind, oid, m)
+            if kind == "sip":
+                sip = (await db.execute(select(SIP).where(SIP.id == oid))).scalar_one_or_none()
+                if sip and sip.status == "active":
+                    sip.status = "paused"
+                    await db.commit()
+        elif event_name == "token.confirmed":
+            if m.get("status") != "cancelled":
+                m["status"] = "active"
+                m["rzp_status"] = "confirmed"
+                await _mandate_put(kind, oid, m)
+
+
+async def _retry_cancelling_sips():
+    """Retry any SIP in 'cancelling' state until Razorpay confirms NPCI mandate revocation."""
+    async with AsyncSessionLocal() as db:
+        sids = (await db.execute(select(SIP.id).where(SIP.status == "cancelling").limit(100))).scalars().all()
+    for sid in sids:
+        async with AsyncSessionLocal() as db:
+            sip = (await db.execute(select(SIP).where(SIP.id == sid, SIP.status == "cancelling"))).scalar_one_or_none()
+            if not sip:
+                continue
+            res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
+            if res.get("revoked"):
+                sip.status = "cancelled"
+                sip.last_status = "cancelled"
+                sip.last_error = ""
+                db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip",
+                                    title="SIP Mandate Cancelled",
+                                    message="Your UPI AutoPay mandate cancellation has been confirmed with your bank/UPI app. No future debits will occur."))
+                await db.commit()
 
 
 # Since UPI Collect was withdrawn (NPCI, 28 Feb 2026) the only UPI flow on a phone is "intent": Checkout hands the
@@ -8680,7 +9366,16 @@ async def autopay_callback(ref: str, request: Request, sig: str = "", db: AsyncS
 
 
 async def _recurring_charge(cfg: dict, c: Customer, m: dict, amount: float, receipt: str, notes: dict, map_to: str):
-    """Charge one instalment on an approved mandate. Razorpay confirms later (webhook) - nothing is credited here."""
+    """Charge one instalment on an approved mandate. Verifies live Razorpay token status first so cancelled mandates never debit."""
+    if m.get("customer") and m.get("token"):
+        try:
+            tok = await _rzp_call(cfg, "GET", f"/customers/{m['customer']}/tokens/{m['token']}")
+            rzp_st = str(tok.get("recurring_status") or tok.get("status") or "").lower()
+            if rzp_st in ("cancelled", "cancellation_initiated", "paused", "rejected", "expired", "deleted"):
+                raise HTTPException(400, f"UPI AutoPay mandate is {rzp_st} — cannot debit")
+        except HTTPException as e:
+            if e.status_code == 400:
+                raise
     order = await _rzp_call(cfg, "POST", "/orders", {"amount": _paise(amount), "currency": "INR", "payment_capture": 1, "receipt": receipt[:40], "notes": notes})
     await _setting(f"rzp_map:{order['id']}", map_to)
     await _rzp_call(cfg, "POST", "/payments/create/recurring", {

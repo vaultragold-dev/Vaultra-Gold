@@ -1,4 +1,12 @@
-const AUDIT_LABEL = { 'commission.update': 'Commission changed', 'pricing.update': 'Pricing changed', 'product.making': 'Making % changed', 'product.add': 'Product added', 'product.delete': 'Product removed', 'banner.add': 'Banner added', 'banner.delete': 'Banner removed', 'faq.add': 'FAQ added', 'faq.delete': 'FAQ removed', 'kyc.approved': 'KYC approved', 'kyc.rejected': 'KYC rejected' };
+const AUDIT_LABEL = {
+  'commission.update': 'Commission changed', 'pricing.update': 'Pricing changed', 'product.making': 'Making % changed',
+  'product.add': 'Product added', 'product.delete': 'Product removed', 'banner.add': 'Banner added', 'banner.delete': 'Banner removed',
+  'faq.add': 'FAQ added', 'faq.delete': 'FAQ removed', 'kyc.approved': 'KYC approved', 'kyc.rejected': 'KYC rejected',
+  'shop.onboard': 'Shop onboarded', 'shop.edit': 'Shop edited', 'shop.status': 'Shop status changed', 'shop.delete': 'Shop deleted',
+  'shop.open_panel': 'Opened shop panel', 'shop.password_reset': 'Shop password reset', 'controls.update': 'Controls updated',
+  'dip_alerts.update': 'Dip alerts updated', 'dip_alerts.send': 'Dip alert sent', 'mt5.config': 'Bullion cover settings',
+  'rates.price_side': 'Rate source changed', 'policies.update': 'Policies updated', 'scheme.status': 'Scheme status changed',
+};
 /* Master console: extra tabs */
 const shopSel = (val, on) => `<select class="select" onchange="${on}"><option value="">All shops</option>${(S.jewellers || []).map((j) => `<option value="${j.id}" ${val === j.id ? 'selected' : ''}>${esc(j.business_name)}</option>`).join('')}</select>`;
 const ph = (t, p, right = '') => `<div class="page-head"><div><h2>${t}</h2><p>${p}</p></div>${right}</div>`;
@@ -19,13 +27,13 @@ function vPricing() {
       <td class="r"><button class="btn sm primary" onclick="savePricing('${s.id}')">Save</button></td></tr>`; }).join('')}</tbody></table></div></div>
     <div class="note gray section">${icon('rate')}<span>22K = live 24K × 22/24 and 18K = live 24K × 18/24, plus each shop's margin. Margins cannot be negative — minimum is ₹0 (customers never get a price below the live rate). 24K and silver margins apply to digital gold/silver purchases.</span></div>`;
 }
-/* Master price box: fixed ₹/g on top of the MT5 rate for EVERY shop (MT5 rate + box = each shop's live base rate) */
+/* Master price box: fixed ₹/g on top of the live bullion base rate for EVERY shop */
 function premiumCard() {
   const pr = S.premium; if (!pr) return '';
   const row = (k, label, max) => { const x = pr[k]; return `<div class="card pad" style="flex:1;min-width:260px">
       <div style="font-weight:700;margin-bottom:8px">${label}</div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums">
-        <div><div class="sub">MT5 live</div><b id="prem_mt5_${k}">${inr(x.mt5)}</b></div><span style="font-size:20px;color:var(--mute)">+</span>
+        <div><div class="sub">Bullion base</div><b id="prem_mt5_${k}">${inr(x.mt5)}</b></div><span style="font-size:20px;color:var(--mute)">+</span>
         <div><div class="sub">Your box (₹/g)</div><div class="prefix" style="width:130px"><span>₹</span><input class="input num" type="number" min="0" max="${max}" step="0.01" id="prem_${k}" value="${x.premium}" oninput="premPreview('${k}')"></div></div>
         <span style="font-size:20px;color:var(--mute)">=</span>
         <div><div class="sub">Shop base rate</div><b style="font-size:18px;color:var(--gold)" id="prem_out_${k}">${inr(x.base)}</b></div>
@@ -33,12 +41,12 @@ function premiumCard() {
   return `<div class="card section" style="margin:0 0 16px;padding:16px 18px;border:1px solid var(--goldline);background:var(--goldbg)" data-testid="rate-premium">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
       <div><h3 style="margin:0;font-size:15px">Master price box — applies to every shop</h3>
-        <div class="sub" style="margin-top:2px">MT5 rate + this amount = the live base rate of every jeweller. Each shop's own margin (below) is added on top. Shops pay you this amount in Payments to Master.</div></div>
+        <div class="sub" style="margin-top:2px">Live bullion rate + this amount = the live base rate of every jeweller. Each shop's own margin (below) is added on top. Shops pay you this amount in Payments to Master.</div></div>
       <button class="btn primary" onclick="savePremium(this)" id="prem-save">Save price box</button>
     </div>
     <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">${row('gold', 'Gold 24K (per gram)', 5000)}${row('silver', 'Silver 999 (per gram)', 500)}</div></div>`;
 }
-/* live: every rate tick moves the MT5 / shop base numbers and the live cards on the Pricing page */
+/* live: every rate tick moves the bullion base / shop base numbers and the live cards on the Pricing page */
 function premiumLiveTick(data) {
   if (!S.premium || !data) return;
   [['gold', data.base_rate], ['silver', data.silver && data.silver.base_rate]].forEach(([k, base]) => {
@@ -176,7 +184,6 @@ const loadMRefs = simpleLoad('mrefs', '/master/v3/referrals', 'referrals');
 const loadMGifts = simpleLoad('mgifts', '/master/v3/gifts', 'gifts');
 const loadMRed = simpleLoad('mred', '/master/v3/redemptions', 'redemptions');
 const loadMGoals = simpleLoad('mgoals', '/master/v3/goals', 'goals');
-const loadAudit = simpleLoad('audit', '/master/v3/audit', 'audit');
 function tableView(title, sub, data, cols, row) {
   const head = ph(title, sub); if (!data) return head + loading;
   return head + `<div class="card"><div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th${c.startsWith('>') ? ' class="r"' : ''}>${c.replace('>', '')}</th>`).join('')}</tr></thead><tbody>${data.length ? data.map(row).join('') : emptyRow(cols.length, 'Nothing yet')}</tbody></table></div></div>`;
@@ -188,8 +195,81 @@ const vMGifts = () => tableView('Gifts', 'Gold gifted between customers.', S.mgi
 const vMRed = () => tableView('Redemptions', 'Physical coins and jewellery handed over at shops.', S.mred, ['Requested', 'Customer', 'Shop', 'Item', '>Grams', '>Making', 'Status'],
   (p) => `<tr><td>${dt(p.created_at)}</td><td><b>${esc(p.customer)}</b><div class="sub">${phoneFmt(p.phone)}</div></td><td>${esc(p.shop)}</td><td>${esc(p.item)}</td><td class="r num">${g4(p.grams)}</td><td class="r num">${inr(p.making_charges)}</td><td>${statusBadge(p.status)}</td></tr>`);
 const vMGoals = () => ph('Gold & Silver Goals', 'What customers are saving towards.') + (S.mgoals ? goalsTable(S.mgoals, true) : loading);
-const vAudit = () => tableView('Audit Log', 'Every important change made by shops and admins.', S.audit, ['When', 'By', 'Action', 'Target', 'Details'],
-  (a) => `<tr><td>${dt(a.created_at)}</td><td><b>${esc(a.actor)}</b><div class="sub" style="text-transform:capitalize">${esc(a.actor_type)}</div></td><td><span class="badge gold plain">${esc(AUDIT_LABEL[a.action] || a.action.replace('.', ' · '))}</span></td><td>${esc(a.target)}</td><td class="sub">${esc(Object.entries(a.detail || {}).map(([k, v]) => k + ': ' + v).join(' · '))}</td></tr>`);
+const loadAudit = () => safe(async () => { await needJ(); S.audit = await api('/master/v3/audit?limit=500'); }, 'audit');
+function fmtAuditDetail(d) {
+  if (!d || typeof d !== 'object') return '—';
+  const parts = [];
+  for (const [k, v] of Object.entries(d)) {
+    if (k === 'ip' || k === 'device' || v === '' || v === null || v === undefined) continue;
+    let val = v;
+    if (typeof v === 'boolean') val = v ? 'ON' : 'OFF';
+    else if (typeof v === 'object') {
+      if (k === 'global' && v && typeof v === 'object') {
+        val = `rates=${v.rates ? 'ON' : 'OFF'}, booking=${v.booking ? 'ON' : 'OFF'}, min=₹${v.min_investment}`;
+      } else if (k === 'shops' && v && typeof v === 'object') {
+        val = `${Object.keys(v).length} shop rules`;
+      } else {
+        val = JSON.stringify(v);
+      }
+    }
+    const str = String(val);
+    parts.push(`${k}: ${str.length > 60 ? str.slice(0, 57) + '…' : str}`);
+  }
+  return parts.length ? parts.join(' · ') : '—';
+}
+async function clearMasterAudit() {
+  const shop = S.audf?.shop || '';
+  const scope = shop ? `audit logs for "${jname(shop)}"` : 'ALL audit logs across Master and Shops';
+  if (!confirm(`Clear ${scope}?\n\nThis removes the saved log history permanently.`)) return;
+  try {
+    const r = await api('/master/v3/audit' + (shop ? '?jeweller_id=' + encodeURIComponent(shop) : ''), { method: 'DELETE' });
+    toast(`Cleared ${r.deleted || 0} audit log entr${r.deleted === 1 ? 'y' : 'ies'}`);
+    loadAudit();
+  } catch (e) { toast(e.message, true); }
+}
+function resetAuditFilter() { S.audf = { q: '', actor: 'all', shop: '', action: 'all' }; render(); }
+function vAudit() {
+  const f = S.audf || (S.audf = { q: '', actor: 'all', shop: '', action: 'all' });
+  const head = ph('Audit Log', 'Every important change made by shops and admins — with IP address and desktop/device details.',
+    `<div class="toolbar"><button class="btn sm" onclick="loadAudit()">↻ Refresh</button><button class="btn sm danger" id="audit-clear-btn" onclick="clearMasterAudit()">Clear Audit Log</button></div>`);
+  if (!S.audit) return head + loading;
+  const actions = [...new Set(S.audit.map((a) => a.action).filter(Boolean))].sort();
+  const q = (f.q || '').trim().toLowerCase();
+  const rows = S.audit.filter((a) => {
+    if (f.actor !== 'all' && a.actor_type !== f.actor) return false;
+    if (f.shop && a.jeweller_id !== f.shop) return false;
+    if (f.action !== 'all' && a.action !== f.action) return false;
+    if (q) {
+      const hay = `${a.actor || ''} ${a.action || ''} ${AUDIT_LABEL[a.action] || ''} ${a.target || ''} ${a.ip || ''} ${a.device || ''} ${fmtAuditDetail(a.detail)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const filtActive = !!(q || f.actor !== 'all' || f.shop || f.action !== 'all');
+  const bar = `<div class="card pad" style="margin-bottom:16px"><div class="toolbar" style="flex-wrap:wrap;gap:8px">
+    <input class="input search" id="aud-q" placeholder="Search actor, target, IP, device…" value="${esc(f.q)}" oninput="S.audf.q=this.value;render()" style="min-width:220px">
+    <select class="select" onchange="S.audf.actor=this.value;render()" style="width:auto">
+      <option value="all" ${f.actor === 'all' ? 'selected' : ''}>All actors</option>
+      <option value="master" ${f.actor === 'master' ? 'selected' : ''}>Master admin</option>
+      <option value="jeweller" ${f.actor === 'jeweller' ? 'selected' : ''}>Shop owners</option>
+    </select>
+    ${shopSel(f.shop, "S.audf.shop=this.value;render()")}
+    <select class="select" onchange="S.audf.action=this.value;render()" style="width:auto">
+      <option value="all" ${f.action === 'all' ? 'selected' : ''}>All actions</option>
+      ${actions.map((ac) => `<option value="${esc(ac)}" ${f.action === ac ? 'selected' : ''}>${esc(AUDIT_LABEL[ac] || ac)}</option>`).join('')}
+    </select>
+    ${filtActive ? `<button class="btn sm" onclick="resetAuditFilter()">Reset</button>` : ''}
+    <span class="sub" style="margin-left:auto">${rows.length} of ${S.audit.length} entries</span>
+  </div></div>`;
+  return head + bar + `<div class="card"><div class="table-wrap"><table><thead><tr><th>When</th><th>By</th><th>Action</th><th>Target</th><th>IP &amp; Device</th><th>Details</th></tr></thead><tbody>
+    ${rows.length ? rows.map((a) => `<tr><td style="white-space:nowrap">${dt(a.created_at)}</td>
+      <td><b>${esc(a.actor)}</b><div class="sub" style="text-transform:capitalize">${esc(a.actor_type)}${a.jeweller_id ? ' · ' + esc(jname(a.jeweller_id)) : ''}</div></td>
+      <td><span class="badge gold plain">${esc(AUDIT_LABEL[a.action] || a.action.replace('.', ' · '))}</span></td>
+      <td><b>${esc(a.target || '—')}</b></td>
+      <td style="white-space:nowrap"><code>${esc(a.ip || '—')}</code><div class="sub">${esc(a.device || 'Legacy log')}</div></td>
+      <td class="sub" style="max-width:280px;word-break:break-word">${esc(fmtAuditDetail(a.detail))}</td></tr>`).join('') : emptyRow(6, filtActive ? 'No audit entries match these filters' : 'No audit logs yet')}
+  </tbody></table></div></div>`;
+}
 S.msf = { status: 'all', search: '' }; let msT;
 const loadMSips = () => safe(async () => { S.msips = await api(`/master/v3/sips?status=${S.msf.status}&search=${encodeURIComponent(S.msf.search)}`); }, 'sips');
 function mSipStatus(k) { S.msf.status = k; loadMSips(); }
@@ -223,31 +303,31 @@ function mKycView(id) {
   kycDetails(c, `/master/v3/kyc/${id}/photo`, 'master_token', c.kyc_status === 'pending' ? `<button class="btn danger" onclick="closeModal();mKyc('${id}',false)">Reject</button><button class="btn primary" onclick="closeModal();mKyc('${id}',true)">Approve</button>` : '');
 }
 
-/* MT5 bookings */
+/* Bullion cover bookings */
 const loadMt5 = () => safe(async () => { S.mt5 = await api('/master/v3/mt5-bookings'); }, 'mt5');
 function vMt5() {
-  const head = ph('MT5 Bookings', 'Every app purchase is added up. When the total reaches the minimum lot, a BUY order is placed on your MT5 account automatically.', `<button class="btn" onclick="mt5Positions()">${icon('eye')} Open positions</button> <button class="btn" onclick="mt5DryRun('gold')" id="mt5-dry-gold">Dry run: Gold (no order)</button> <button class="btn" onclick="mt5DryRun('silver')">Dry run: Silver (no order)</button> <button class="btn primary" onclick="mt5Retry()" id="mt5-retry">${icon('refresh')} Book now / retry</button>`);
+  const head = ph('Bullion Cover', 'Every customer purchase is accumulated automatically. When the total reaches the minimum lot, a BUY cover order is placed on your bullion account.', `<button class="btn" onclick="mt5Positions()">${icon('eye')} Open positions</button> <button class="btn" onclick="mt5DryRun('gold')" id="mt5-dry-gold">Dry run: Gold (no order)</button> <button class="btn" onclick="mt5DryRun('silver')">Dry run: Silver (no order)</button> <button class="btn primary" onclick="mt5Retry()" id="mt5-retry">${icon('refresh')} Book now / retry</button>`);
   const m = S.mt5; if (!m) return head + loading; const c = m.config;
   const ok = m.bookings.filter((b) => b.status === 'booked'), bad = m.bookings.filter((b) => b.status === 'failed');
-  return head + `${m.trading_locked ? '<div class="card pad section" style="border-color:#FDA29B;background:#FEF3F2"><b>🔒 Real-account trading is LOCKED by the owner.</b><div class="sub">No order is sent to MT5 from the app. Use "Dry run" to see which account, symbol and volume would be used - the broker checks it without placing anything.</div></div>' : ''}${!m.configured ? '<div class="note">MT5 server link is not set, so orders cannot be placed.</div>' : ''}
+  return head + `${m.trading_locked ? '<div class="card pad section" style="border-color:#FDA29B;background:#FEF3F2"><b>🔒 Real-account cover trading is LOCKED by the owner.</b><div class="sub">No live cover order is sent automatically. Use "Dry run" to check account, contract and volume with the broker without placing an order.</div></div>' : ''}${!m.configured ? '<div class="note">Bullion desk link is not configured, so cover orders cannot be placed.</div>' : ''}
     <div class="grid g4">${kpi('Gold waiting', g4(m.pending.gold), `books ${c.min_volume} lot at ${g4(c.gold_lot_g * c.min_volume)} (${(m.book_symbols || m.symbols).gold})`, 'coin')}${kpi('Silver waiting', g4(m.pending.silver), `books ${c.min_volume} lot at ${g4(c.silver_lot_g * c.min_volume)} (${(m.book_symbols || m.symbols).silver})`, 'coin', 'gray')}
       ${kpi('Orders booked', ok.length, g4(ok.reduce((a, b) => a + b.grams, 0)) + ' covered', 'orders', 'green')}${kpi('Failed attempts', bad.length, bad[0] ? esc(bad[0].error.slice(0, 60)) : 'none', 'shield', bad.length ? 'red' : '')}</div>
-    <div class="card pad section"><div style="font-weight:600;margin-bottom:12px">Booking settings</div><div class="grid g4" style="align-items:end">
-      <div class="field"><label>Gold order symbol</label><input class="input" id="m5gs" value="${esc(c.gold_symbol || '')}" placeholder="${esc(m.symbols.gold)} (rate symbol)"></div>
-      <div class="field"><label>Silver order symbol</label><input class="input" id="m5ss" value="${esc(c.silver_symbol || '')}" placeholder="${esc(m.symbols.silver)} (rate symbol)"></div>
+    <div class="card pad section"><div style="font-weight:600;margin-bottom:12px">Cover booking settings</div><div class="grid g4" style="align-items:end">
+      <div class="field"><label>Gold order contract</label><input class="input" id="m5gs" value="${esc(c.gold_symbol || '')}" placeholder="${esc(m.symbols.gold)}"></div>
+      <div class="field"><label>Silver order contract</label><input class="input" id="m5ss" value="${esc(c.silver_symbol || '')}" placeholder="${esc(m.symbols.silver)}"></div>
       <div class="field"><label>Gold: grams in 1 lot</label><input class="input num" id="m5g" type="number" step="0.01" min="0.01" value="${c.gold_lot_g}"></div>
       <div class="field"><label>Silver: grams in 1 lot</label><input class="input num" id="m5s" type="number" step="1" min="1" value="${c.silver_lot_g}"></div>
       <div class="field"><label>Smallest volume</label><input class="input num" id="m5v" type="number" step="0.01" min="0.01" value="${c.min_volume}"></div>
       <div class="field"><label>Volume step</label><input class="input num" id="m5t" type="number" step="0.01" min="0.01" value="${c.step}"></div>
       <div class="field"><label>Largest volume per order</label><input class="input num" id="m5x" type="number" step="0.01" min="0.01" value="${c.max_volume}"></div>
-      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="m5e" ${c.enabled ? 'checked' : ''}> Auto-booking on</label>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="m5e" ${c.enabled ? 'checked' : ''}> Auto-cover on</label>
       <div><button class="btn primary" onclick="mt5Save()" id="mt5-save">Save settings</button></div></div></div>
-    <div class="card section"><div class="table-wrap"><table><thead><tr><th>When</th><th>Metal</th><th>Symbol</th><th class="r">Volume</th><th class="r">Grams</th><th>Ticket</th><th>Status</th><th>Details</th></tr></thead><tbody>
+    <div class="card section"><div class="table-wrap"><table><thead><tr><th>When</th><th>Metal</th><th>Contract</th><th class="r">Volume</th><th class="r">Grams</th><th>Ticket</th><th>Status</th><th>Details</th></tr></thead><tbody>
     ${m.bookings.length ? m.bookings.map((b) => `<tr><td>${dt(b.created_at)}<div class="sub">${esc(b.trigger)}</div></td><td>${metalTag(b.metal)}</td><td><code>${esc(b.symbol)}</code></td><td class="r num">${b.volume}</td><td class="r num">${g4(b.grams)}</td><td><code>${esc(b.ticket || '—')}</code></td>
-      <td>${b.status === 'booked' ? '<span class="badge green">Booked</span>' : '<span class="badge red">Failed</span>'}</td><td class="sub" style="max-width:320px">${esc(b.error || (b.price ? 'at ' + b.price : ''))}</td></tr>`).join('') : emptyRow(8, 'No MT5 orders yet')}</tbody></table></div></div>`;
+      <td>${b.status === 'booked' ? '<span class="badge green">Booked</span>' : '<span class="badge red">Failed</span>'}</td><td class="sub" style="max-width:320px">${esc((b.error || (b.price ? 'at ' + b.price : '')).replace(/MT5/gi, 'Bullion'))}</td></tr>`).join('') : emptyRow(8, 'No cover orders yet')}</tbody></table></div></div>`;
 }
 async function mt5Save() { try { await api('/master/v3/mt5-bookings/config', { method: 'PUT', body: { enabled: $('#m5e').checked, gold_lot_g: Number($('#m5g').value), silver_lot_g: Number($('#m5s').value), gold_symbol: ($('#m5gs').value || '').trim().toUpperCase(), silver_symbol: ($('#m5ss').value || '').trim().toUpperCase(), min_volume: Number($('#m5v').value), step: Number($('#m5t').value), max_volume: Number($('#m5x').value) } }); toast('Saved'); loadMt5(); } catch (e) { toast(e.message, true); } }
-async function mt5Retry() { const b = $('#mt5-retry'); b.disabled = true; try { const r = await api('/master/v3/mt5-bookings/retry', { method: 'POST' }); const v = Object.values(r.result); toast(v.includes(true) ? 'Order booked on MT5' : v.includes(false) ? 'MT5 refused the order — see details' : 'Not enough grams waiting for a full lot yet', v.includes(false)); loadMt5(); } catch (e) { toast(e.message, true); b.disabled = false; } }
+async function mt5Retry() { const b = $('#mt5-retry'); b.disabled = true; try { const r = await api('/master/v3/mt5-bookings/retry', { method: 'POST' }); const v = Object.values(r.result); toast(v.includes(true) ? 'Cover order booked' : v.includes(false) ? 'Broker refused the cover order — see details' : 'Not enough grams waiting for a full lot yet', v.includes(false)); loadMt5(); } catch (e) { toast(e.message, true); b.disabled = false; } }
 async function mt5DryRun(metal) {
   try {
     const r = await api('/master/v3/mt5-bookings/dry-run?metal=' + metal, { method: 'POST' });
@@ -277,7 +357,7 @@ async function mt5DryRun(metal) {
       </div>`);
   } catch (e) { toast(e.message, true); }
 }
-async function mt5Positions() { try { const p = await api('/master/v3/mt5-positions'); openModal(`<div class="modal-h"><h3>Open MT5 positions</h3><button class="x" onclick="closeModal()">×</button></div><div class="modal-b">${Array.isArray(p) && p.length ? `<table><thead><tr><th>Ticket</th><th>Symbol</th><th>Type</th><th class="r">Volume</th><th class="r">Open price</th><th class="r">P/L</th></tr></thead><tbody>${p.map((x) => `<tr><td>${esc(x.ticket)}</td><td>${esc(x.symbol)}</td><td>${esc(x.type)}</td><td class="r">${x.volume}</td><td class="r">${x.price_open}</td><td class="r">${inr(x.profit)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No open positions</div>'}</div>`, true); } catch (e) { toast(e.message, true); } }
+async function mt5Positions() { try { const p = await api('/master/v3/mt5-positions'); openModal(`<div class="modal-h"><h3>Open cover positions</h3><button class="x" onclick="closeModal()">×</button></div><div class="modal-b">${Array.isArray(p) && p.length ? `<table><thead><tr><th>Ticket</th><th>Contract</th><th>Type</th><th class="r">Volume</th><th class="r">Open price</th><th class="r">P/L</th></tr></thead><tbody>${p.map((x) => `<tr><td>${esc(x.ticket)}</td><td>${esc(x.symbol)}</td><td>${esc(x.type)}</td><td class="r">${x.volume}</td><td class="r">${x.price_open}</td><td class="r">${inr(x.profit)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No open positions</div>'}</div>`, true); } catch (e) { toast(e.message, true); } }
 
 /* Shop dues (what each shop owes Master) */
 const loadDues = () => safe(async () => { S.dues = await api('/master/v3/dues'); }, 'dues');

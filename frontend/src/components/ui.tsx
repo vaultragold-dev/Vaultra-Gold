@@ -113,6 +113,7 @@ export function Card({ style, children, testID }: { style?: StyleProp<ViewStyle>
 const STATUS = (): Record<string, { bg: string; fg: string; label: string }> => ({
   completed: { bg: colors.successTint, fg: colors.success, label: "Completed" },
   processing: { bg: colors.warningTint, fg: colors.warning, label: "Processing" },
+  cancelling: { bg: colors.warningTint, fg: colors.warning, label: "Cancelling" },
   pending: { bg: colors.warningTint, fg: colors.warning, label: "Pending" },
   reversed: { bg: colors.errorTint, fg: colors.error, label: "Reversed" },
   failed: { bg: colors.errorTint, fg: colors.error, label: "Failed" },
