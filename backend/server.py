@@ -36,6 +36,22 @@ from models import (
 )
 
 JWT_SECRET = os.environ['JWT_SECRET']
+# SECURITY: refuse to start with a weak/placeholder token-signing secret. JWT_SECRET signs every auth
+# token, OTP digest and payment/invoice HMAC — a guessable value means full account forgery.
+if not JWT_SECRET or JWT_SECRET == "change-this-to-a-strong-random-64-char-secret":
+    raise RuntimeError(
+        "JWT_SECRET is unset or still the .env.example placeholder. Set a strong random value "
+        "(e.g. `openssl rand -hex 32`) in backend/.env before starting.")
+if len(JWT_SECRET) < 32:
+    import sys as _sys
+    print("WARNING: JWT_SECRET is shorter than 32 characters — use a longer random secret.", file=_sys.stderr)
+# At-rest encryption keys should be independent of JWT_SECRET so a single leak is not total. The
+# JWT_SECRET-derived fallback stays for backward compatibility with already-encrypted data, but warn on it.
+if not os.environ.get("PAYMENT_ENC_KEY") or not os.environ.get("STORE_SECRETS_KEY"):
+    import sys as _sys
+    print("WARNING: PAYMENT_ENC_KEY and/or STORE_SECRETS_KEY not set — falling back to a JWT_SECRET-derived "
+          "key. Set independent keys in backend/.env (and never change them afterwards, or stored secrets "
+          "become undecryptable).", file=_sys.stderr)
 CASHFREE_KYC_CLIENT_ID = os.environ.get('CASHFREE_KYC_CLIENT_ID', '')
 CASHFREE_KYC_CLIENT_SECRET = os.environ.get('CASHFREE_KYC_CLIENT_SECRET', '')
 
@@ -1895,7 +1911,10 @@ def _kyc_evaluate(customer):
     if not pan.get("verified"):
         return
     names = [n for n in (_profile_name(customer), (auto.get("aadhaar") or {}).get("name"), (auto.get("bank") or {}).get("name")) if n]
-    score = max([ks.name_match(pan.get("name", ""), n) for n in names] or [1.0])  # no other name yet → PAN name becomes the account name
+    # SECURITY: with no independent name to corroborate the PAN, do NOT auto-approve (was `or [1.0]`,
+    # which let a blank-name account verify under any third-party PAN). Fall back to 0.0 → stays pending
+    # for manual review; the PAN name still becomes the account name below.
+    score = max([ks.name_match(pan.get("name", ""), n) for n in names] or [0.0])
     auto["name_score"] = round(score, 2)
     data = dict(customer.kyc_data or {})
     data["auto"] = auto
@@ -2178,6 +2197,11 @@ async def kyc_cashfree_pay_status(kid: str = "", db: AsyncSession = Depends(get_
 async def kyc_cashfree_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     """Cashfree notifications (Reverse Penny Drop / DigiLocker). The payload is only a trigger: the result is always
     re-read from Cashfree with our own keys, so a forged call cannot approve anything. Always answers 200."""
+    # SECURITY: the body is never trusted (status is re-read from Cashfree), but forged events still cost outbound
+    # API calls — rate-limit per IP so this endpoint can't be spammed. (Add x-webhook-signature HMAC verification
+    # here once the exact Cashfree Secure-ID webhook signing scheme is confirmed in the dashboard.)
+    if not _rate_ok("cf-webhook", _client_ip(request), 120, 60):
+        return {"ok": False}
     try:
         payload = await request.json()
     except ValueError:
@@ -2349,15 +2373,18 @@ async def _quote_jeweller(creds, tenant: str, db: AsyncSession) -> str:
 
 
 @api.post("/quote/silver")
-async def create_silver_quote(body: Optional[QuoteBody] = None, creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
-    return await create_quote("silver", body, creds, db)
+async def create_silver_quote(request: Request, body: Optional[QuoteBody] = None, creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
+    return await create_quote(request, "silver", body, creds, db)
 
 
 @api.post("/quote")
 async def create_quote(
-    metal: str = "gold", body: Optional[QuoteBody] = None,
+    request: Request, metal: str = "gold", body: Optional[QuoteBody] = None,
     creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)
 ):
+    # SECURITY: this route inserts a row and is reachable unauthenticated — throttle per IP to stop DB-fill DoS.
+    if not _rate_ok("quote", _client_ip(request), 120, 60):
+        raise HTTPException(429, "Too many requests — please slow down.")
     if body and body.metal:
         metal = body.metal
     require_live_rates()
@@ -3627,6 +3654,26 @@ def _otp_ip_ok(ip: str) -> bool:
     return True
 
 
+_RL_HITS: dict = {}  # "bucket:key" -> [timestamps]; generic in-memory sliding-window limiter (single process)
+
+
+def _rate_ok(bucket: str, key: str, limit: int, window: int) -> bool:
+    """False when more than `limit` events for (bucket, key) happened in the last `window` seconds."""
+    now = time.time()
+    if len(_RL_HITS) > 50000:  # forget quiet keys
+        for kk, v in list(_RL_HITS.items()):
+            if not v or v[-1] < now - 3600:
+                _RL_HITS.pop(kk, None)
+    k = f"{bucket}:{key}"
+    hits = [x for x in _RL_HITS.get(k, []) if x > now - window]
+    if len(hits) >= limit:
+        _RL_HITS[k] = hits
+        return False
+    hits.append(now)
+    _RL_HITS[k] = hits
+    return True
+
+
 def _client_ip(request: Request):
     # right-most X-Forwarded-For entry is added by our ingress; earlier entries are client-controlled
     xff = [p.strip() for p in (request.headers.get("x-forwarded-for") or "").split(",") if p.strip()]
@@ -4047,10 +4094,11 @@ async def jeweller_forgot_password(body: JewellerForgotBody, request: Request, d
         raise HTTPException(429, "Too many reset attempts from this device. Please try again later.")
 
     j = await _find_jeweller_for_reset(db, body.identifier, body.jeweller_id)
-    if not j:
-        raise HTTPException(404, "No shop account found with that email, username, or mobile number.")
-    if j.status != "active":
-        raise HTTPException(403, "This shop account is suspended. Contact Master Admin.")
+    # SECURITY: identical response for "no such account" and "suspended" so an attacker can't use this
+    # endpoint to confirm which emails/phones are registered shops or learn their status.
+    if not j or j.status != "active":
+        raise HTTPException(404, "If a matching active shop account exists, a reset code will be sent to its "
+                                 "registered email or mobile. If you don't receive one, contact Master Admin.")
 
     now = time.time()
     rl_key = f"jreset_rl:{j.id}"
@@ -5242,6 +5290,7 @@ def to_webp(data: bytes, max_side: int = IMG_MAX_SIDE, fmt: str = "WEBP") -> byt
     """Any photo the shop or customer uploads (JPG, PNG, WEBP, HEIC from iPhone, GIF, BMP, TIFF) is stored as a
     resized WebP: 3-10x smaller, so the app loads fast and stays light. Transparency is kept for logos."""
     from PIL import Image, ImageOps
+    Image.MAX_IMAGE_PIXELS = 64_000_000  # SECURITY: block decompression-bomb images (covers 48MP phones, rejects absurd ones)
     try:
         import pillow_heif  # iPhone HEIC / HEIF
         pillow_heif.register_heif_opener()
@@ -5264,9 +5313,18 @@ def to_webp(data: bytes, max_side: int = IMG_MAX_SIDE, fmt: str = "WEBP") -> byt
 
 
 async def _image_upload(file: UploadFile, owner: str, db, max_side: int = IMG_MAX_SIDE, fmt: str = "WEBP"):
-    data = await file.read()
-    if len(data) > 20 * 1024 * 1024:
-        raise HTTPException(400, "Image must be under 20 MB")
+    # SECURITY: read in chunks and stop at the cap, so a multi-GB upload can't buffer fully into RAM (DoS).
+    _MAX = 20 * 1024 * 1024
+    chunks, total = [], 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > _MAX:
+            raise HTTPException(400, "Image must be under 20 MB")
+        chunks.append(chunk)
+    data = b"".join(chunks)
     if not data:
         raise HTTPException(400, "The file is empty")
     webp = await asyncio.to_thread(to_webp, data, max_side, fmt)
@@ -7537,7 +7595,11 @@ async def ms_signing_android(jid: str, body: AndroidSigningIn, admin: MasterAdmi
 
 
 @api.get("/master/app-studio/{jid}/signing/android/backup")
-async def ms_signing_backup(jid: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def ms_signing_backup(jid: str, request: Request, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    # SECURITY: a keystore + its password together is total signing compromise for a tenant. Throttle so a
+    # phished/stolen master token can't bulk-exfiltrate every jeweller's keystore.
+    if not _rate_ok("ks-backup", admin.id, 10, 3600):
+        raise HTTPException(429, "Keystore download limit reached. Try again later.")
     j = await _shop(db, jid)
     ks_data = await _android_ks(jid)
     if not ks_data:
@@ -7860,10 +7922,9 @@ async def ms_build_status(jid: str, admin: MasterAdmin = Depends(get_master_admi
 
 
 @api.get("/master/app-studio/{jid}/download/{kind}")
-async def ms_download_build(jid: str, kind: str, request: Request, token: str = "", creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
-    # Allow either Bearer header or ?token= query param for direct browser download
-    if token and not creds:
-        creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+async def ms_download_build(jid: str, kind: str, request: Request, creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
+    # SECURITY: header Bearer only. The panel downloads via fetch()+blob with an Authorization header, so a
+    # ?token= query param is not accepted (a token in the URL leaks into access logs, history and Referer).
     admin = await get_master_admin(creds, db)
     j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
     if not j:
@@ -8174,6 +8235,9 @@ async def mp_audit_clear(jeweller_id: str = "", admin: MasterAdmin = Depends(get
     if jeweller_id:
         q = q.where(AuditLog.jeweller_id == jeweller_id)
     res = await db.execute(q)
+    # SECURITY: leave a permanent record that a purge happened — written AFTER the delete so it survives it.
+    await audit(db, "master", admin, "audit.purged", jeweller_id or "ALL SHOPS",
+                {"deleted": res.rowcount or 0, "scope": jeweller_id or "all"}, jeweller_id or None)
     await db.commit()
     return {"ok": True, "deleted": res.rowcount or 0}
 
@@ -8195,10 +8259,9 @@ async def jp_audit(search: str = "", action: str = "", limit: int = 300,
 
 @api.delete("/jeweller/v3/audit")
 async def jp_audit_clear(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    res = await db.execute(delete(AuditLog).where(or_(AuditLog.jeweller_id == jeweller.id,
-                                                      and_(AuditLog.actor_type == "jeweller", AuditLog.actor_id == jeweller.id))))
-    await db.commit()
-    return {"ok": True, "deleted": res.rowcount or 0}
+    # SECURITY: the activity log is append-only. A shop must not be able to erase its own — or Master's —
+    # audit trail (impersonation, password resets, edits are recorded here). Refuse outright.
+    raise HTTPException(403, "The activity log is permanent and cannot be cleared.")
 
 
 # ─── Automatic Price-Drop (Dip) Push + In-App Bell Alert Engine ───────────────

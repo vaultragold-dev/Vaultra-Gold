@@ -6,24 +6,29 @@ services:
     restart: always
     environment:
       POSTGRES_USER: vaultra
-      POSTGRES_PASSWORD: vaultra_secure_db_password
+      # Set POSTGRES_PASSWORD in a .env file next to this compose file (the deploy script generates a random one).
+      # Never hardcode a password here — this file is committed to a public repo.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (deploy script generates one)}
       POSTGRES_DB: vaultra_digigold
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Bind to loopback only: Postgres must never be reachable from the public internet.
+    # The backend reaches it over the internal docker network as host "db"; nginx proxies the app.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
 
   backend:
     build: ./backend
     restart: always
     depends_on:
       - db
+    # Loopback only — nginx (on the host) proxies 443 -> 127.0.0.1:8001. The port must not be public.
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     env_file:
       - ./backend/.env
     environment:
-      DATABASE_URL: postgresql+asyncpg://vaultra:vaultra_secure_db_password@db:5432/vaultra_digigold
+      DATABASE_URL: postgresql+asyncpg://vaultra:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/vaultra_digigold
     volumes:
       - ./backend:/app
       - ./backend/uploads:/app/uploads
