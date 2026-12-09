@@ -1,5 +1,10 @@
 name: Build Branded Jeweller App (Android & iOS)
 
+# SECURITY: least privilege for the workflow's own GITHUB_TOKEN. It only needs to read the repo; store-secret
+# writes are done out-of-band by the backend with its own PAT, and Play/TestFlight use their own credentials.
+permissions:
+  contents: read
+
 # Triggered by Master -> App Studio -> Build (POST /api/master/app-studio/{jid}/build).
 #
 # Store credentials are GitHub Actions secrets. Each jeweller publishes from ITS OWN Play Console / Apple
@@ -173,12 +178,13 @@ jobs:
                   j.store_lng = si.get("lng")
                   j.store_hours = si.get("hours") or ""
                   assets = data.get("assets") or {}
-                  if assets.get("logoUrl"):
+                  # SECURITY: only fetch https asset URLs (blocks http://169.254.169.254 metadata & file:// SSRF).
+                  if assets.get("logoUrl", "").startswith("https://"):
                       j.logo_url = assets["logoUrl"]
                       lr = requests.get(assets["logoUrl"], timeout=10)
                       if lr.status_code == 200:
                           logo_bytes = lr.content
-                  if assets.get("splashUrl"):
+                  if assets.get("splashUrl", "").startswith("https://"):
                       j.splash_url = assets["splashUrl"]
                       sr = requests.get(assets["splashUrl"], timeout=10)
                       if sr.status_code == 200:
@@ -313,8 +319,10 @@ jobs:
           KP="${KP:-$KSP}"
           KS_FILE="$GITHUB_WORKSPACE/frontend/android/app/upload.keystore"
           echo "$KS" | base64 -d > "$KS_FILE"
-          # Fail early with a clear message if password/alias do not match the keystore
-          keytool -list -keystore "$KS_FILE" -storepass "$KSP" -alias "$KA" > /dev/null
+          # Fail early if password/alias do not match the keystore. Pass the password via env (-storepass:env),
+          # not on the command line, so it is not visible in the runner's process list.
+          export KSP
+          keytool -list -keystore "$KS_FILE" -storepass:env KSP -alias "$KA" > /dev/null
           [ -n "$KS_T" ] && echo "Using jeweller keystore (secret suffix _$CRED_KEY)" || echo "Using platform default keystore"
           cat >> app/build.gradle << 'GRADLE'
 
