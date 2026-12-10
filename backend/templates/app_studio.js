@@ -2213,9 +2213,11 @@ function vSecurity() {
     </div>
     <div class="ctl-row"><div><b>Enable automatic price-dip notifications</b><div class="sub">Monitors live rates 24/7 and pushes alerts automatically when a dip threshold is crossed</div></div>${sw('dip_on', dc.enabled !== false, '')}</div>
     <div class="grid g3" style="margin-top:12px">
-      <div class="field"><label>Gold dip % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="dip_g_th" value="${esc((dc.gold_thresholds || [5, 10]).join(', '))}" placeholder="5, 10"></div>
-      <div class="field"><label>Silver dip % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="dip_s_th" value="${esc((dc.silver_thresholds || [5, 10]).join(', '))}" placeholder="5, 10"></div>
+      <div class="field"><label>Gold dip % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="dip_g_th" value="${esc((dc.gold_thresholds || [1, 2, 3]).join(', '))}" placeholder="1, 2, 3"></div>
+      <div class="field"><label>Silver dip % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="dip_s_th" value="${esc((dc.silver_thresholds || [2, 3, 5]).join(', '))}" placeholder="2, 3, 5"></div>
       <div class="field"><label>Cooldown between alerts (hours)</label><input class="input num" id="dip_cd" type="number" min="1" max="168" value="${dc.cooldown_hours || 24}"></div>
+      <div class="field"><label>Quiet hours from <span class="sub">(hour 0-23, Indian time)</span></label><input class="input num" id="dip_qs" type="number" min="0" max="23" value="${Number(dc.quiet_start ?? 22)}"></div>
+      <div class="field"><label>Quiet hours until <span class="sub">(same hour twice = send any time)</span></label><input class="input num" id="dip_qe" type="number" min="0" max="23" value="${Number(dc.quiet_end ?? 8)}"></div>
     </div>
     <div class="grid g2" style="margin-top:10px">
       <div class="field"><label>Gold notification title <span class="sub">({pct}, {rate})</span></label><input class="input" id="dip_gt" maxlength="120" value="${esc(dc.gold_title || '')}"></div>
@@ -2271,6 +2273,8 @@ async function dipSave() {
       gold_thresholds: _parsePctList($('#dip_g_th')?.value),
       silver_thresholds: _parsePctList($('#dip_s_th')?.value),
       cooldown_hours: Math.max(1, Math.min(168, Number($('#dip_cd')?.value || 24))),
+      quiet_start: Math.max(0, Math.min(23, Math.round(Number($('#dip_qs')?.value ?? 22)) || 0)),
+      quiet_end: Math.max(0, Math.min(23, Math.round(Number($('#dip_qe')?.value ?? 8)) || 0)),
       gold_title: ($('#dip_gt')?.value || '').trim(),
       gold_message: ($('#dip_gm')?.value || '').trim(),
       silver_title: ($('#dip_st')?.value || '').trim(),

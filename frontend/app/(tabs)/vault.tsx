@@ -1,7 +1,7 @@
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { Coins, Download, Lock, Store, TrendingUp, Vault as VaultIcon, Wallet } from "lucide-react-native";
-import React, { useCallback, useEffect, useState } from "react";
+import { Coins, Download, Lock, SlidersHorizontal, Store, TrendingUp, Vault as VaultIcon, Wallet, X } from "lucide-react-native";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -19,14 +19,30 @@ import { dateTime, grams, inr, TENANT_NAME, TXN_LABEL } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
 import { cardShadow, colors, fonts, radius, themed } from "@/src/theme";
 
+// Passbook filters: what happened (type), which metal, and when. They combine, e.g. "Silver · SIP · last 3 months".
 const FILTERS = [
   { id: "all", label: "All" },
-  { id: "gold", label: "Gold 24K" },
-  { id: "silver", label: "Silver" },
   { id: "buy", label: "Buy" },
   { id: "sip", label: "SIP" },
+  { id: "sell", label: "Sell" },
   { id: "redemption", label: "Redeem" },
+  { id: "gift", label: "Gift" },
 ];
+const METALS = [
+  { id: "all", label: "All metals" },
+  { id: "gold", label: "Gold 24K" },
+  { id: "silver", label: "Silver" },
+];
+const PERIODS = [
+  { days: 0, label: "All time" },
+  { days: 7, label: "Last 7 days" },
+  { days: 30, label: "Last 30 days" },
+  { days: 90, label: "Last 3 months" },
+  { days: 180, label: "Last 6 months" },
+  { days: 365, label: "Last 1 year" },
+];
+const TYPE_GROUPS: Record<string, string[]> = { buy: ["buy", "buy_silver", "counter_sale"], gift: ["gift_sent", "gift_received"] };
+const isSilver = (x: any) => x.metal === "silver" || !!x.type?.includes("silver");
 
 export default function VaultScreen() {
   const insets = useSafeAreaInsets();
@@ -34,6 +50,9 @@ export default function VaultScreen() {
   const toast = useToast();
   const { token, vault, refresh, tenant, price } = useApp();
   const [filter, setFilter] = useState("all");
+  const [metalF, setMetalF] = useState("all");
+  const [days, setDays] = useState(0);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [txns, setTxns] = useState<any[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [coinOpen, setCoinOpen] = useState(false);
@@ -45,19 +64,33 @@ export default function VaultScreen() {
   const loadTxns = useCallback(async () => {
     if (!token) return;
     try {
-      const typeParam = ["gold", "silver"].includes(filter) ? "all" : filter;
-      const res = await api(`/transactions?type=${typeParam}`);
-      if (filter === "gold") {
-        setTxns(res.filter((x: any) => x.metal === "gold" || (!x.metal && !x.type?.includes("silver"))));
-      } else if (filter === "silver") {
-        setTxns(res.filter((x: any) => x.metal === "silver" || x.type?.includes("silver")));
-      } else {
-        setTxns(res);
-      }
+      const qs = [`type=${filter}`];
+      if (metalF !== "all") qs.push(`metal=${metalF}`);
+      if (days) qs.push(`days=${days}`);
+      const res: any[] = await api(`/transactions?${qs.join("&")}`);
+      // The server filters; the same rules are applied here too, so the result is right even on an older server
+      const since = days ? Date.now() - days * 86400000 : 0;
+      setTxns(
+        res.filter(
+          (x) =>
+            (filter === "all" || (TYPE_GROUPS[filter] || [filter]).includes(x.type)) &&
+            (metalF === "all" || (metalF === "silver" ? isSilver(x) : !isSilver(x))) &&
+            (!since || !x.created_at || new Date(x.created_at).getTime() >= since)
+        )
+      );
     } catch {
       setTxns([]);
     }
-  }, [token, filter]);
+  }, [token, filter, metalF, days]);
+
+  const activeFilters = (metalF !== "all" ? 1 : 0) + (days ? 1 : 0);
+  const txnTotal = useMemo(() => (txns || []).reduce((sum, x) => sum + (Number(x.total) || 0), 0), [txns]);
+  const anyFilter = filter !== "all" || activeFilters > 0;
+  const clearFilters = () => {
+    setFilter("all");
+    setMetalF("all");
+    setDays(0);
+  };
 
   useEffect(() => {
     loadTxns();
@@ -183,7 +216,13 @@ export default function VaultScreen() {
               <Text style={styles.pickupOtp} testID={`pickup-otp-${p.id}`}>{p.otp}</Text>
             </View>
           ))}
-          <Text style={styles.passTitle}>Transaction Passbook</Text>
+          <View style={styles.passHead}>
+            <Text style={[styles.passTitle, { marginHorizontal: 0, marginTop: 0, marginBottom: 0, flex: 1 }]}>Transaction Passbook</Text>
+            <Pressable onPress={() => setFilterOpen(true)} style={[styles.filterBtn, activeFilters > 0 && styles.filterBtnOn]} testID="passbook-filter-open" accessibilityLabel="Filter transactions">
+              <SlidersHorizontal size={15} color={activeFilters > 0 ? colors.goldBright : colors.ink} />
+              <Text style={[styles.filterBtnText, activeFilters > 0 && { color: colors.goldBright }]}>{activeFilters > 0 ? `Filters · ${activeFilters}` : "Filters"}</Text>
+            </Pressable>
+          </View>
         </View>
 
         <ChipRow style={{ backgroundColor: "transparent" }}>
@@ -192,19 +231,68 @@ export default function VaultScreen() {
           ))}
         </ChipRow>
 
+        {anyFilter ? (
+          <View style={styles.activeRow} testID="passbook-active-filters">
+            {metalF !== "all" ? (
+              <Pressable onPress={() => setMetalF("all")} style={styles.activeChip} testID="passbook-clear-metal">
+                <Text style={styles.activeChipText}>{METALS.find((m) => m.id === metalF)?.label}</Text>
+                <X size={12} color={colors.goldBright} />
+              </Pressable>
+            ) : null}
+            {days ? (
+              <Pressable onPress={() => setDays(0)} style={styles.activeChip} testID="passbook-clear-period">
+                <Text style={styles.activeChipText}>{PERIODS.find((p) => p.days === days)?.label}</Text>
+                <X size={12} color={colors.goldBright} />
+              </Pressable>
+            ) : null}
+            <Text style={styles.resultText} testID="passbook-result-count">
+              {txns === null ? "" : `${txns.length}${txns.length >= 200 ? "+" : ""} ${txns.length === 1 ? "transaction" : "transactions"}${txns.length ? ` · ${inr(txnTotal, 0)}` : ""}`}
+            </Text>
+            <Pressable onPress={clearFilters} hitSlop={8} testID="passbook-clear-all">
+              <Text style={styles.clearText}>Clear</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         <View style={styles.passbook} testID="passbook-list">
           {txns === null ? (
             <ActivityIndicator color={colors.brandPrimary} style={{ marginVertical: 24 }} />
           ) : txns.length === 0 ? (
             <View style={{ alignItems: "center", paddingVertical: 32, gap: 8 }} testID="passbook-empty">
               <Wallet size={28} color={colors.mutedLight} />
-              <Text style={styles.emptySub}>No {filter === "all" ? "" : FILTERS.find((f) => f.id === filter)?.label + " "}transactions yet</Text>
+              <Text style={styles.emptySub}>{anyFilter ? "No transactions match these filters" : "No transactions yet"}</Text>
+              {anyFilter ? <Button size="sm" variant="outline" title="Clear filters" onPress={clearFilters} testID="passbook-empty-clear" /> : null}
             </View>
           ) : (
             txns.map((t) => <TxnRow key={t.id} t={t} onPress={() => setInvoice(t)} />)
           )}
         </View>
       </ScrollView>
+
+      <Sheet visible={filterOpen} onClose={() => setFilterOpen(false)} title="Filter transactions" testID="passbook-filter-sheet">
+        <Text style={styles.filterLabel}>Metal</Text>
+        <View style={styles.filterWrap}>
+          {METALS.map((m) => (
+            <Chip key={m.id} label={m.label} selected={metalF === m.id} onPress={() => setMetalF(m.id)} testID={`passbook-metal-${m.id}`} />
+          ))}
+        </View>
+        <Text style={styles.filterLabel}>Period</Text>
+        <View style={styles.filterWrap}>
+          {PERIODS.map((p) => (
+            <Chip key={p.days} label={p.label} selected={days === p.days} onPress={() => setDays(p.days)} testID={`passbook-period-${p.days}`} />
+          ))}
+        </View>
+        <Text style={styles.filterLabel}>Type</Text>
+        <View style={styles.filterWrap}>
+          {FILTERS.map((f) => (
+            <Chip key={f.id} label={f.label} selected={filter === f.id} onPress={() => setFilter(f.id)} testID={`passbook-type-${f.id}`} />
+          ))}
+        </View>
+        <View style={{ flexDirection: "row", gap: 8, marginTop: 18, marginBottom: 8 }}>
+          <Button title="Clear all" variant="outline" onPress={clearFilters} style={{ flex: 1 }} testID="passbook-filter-reset" />
+          <Button title="Show results" onPress={() => setFilterOpen(false)} style={{ flex: 1.4 }} testID="passbook-filter-apply" />
+        </View>
+      </Sheet>
 
       <Sheet visible={coinOpen} onClose={() => setCoinOpen(false)} title="Redeem physical coins" testID="coin-sheet">
         <Text style={styles.emptySub}>Choose a 24K 999.9 minted coin. Collect in store or get BRINK&apos;S insured delivery.</Text>
@@ -305,6 +393,17 @@ const styles = themed(() => ({
   pickupSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
   pickupOtp: { fontFamily: fonts.displayBold, fontSize: 19, letterSpacing: 2, color: colors.ink },
   passTitle: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.2, color: colors.ink, marginHorizontal: 16, marginTop: 22, marginBottom: 4 },
+  passHead: { flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 16, marginTop: 22, marginBottom: 4 },
+  filterBtn: { flexDirection: "row", alignItems: "center", gap: 6, height: 34, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
+  filterBtnOn: { borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },
+  filterBtnText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.ink },
+  activeRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginHorizontal: 16, marginBottom: 10 },
+  activeChip: { flexDirection: "row", alignItems: "center", gap: 5, height: 28, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },
+  activeChipText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.goldBright },
+  resultText: { flex: 1, minWidth: 120, fontFamily: fonts.medium, fontSize: 12, color: colors.muted },
+  clearText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.goldBright },
+  filterLabel: { fontFamily: fonts.semibold, fontSize: 10.5, letterSpacing: 1.2, textTransform: "uppercase", color: colors.muted, marginTop: 14, marginBottom: 8 },
+  filterWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   passbook: { marginHorizontal: 16, backgroundColor: colors.layer2FillB, borderRadius: 22, borderWidth: 1, borderColor: colors.layer2Border, paddingHorizontal: 16 },
   coinGrid: { flexDirection: "row", gap: 8, marginVertical: 16 },
   coin: { flex: 1, alignItems: "center", gap: 8, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },

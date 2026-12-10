@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { CalendarClock, Crown, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
+import { Calculator, CalendarClock, Crown, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
 import React, { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -14,12 +14,12 @@ import { Button, Card, Sheet, StatusBadge } from "@/src/components/ui";
 import { grams, inr, shortDate } from "@/src/format";
 import { MySchemeCard, SchemeBanner, confirmCancelScheme, payInstalment, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
 import { payInApp } from "@/src/payFlow";
+import { SIP_DEFAULT_RETURN, SIP_GST, SIP_YEAR_CHOICES, shortInr, sipProjection } from "@/src/sipMath";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
 const AMOUNTS = [500, 1000, 2500, 5000, 10000];
 const FREQS = ["daily", "weekly", "monthly"] as const;
-const PER_YEAR = { daily: 365, weekly: 52, monthly: 12 };
 
 export default function SipScreen() {
   const insets = useSafeAreaInsets();
@@ -29,10 +29,18 @@ export default function SipScreen() {
   const [amount, setAmount] = useState(1000);
   const [freq, setFreq] = useState<(typeof FREQS)[number]>("monthly");
   const [metal, setMetal] = useState<"gold" | "silver">("gold");
-  const params = useLocalSearchParams<{ metal?: string }>();
+  const [horizon, setHorizon] = useState(5); // years shown in the projection
+  const params = useLocalSearchParams<{ metal?: string; amount?: string; frequency?: string }>();
   useEffect(() => {
     if (params.metal === "silver" || params.metal === "gold") setMetal(params.metal);
   }, [params.metal]);
+  useEffect(() => {
+    // "Start this SIP" in the SIP calculator hands its amount and frequency over
+    const a = Math.round(Number(params.amount));
+    if (a > 0) setAmount(a);
+    const f = FREQS.find((x) => x === params.frequency);
+    if (f) setFreq(f);
+  }, [params.amount, params.frequency]);
   const [sips, setSips] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -48,6 +56,12 @@ export default function SipScreen() {
   useEffect(() => {
     load();
   }, [load]);
+  const waiting = sips.some((x) => x.status === "cancelling" || x.status === "pending");
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(load, 15000);
+    return () => clearInterval(t);
+  }, [waiting, load]);
 
   // ── Gold Schemes (shop instalment plans) ──
   const [schemes, setSchemes] = useState<Scheme[]>([]);
@@ -101,12 +115,14 @@ export default function SipScreen() {
     }
   };
 
-  const yearly = amount * PER_YEAR[freq];
   const sipPaused = !!price?.offline || !!price?.rates_hidden || price?.has_live === false || price?.booking_enabled === false;
   const minInv = price?.min_investment ?? 500;
   const maxInv = price?.max_investment ?? 200000;
   const rate = sipPaused ? 0 : (metal === "silver" ? price?.silver?.buy : price?.buy);
-  const yearlyGrams = rate ? (yearly * 0.97) / rate : 0; // after 3% GST
+  // Illustration only: what the instalments could be worth if the metal grows SIP_DEFAULT_RETURN % a year
+  const proj = sipProjection(amount, freq, horizon, SIP_DEFAULT_RETURN);
+  const projGrams = rate ? (proj.invested * (1 - SIP_GST)) / rate : 0; // metal the same money buys at today's rate
+  const investedShare = proj.value > 0 ? Math.max(0.04, Math.min(1, proj.invested / Math.max(proj.value, proj.invested))) : 1;
 
   const start = async () => {
     if (!token) return router.push("/login");
@@ -153,7 +169,8 @@ export default function SipScreen() {
     try {
       const r = await api(path, { method });
       if (r?.status === "processing") toast("success", "Debit requested", r.message);
-      else if (r?.status === "cancelling") toast("info", "Confirming AutoPay cancel", r.message || "Auto-debit is blocked while your bank confirms mandate revocation.");
+      else if (r?.status === "cancelling") toast("info", "Cancellation in progress", r.message || "Debits are stopped. The SIP shows as cancelled once your bank confirms that AutoPay is revoked.");
+      else if (r?.status === "cancelled") toast("success", "SIP cancelled", r.message || "UPI AutoPay mandate revoked. No further debits will be made.");
       else toast("success", msg, r?.grams ? `+${grams(r.grams)} added to vault` : r?.message);
       load();
       refresh();
@@ -196,11 +213,45 @@ export default function SipScreen() {
               </Pressable>
             ))}
           </View>
-          <View style={styles.proj}>
-            <CalendarClock size={18} color={colors.gold} strokeWidth={1.8} />
+          <View style={styles.proj} testID="sip-projection">
+            <View style={styles.projHead}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                <CalendarClock size={16} color={colors.gold} strokeWidth={1.8} />
+                <Text style={styles.projTitle}>What it could become</Text>
+              </View>
+              <View style={styles.yearRow}>
+                {SIP_YEAR_CHOICES.map((y) => (
+                  <Pressable key={y} onPress={() => setHorizon(y)} style={[styles.yearChip, horizon === y && styles.yearChipOn]} testID={`sip-horizon-${y}`}>
+                    <Text style={[styles.yearText, horizon === y && { color: colors.goldBright }]}>{y}Y</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+            <View style={styles.projStats}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.projLabel}>You invest</Text>
+                <Text style={styles.projValue} numberOfLines={1} adjustsFontSizeToFit testID="sip-proj-invested">{shortInr(proj.invested)}</Text>
+              </View>
+              <View style={{ flex: 1, alignItems: "flex-end" }}>
+                <Text style={styles.projLabel}>Could grow to</Text>
+                <Text style={[styles.projValue, { color: colors.goldBright }]} numberOfLines={1} adjustsFontSizeToFit testID="sip-proj-value">{shortInr(proj.value)}</Text>
+              </View>
+            </View>
+            <View style={styles.projBar}>
+              <View style={{ flex: investedShare, backgroundColor: colors.muted }} />
+              {proj.gain > 0 ? <View style={{ flex: 1 - investedShare, backgroundColor: colors.gold }} /> : null}
+            </View>
             <Text style={styles.projText}>
-              In 1 year you&apos;ll save {inr(yearly, 0)} ≈ <Text style={{ fontFamily: fonts.bold }}>{grams(yearlyGrams, 3)}</Text> of {metal === "silver" ? "999 silver" : "24K gold"}
+              {inr(amount, 0)} {freq} for {horizon} {horizon === 1 ? "year" : "years"}
+              {projGrams ? <> ≈ <Text style={{ fontFamily: fonts.bold }}>{grams(projGrams, 3)}</Text> of {metal === "silver" ? "999 silver" : "24K gold"} at today&apos;s rate</> : null}
             </Text>
+            <Text style={styles.projNote}>
+              Illustration at {SIP_DEFAULT_RETURN}% growth a year, after 3% GST. Not a promise: prices move up and down and past performance does not guarantee future returns.
+            </Text>
+            <Pressable onPress={() => router.push({ pathname: "/tools/sip-calculator", params: { metal, amount: String(amount), frequency: freq } })} style={styles.calcLink} testID="sip-open-calculator">
+              <Calculator size={15} color={colors.goldBright} />
+              <Text style={styles.calcLinkText}>Open SIP calculator · try your own amount, years and growth</Text>
+            </Pressable>
           </View>
           <Button title={sipPaused ? "Booking currently paused" : token ? `Start ${metal === "silver" ? "Silver" : "Gold"} SIP` : "Sign in to start SIP"} disabled={sipPaused} loading={busy} onPress={start} icon={<Zap size={18} color={colors.onGold} />} testID="sip-start-button" />
           </LiquidGlass>
@@ -227,10 +278,10 @@ export default function SipScreen() {
                 <StatusBadge status={s.status} testID={`sip-status-${s.id}`} />
               </View>
               <View style={styles.mandate} testID={`sip-mandate-${s.id}`}>
-                <Text style={styles.mandateTitle}>UPI AutoPay · {s.status === "pending" ? "Waiting for approval" : s.status === "cancelling" ? "Revoking mandate with bank…" : autopay[s.id] === "active" ? (s.status === "active" ? "Active" : "Paused") : s.mandate_ref?.startsWith("TEST") ? "Test mode" : s.status === "active" ? "Active" : s.status === "paused" ? "Paused" : "Revoked"}</Text>
-                <Text style={styles.sipMeta}>{s.status === "pending" ? "Finish the first payment and approve AutoPay in your UPI app" : s.status === "cancelling" ? "Auto-debit is blocked. Confirming NPCI/UPI mandate cancellation (you can also cancel in GPay/PhonePe AutoPay)." : `Mandate ${s.mandate_ref || "—"}`}</Text>
+                <Text style={styles.mandateTitle}>UPI AutoPay · {s.status === "pending" ? "Waiting for approval" : s.status === "cancelling" ? "Cancelling · waiting for your bank" : autopay[s.id] === "active" ? (s.status === "active" ? "Active" : "Paused") : s.mandate_ref?.startsWith("TEST") ? "Test mode" : s.status === "active" ? "Active" : s.status === "paused" ? "Paused" : "Revoked"}</Text>
+                <Text style={styles.sipMeta}>{s.status === "pending" ? "Finish the first payment and approve AutoPay in your UPI app" : s.status === "cancelling" ? (s.last_error || "Debits are stopped. This SIP shows as cancelled once your bank confirms that AutoPay is revoked.") : `Mandate ${s.mandate_ref || "—"}`}</Text>
                 <Text style={styles.sipMeta}>
-                  {s.status === "active" ? `Next auto-debit ${shortDate(s.next_run)} · ${inr(s.amount, 0)}` : s.status === "cancelling" ? "No future debits will be charged" : "Auto-debit paused"}
+                  {s.status === "active" ? `Next auto-debit ${shortDate(s.next_run)} · ${inr(s.amount, 0)}` : s.status === "cancelling" ? "No further debits will be made · you can also cancel it in your UPI app → AutoPay" : s.status === "pending" ? "Nothing is debited until AutoPay is approved" : "Auto-debit paused"}
                 </Text>
                 {s.last_status === "waiting" ? <Text style={[styles.sipMeta, { color: colors.warning }]}>Debit waiting — will retry automatically</Text> : null}
                 {s.last_run ? <Text style={styles.sipMeta}>Last debit {shortDate(s.last_run)} · {s.metal === "silver" ? "silver" : "gold"} credited automatically</Text> : null}
@@ -239,11 +290,20 @@ export default function SipScreen() {
                 {s.status === "cancelling" ? (
                   <Button
                     size="sm"
-                    variant="danger"
-                    title="Retry Mandate Cancel"
+                    variant="outline"
+                    title="Check cancellation status"
                     onPress={() => act(`/sips/${s.id}`, "DELETE", "SIP cancelled")}
                     style={{ flex: 1 }}
                     testID={`sip-retry-cancel-${s.id}`}
+                  />
+                ) : s.status === "pending" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    title="Cancel this setup"
+                    onPress={() => setCancelId(s.id)}
+                    style={{ flex: 1 }}
+                    testID={`sip-cancel-${s.id}`}
                   />
                 ) : (
                   <>
@@ -298,7 +358,9 @@ export default function SipScreen() {
         ))}
       </KeyboardAwareScrollView>
       <Sheet visible={!!cancelId} onClose={() => setCancelId(null)} title="Cancel this SIP?" testID="sip-cancel-sheet">
-        <Text style={styles.emptyText}>Your accumulated gold stays safe in your vault. The UPI AutoPay mandate will be revoked.</Text>
+        <Text style={styles.emptyText}>
+          Debits stop right away and we ask your bank to revoke the UPI AutoPay mandate. The SIP shows as cancelled as soon as the bank confirms it, usually within a few minutes. Your saved gold and silver stay safe in your vault.
+        </Text>
         <View style={{ flexDirection: "row", gap: 8, marginTop: 16, marginBottom: 8 }}>
           <Button title="Keep SIP" variant="outline" onPress={() => setCancelId(null)} style={{ flex: 1 }} testID="sip-cancel-keep" />
           <Button
@@ -330,8 +392,21 @@ const styles = themed(() => ({
   segBtn: { flex: 1, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   segOn: { backgroundColor: colors.layer3ActiveFill, borderWidth: 1, borderColor: colors.layer3ActiveBorder },
   segText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.muted },
-  proj: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: colors.layer2DeepFill, borderWidth: 1, borderColor: colors.layer2DeepBorder, borderRadius: 16, padding: 12, marginVertical: 16 },
-  projText: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.ink },
+  proj: { gap: 10, backgroundColor: colors.layer2DeepFill, borderWidth: 1, borderColor: colors.layer2DeepBorder, borderRadius: 16, padding: 12, marginVertical: 16 },
+  projHead: { flexDirection: "row", alignItems: "center", gap: 8 },
+  projTitle: { fontFamily: fonts.semibold, fontSize: 13, color: colors.ink },
+  yearRow: { flexDirection: "row", gap: 6 },
+  yearChip: { minWidth: 36, height: 28, paddingHorizontal: 8, borderRadius: 9, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
+  yearChipOn: { backgroundColor: colors.layer3ActiveFill, borderColor: colors.layer3ActiveBorder },
+  yearText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.muted },
+  projStats: { flexDirection: "row", gap: 12 },
+  projLabel: { fontFamily: fonts.semibold, fontSize: 10.5, letterSpacing: 0.8, textTransform: "uppercase", color: colors.muted },
+  projValue: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.2, color: colors.ink, marginTop: 2 },
+  projBar: { flexDirection: "row", height: 8, borderRadius: 4, overflow: "hidden", backgroundColor: colors.layer3Fill },
+  projText: { fontFamily: fonts.regular, fontSize: 13, color: colors.ink },
+  projNote: { fontFamily: fonts.regular, fontSize: 11, lineHeight: 16, color: colors.mutedLight },
+  calcLink: { flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 2 },
+  calcLinkText: { flex: 1, fontFamily: fonts.semibold, fontSize: 12.5, color: colors.goldBright },
   section: { fontFamily: fonts.displayBold, fontSize: 22, letterSpacing: -0.2, color: colors.onSurface, marginTop: 8 },
   schemesHead: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 12 },
   empty: { alignItems: "center", gap: 8, padding: 24 },

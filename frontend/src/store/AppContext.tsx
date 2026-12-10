@@ -6,7 +6,7 @@ import { storage } from "@/src/utils/storage";
 import { TENANT_NAME, TENANT_PHONE } from "@/src/format";
 import { LOCKED_TENANT_ID, tenantConfig, type TenantTheme } from "@/src/tenantConfig";
 import { applyBrandFonts, applyBrandTheme } from "@/src/theme";
-import { registerPush, unregisterPush } from "@/src/push";
+import { initPush, registerPush, unregisterPush } from "@/src/push";
 
 export const DEFAULT_TENANT = "demo-jeweller-001";
 // Branded builds identify themselves on the very first request
@@ -145,10 +145,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, [price, alerts, token, tenant, reloadAlerts]);
 
-  // Branded builds with push connected: register this phone once the customer is logged in
+  // Branded builds with push connected. Ask "Allow notifications?" on the first launch (before login, like every
+  // consumer app), then register this phone once the customer is logged in.
   useEffect(() => {
-    if (token && user?.id) registerPush();
+    if (!booting) initPush();
+  }, [booting]);
+  useEffect(() => {
+    registerPush(!!(token && user?.id));
   }, [token, user?.id]);
+  // Back from the phone's Settings (where notifications may just have been allowed): register without a restart
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st === "active") registerPush();
+    });
+    return () => sub.remove();
+  }, []);
 
   const refresh = useCallback(async () => {
     try {

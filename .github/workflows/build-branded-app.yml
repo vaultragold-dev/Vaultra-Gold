@@ -223,10 +223,16 @@ jobs:
                   cfg["push"] = True
                   Path("frontend/tenant.config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
                   print("Push notifications: ON (google-services.json for", pkg, ")")
+              elif gr.status_code != 200:
+                  print(f"::warning title=Push notifications are OFF in this build::{base_url} has no push set up for this shop (HTTP {gr.status_code}). "
+                        f"In the Shop panel open Push Notifications, upload the Firebase service account key and the google-services.json "
+                        f"for package {pkg}, switch it on, then build again. The app never asks for notification permission without it.")
               else:
-                  print("Push notifications: off (shop has not connected Firebase for", pkg, ")")
+                  print(f"::warning title=Push notifications are OFF in this build::The saved google-services.json is for {names or 'no Android app'}, "
+                        f"not for this app's package {pkg}. In Firebase add an Android app with package {pkg}, download its "
+                        f"google-services.json, upload it in the Shop panel (Push Notifications) and build again.")
           except Exception as e:
-              print(f"Push notifications: off ({e})")
+              print(f"::warning title=Push notifications are OFF in this build::Could not read the shop's push setup from {base_url} ({type(e).__name__}: {e})")
           print("Successfully generated white-label branding for:", j.app_name, j.bundle_id, "versionCode", cfg["versionCode"])
           EOF
 

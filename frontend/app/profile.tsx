@@ -36,6 +36,7 @@ import { useToast } from "@/src/components/Toast";
 import { Button, Card, Row, Sheet, StatusBadge } from "@/src/components/ui";
 import { displayDob, formatDobInput, grams, isValidDob, isValidEmail, shortDate } from "@/src/format";
 import { InstantKyc, useKycSteps } from "@/src/components/InstantKyc";
+import { NotificationsCard } from "@/src/components/NotificationsCard";
 import { absUrl } from "@/src/components/SchemeCard";
 import { StatePicker } from "@/src/components/StatePicker";
 import { useApp } from "@/src/store/AppContext";
@@ -543,6 +544,8 @@ export default function Profile() {
             <Switch value={scheme === "dark"} onValueChange={toggleTheme} trackColor={{ false: colors.border, true: colors.brandPrimary }} thumbColor={colors.surface} testID="theme-toggle" />
           </View>
         </Card>
+
+        <NotificationsCard />
 
         <Card testID="kyc-card">
           <View style={styles.kycHead}>

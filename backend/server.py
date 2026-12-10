@@ -2311,12 +2311,28 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
 @api.get("/transactions")
 async def my_transactions(
     type: Optional[str] = None,
+    metal: Optional[str] = Query(None, pattern="^(all|gold|silver)$"),
+    days: Optional[int] = Query(None, ge=1, le=3650),
+    date_from: Optional[str] = Query(None, max_length=10),
+    date_to: Optional[str] = Query(None, max_length=10),
     customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)
 ):
+    """Passbook. Filters: type (all | buy | sell | sip | redemption | gift | ...), metal (gold | silver),
+    period (days = last N days, or date_from / date_to as YYYY-MM-DD, Indian time)."""
     q = select(Transaction).where(Transaction.customer_id == customer.id)
     if type and type != "all":
-        type_groups = {"buy": ["buy", "buy_silver"], "gift": ["gift_sent", "gift_received"]}
+        type_groups = {"buy": ["buy", "buy_silver", "counter_sale"], "gift": ["gift_sent", "gift_received"]}
         q = q.where(Transaction.type.in_(type_groups[type]) if type in type_groups else Transaction.type == type)
+    if metal == "silver":
+        q = q.where(or_(Transaction.metal == "silver", Transaction.type == "buy_silver"))
+    elif metal == "gold":
+        q = q.where(or_(Transaction.metal.is_(None), Transaction.metal != "silver"), Transaction.type != "buy_silver")
+    if days:
+        q = q.where(Transaction.created_at >= now_utc() - timedelta(days=days))
+    if date_from:
+        q = q.where(Transaction.created_at >= _ist_day(date_from, "From date"))
+    if date_to:
+        q = q.where(Transaction.created_at < _ist_day(date_to, "To date") + timedelta(days=1))
     q = q.order_by(desc(Transaction.created_at)).limit(200)
     result = await db.execute(q)
     return [txn_dict(t) for t in result.scalars().all()]
@@ -2647,7 +2663,7 @@ async def _pay_public(jid: str, request: Request) -> dict:
         "verified_at": r.get("verified_at"),
         "connected_via": r.get("via", "keys"),
         "webhook_url": f"{base}/api/payments/razorpay/webhook/{jid}",
-        "webhook_events": ["payment.captured", "order.paid", "payment.failed", "token.cancelled", "token.paused", "token.confirmed"],
+        "webhook_events": ["payment.captured", "order.paid", "payment.failed", "token.confirmed", "token.rejected", "token.paused", "token.cancelled"],
         "referral_link": link,
         "oauth_available": bool(os.environ.get("RAZORPAY_OAUTH_CLIENT_ID")),
     }
@@ -3107,7 +3123,8 @@ async def toggle_sip(sip_id: str, customer: Customer = Depends(get_current_custo
     if not sip:
         raise HTTPException(404, "SIP not found")
     if sip.status not in ("active", "paused"):  # a pending (unpaid) or cancelled SIP can never be switched on from here
-        raise HTTPException(400, "This SIP is not active yet. Complete the UPI AutoPay setup first." if sip.status == "pending" else "This SIP is closed")
+        raise HTTPException(400, "This SIP is not active yet. Complete the UPI AutoPay setup first." if sip.status == "pending"
+                            else "This SIP is being cancelled" if sip.status == "cancelling" else "This SIP is closed")
     sip.status = "paused" if sip.status == "active" else "active"
     await db.commit()
     return {"id": sip.id, "status": sip.status}
@@ -3115,25 +3132,30 @@ async def toggle_sip(sip_id: str, customer: Customer = Depends(get_current_custo
 
 @api.delete("/sips/{sip_id}")
 async def cancel_sip(sip_id: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(SIP).where(SIP.id == sip_id, SIP.customer_id == customer.id))
-    sip = result.scalar_one_or_none()
+    """The customer cancels a SIP. Debits stop at once, but the SIP is reported (and shown in the app) as cancelled only
+    after the UPI AutoPay mandate is confirmed revoked at Razorpay/NPCI. Until then it stays "cancelling".
+    Safe to call again: it re-checks the mandate and answers with the current state."""
+    sip = (await db.execute(select(SIP).where(SIP.id == sip_id, SIP.customer_id == customer.id).with_for_update())).scalar_one_or_none()
     if not sip:
         raise HTTPException(404, "SIP not found")
+    if sip.status == "cancelled":
+        return {"ok": True, "status": "cancelled", "mandate_status": "cancelled", "message": "This SIP is already cancelled."}
+    if sip.status != "cancelling":
+        # Stop our own debits BEFORE talking to the bank: a timeout or crash below can never leave the SIP active
+        sip.status, sip.last_status, sip.last_error = "cancelling", "cancelling", MSG_CANCEL_SENT
+        await db.commit()
     res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
     if res.get("revoked"):
-        sip.status = "cancelled"
-        sip.last_status = "cancelled"
-        sip.last_error = ""
+        _sip_close(db, sip, "SIP cancelled",
+                   "Your SIP is cancelled and the UPI AutoPay mandate is revoked. No further debits will be made. "
+                   "Your saved metal remains safe in your vault.")
         await db.commit()
         return {"ok": True, "status": "cancelled", "mandate_status": res.get("status", "cancelled"),
-                "message": res.get("message") or "SIP cancelled and UPI AutoPay mandate revoked."}
-    # Mandate revoke could not be confirmed yet: block all future debits immediately and keep retrying in background
-    sip.status = "cancelling"
-    sip.last_status = "cancelling"
-    sip.last_error = (res.get("message") or "Waiting for bank/UPI AutoPay cancellation confirmation")[:200]
+                "message": "SIP cancelled and UPI AutoPay mandate revoked."}
+    sip.last_error = (res.get("message") or MSG_CANCEL_RETRY)[:200]
     await db.commit()
-    return {"ok": False, "status": "cancelling", "mandate_status": "cancelling",
-            "message": "Auto-debit is stopped, and we are confirming mandate cancellation with your bank/UPI app. You can tap Retry or cancel it directly in your UPI app's AutoPay section."}
+    return {"ok": False, "status": "cancelling", "mandate_status": res.get("rzp_status") or "cancelling",
+            "message": res.get("message") or MSG_CANCEL_RETRY}
 
 
 SIP_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
@@ -3292,6 +3314,9 @@ async def sip_scheduler():
                             await db.commit()
                             try:
                                 await _recurring_charge(cfg, customer, m, sip.amount, "sipr" + sip.id[:20], {"sip_id": sip.id, "what": "SIP instalment"}, f"sipr:{sip.id}")
+                            except MandateNotUsable as ce:  # cancelled / paused in the UPI app and the webhook was missed
+                                await _sip_mandate_lost(db, sip, m, ce.mandate_status)
+                                await db.commit()
                             except Exception as ce:  # the gateway refused to even start the debit
                                 detail = getattr(ce, "detail", None) or str(ce)
                                 await _sip_charge_failed(db, sip, f"Auto-debit could not be started: {str(detail)[:200]}")
@@ -8204,9 +8229,12 @@ async def jp_audit_clear(jeweller: Jeweller = Depends(get_current_jeweller), db:
 # ─── Automatic Price-Drop (Dip) Push + In-App Bell Alert Engine ───────────────
 DIP_DEFAULT_CFG = {
     "enabled": True,
-    "gold_thresholds": [5.0, 10.0],
-    "silver_thresholds": [5.0, 10.0],
+    # Gold rarely moves 5% in a day, so the old 5 / 10 defaults almost never fired. These apply until Master saves its own.
+    "gold_thresholds": [1.0, 2.0, 3.0],
+    "silver_thresholds": [2.0, 3.0, 5.0],
     "cooldown_hours": 24,
+    "quiet_start": 22,  # Indian time, hour of day: no automatic alert from 10 pm ...
+    "quiet_end": 8,     # ... to 8 am (a dip that is still there at 8 am is sent then). Same hour twice = no quiet time
     "gold_title": "Gold Dip Alert — {pct}% Off 24h High!",
     "gold_message": "24K Gold just dipped {pct}% (now ₹{rate}/g). Great time to buy the dip or start a Gold SIP!",
     "silver_title": "Silver Dip Alert — {pct}% Off 24h High!",
@@ -8224,6 +8252,18 @@ DIP_TASKS = set()
 async def dip_cfg() -> dict:
     saved = await _json_setting("dip_alerts")
     return DIP_DEFAULT_CFG | (saved if isinstance(saved, dict) else {})
+
+
+def _dip_quiet_now(cfg: dict) -> bool:
+    """True during the configured night hours (Indian time): nobody wants a price alert at 3 am."""
+    try:
+        qs, qe = int(cfg.get("quiet_start", 22)) % 24, int(cfg.get("quiet_end", 8)) % 24
+    except (TypeError, ValueError):
+        return False
+    if qs == qe:
+        return False
+    h = (now_utc() + timedelta(hours=5, minutes=30)).hour
+    return qs <= h < qe if qs < qe else (h >= qs or h < qe)
 
 
 def _schedule_dip_check(metal: str, current_base: float):
@@ -8300,7 +8340,7 @@ async def evaluate_dip_alerts(metal: str, current_base: float, force_pct: Option
         triggered_th = None
         if force_pct is not None:
             triggered_th = float(force_pct)
-        elif cfg.get("enabled", True):
+        elif cfg.get("enabled", True) and not _dip_quiet_now(cfg):
             cooldown = max(1, int(cfg.get("cooldown_hours") or 24)) * 3600
             ths = sorted([float(x) for x in (cfg.get(f"{metal}_thresholds") or []) if float(x) > 0], reverse=True)
             for th in ths:
@@ -8333,9 +8373,11 @@ async def evaluate_dip_alerts(metal: str, current_base: float, force_pct: Option
 
 class DipAlertCfgBody(BaseModel):
     enabled: bool = True
-    gold_thresholds: List[float] = Field(default_factory=lambda: [5.0, 10.0])
-    silver_thresholds: List[float] = Field(default_factory=lambda: [5.0, 10.0])
+    gold_thresholds: List[float] = Field(default_factory=lambda: list(DIP_DEFAULT_CFG["gold_thresholds"]))
+    silver_thresholds: List[float] = Field(default_factory=lambda: list(DIP_DEFAULT_CFG["silver_thresholds"]))
     cooldown_hours: int = Field(default=24, ge=1, le=168)
+    quiet_start: int = Field(default=22, ge=0, le=23)
+    quiet_end: int = Field(default=8, ge=0, le=23)
     gold_title: str = Field(default=DIP_DEFAULT_CFG["gold_title"], max_length=120)
     gold_message: str = Field(default=DIP_DEFAULT_CFG["gold_message"], max_length=500)
     silver_title: str = Field(default=DIP_DEFAULT_CFG["silver_title"], max_length=120)
@@ -9100,14 +9142,68 @@ async def _mandate_put(kind: str, oid: str, rec: dict):
     await _setting(f"mandate:{kind}:{oid}", json.dumps(rec))
 
 
+# UPI AutoPay token states at Razorpay (API field: recurring_details.status). Only "confirmed" can be debited.
+# "cancellation_initiated" is NOT final: NPCI has only been asked. The mandate is gone once the status is "cancelled"
+# (also sent as the token.cancelled webhook), and a SIP is shown to the customer as cancelled only after that.
+MANDATE_DEAD = ("cancelled", "rejected", "expired", "deleted")
+MANDATE_BLOCKED = MANDATE_DEAD + ("cancellation_initiated", "paused")
+MANDATE_CANCEL_GAP = 75  # seconds: Razorpay refuses a second cancel of one token within 60 s (concurrent_request_in_progress)
+MANDATE_CANCEL_RESEND = 1800  # still "cancellation_initiated" after 30 minutes: send the cancel to NPCI again
+MANDATE_CANCEL_ESCALATE = 86400  # not confirmed after a day: ask the customer to cancel in the UPI app and alert the shop
+MANDATE_RETRY_BACKOFF = (60, 120, 300, 600, 1800, 3600)  # background re-check gaps (seconds) by attempt number
+MSG_CANCEL_SENT = ("Cancellation is sent to your bank. This SIP shows as cancelled as soon as the bank / UPI app confirms that "
+                   "AutoPay is revoked. No further debits will be made.")
+MSG_CANCEL_RETRY = ("We could not get the AutoPay cancellation confirmed by your bank yet. We keep retrying automatically and no "
+                    "further debits will be made. You can also cancel it yourself in your UPI app under AutoPay / Mandates.")
+
+
+class MandateNotUsable(HTTPException):
+    """The mandate cannot be debited (cancelled / paused in the customer's UPI app, expired...)."""
+
+    def __init__(self, mandate_status: str):
+        super().__init__(400, f"UPI AutoPay mandate is {mandate_status} — cannot debit")
+        self.mandate_status = mandate_status
+
+
+def _token_status(tok) -> str:
+    """Mandate state of a Razorpay token: recurring_details.status (API), recurring_status (webhook / order payloads)."""
+    if not isinstance(tok, dict):
+        return ""
+    rd = tok.get("recurring_details")
+    st = (rd.get("status") if isinstance(rd, dict) else "") or tok.get("recurring_status") or tok.get("status") or ""
+    return str(st).lower()
+
+
+def _secs_since(iso) -> float:
+    try:
+        return (now_utc() - datetime.fromisoformat(iso)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _cancel_retry_due(m: dict) -> bool:
+    gaps = MANDATE_RETRY_BACKOFF
+    return _secs_since(m.get("cancel_checked_at")) >= gaps[min(int(m.get("cancel_attempts") or 0), len(gaps) - 1)]
+
+
+def _sip_close(db, sip, title: str, message: str):
+    """The mandate is confirmed gone: only now does the SIP become "cancelled" (and leave the customer's SIP list)."""
+    sip.status, sip.last_status, sip.last_error = "cancelled", "cancelled", ""
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title=title, message=message))
+
+
 async def _mandate_cancel(jid: str, kind: str, oid: str) -> dict:
-    """Revoke UPI AutoPay mandate at Razorpay/NPCI (POST .../cancel) and re-verify token status via GET.
+    """Revoke a UPI AutoPay mandate at Razorpay/NPCI and report whether it is REALLY gone.
+    Razorpay: PUT /customers/:id/tokens/:id/cancel answers "cancellation_initiated" (DELETE only hides the token and does
+    not cancel the mandate). It is revoked once the token status is "cancelled" (GET here, or the token.cancelled webhook).
+    Until then 'revoked' is False and the caller keeps the SIP in "cancelling" with every debit blocked.
+    Safe to call again and again: it only re-sends the cancel when Razorpay allows it.
     Returns {'ok': bool, 'revoked': bool, 'status': str, 'message': str}."""
     m = await _mandate_get(kind, oid)
     if not m:
         return {"ok": True, "revoked": True, "status": "none", "message": "No active mandate found."}
-    if m.get("status") == "cancelled" and m.get("rzp_status") in ("cancelled", "cancellation_initiated", "rejected", "test"):
-        return {"ok": True, "revoked": True, "status": m.get("rzp_status"), "message": "Mandate already revoked."}
+    if m.get("status") == "cancelled" and m.get("rzp_status") != "cancellation_initiated":
+        return {"ok": True, "revoked": True, "status": m.get("rzp_status") or "cancelled", "message": "Mandate already revoked."}
     cfg = await _pay_cfg(jid)
     if not cfg or not m.get("customer"):
         m["status"] = "cancelled"
@@ -9121,49 +9217,93 @@ async def _mandate_cancel(jid: str, kind: str, oid: str) -> dict:
         m["rzp_status"] = "no_token"
         await _mandate_put(kind, oid, m)
         return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate was not active; SIP cancelled."}
-    cust_id = m["customer"]
-    err_msg = ""
-    try:
-        # Real Razorpay UPI AutoPay revocation API (sends NPCI revoke to bank/UPI app — unlike DELETE which only hides token!)
-        await _rzp_call(cfg, "POST", f"/customers/{cust_id}/tokens/{token_id}/cancel", {})
-    except HTTPException as e:
-        detail = str(e.detail or "")
-        low = detail.lower()
-        if any(w in low for w in ("already cancelled", "already revoked", "not found", "does not exist", "deleted", "invalid token")):
-            m["status"] = "cancelled"
-            m["rzp_status"] = "cancelled"
-            m["cancelled_at"] = now_iso()
-            await _mandate_put(kind, oid, m)
-            return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate was already cancelled at Razorpay/NPCI."}
-        err_msg = detail
-        logger.warning(f"Mandate POST cancel failed for {kind}:{oid}: {detail}")
-    # Re-verify actual token recurring_status at Razorpay
-    try:
-        tok = await _rzp_call(cfg, "GET", f"/customers/{cust_id}/tokens/{token_id}")
-        rzp_st = str(tok.get("recurring_status") or tok.get("status") or "").lower()
-        if rzp_st in ("cancelled", "cancellation_initiated", "rejected", "expired", "deleted"):
-            m["status"] = "cancelled"
-            m["rzp_status"] = rzp_st
-            m["cancelled_at"] = now_iso()
-            m.pop("cancel_error", None)
-            await _mandate_put(kind, oid, m)
-            return {"ok": True, "revoked": True, "status": rzp_st,
-                    "message": "UPI AutoPay mandate cancellation confirmed with Razorpay/NPCI."}
-        err_msg = err_msg or f"Mandate status is still '{rzp_st or 'confirmed'}' at Razorpay"
-    except HTTPException as e:
-        detail = str(e.detail or "")
-        if "not found" in detail.lower() or e.status_code == 404:
-            m["status"] = "cancelled"
-            m["rzp_status"] = "cancelled"
-            m["cancelled_at"] = now_iso()
-            await _mandate_put(kind, oid, m)
-            return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate no longer exists at Razorpay."}
-        err_msg = err_msg or detail
+    path = f"/customers/{m['customer']}/tokens/{token_id}"
+
+    async def live() -> str:
+        """Current mandate state at Razorpay; "" when it could not be asked right now."""
+        try:
+            return _token_status(await _rzp_call(cfg, "GET", path)) or "unknown"
+        except HTTPException as e:
+            low = str(e.detail or "").lower()
+            return "deleted" if ("not found" in low or "does not exist" in low) else ""
+
+    async def revoked(st: str) -> dict:
+        m["status"], m["rzp_status"], m["cancelled_at"] = "cancelled", st, now_iso()
+        m.pop("cancel_error", None)
+        await _mandate_put(kind, oid, m)
+        return {"ok": True, "revoked": True, "status": st, "message": "UPI AutoPay mandate cancellation confirmed with Razorpay/NPCI."}
+
+    st = await live()
+    if st in MANDATE_DEAD:
+        return await revoked(st)
+    err = ""
+    since = _secs_since(m.get("cancel_requested_at"))
+    if since >= MANDATE_CANCEL_GAP and (st != "cancellation_initiated" or since >= MANDATE_CANCEL_RESEND):
+        try:
+            r = await _rzp_call(cfg, "PUT", path + "/cancel")
+            m["cancel_requested_at"] = now_iso()
+            m["cancel_requests"] = int(m.get("cancel_requests") or 0) + 1
+            st = str((r or {}).get("status") or "").lower() or "cancellation_initiated"
+        except HTTPException as e:
+            err = str(e.detail or "")
+            logger.warning(f"Mandate cancel request failed for {kind}:{oid}: {err[:200]}")
+        again = await live()  # some banks answer at once: an instant revoke is shown right away
+        st = again or st
+        if st in MANDATE_DEAD:
+            return await revoked(st)
     m["status"] = "cancelling"
-    m["cancel_error"] = (err_msg or "Could not verify mandate cancellation")[:200]
+    m["rzp_status"] = st or m.get("rzp_status", "")
+    m.setdefault("cancel_started_at", now_iso())
+    m["cancel_checked_at"] = now_iso()
     m["cancel_attempts"] = int(m.get("cancel_attempts") or 0) + 1
+    if st == "cancellation_initiated":
+        m.pop("cancel_error", None)
+    else:
+        m["cancel_error"] = (err or f"Mandate status is still '{st or 'unknown'}' at Razorpay")[:200]
     await _mandate_put(kind, oid, m)
-    return {"ok": False, "revoked": False, "status": "cancelling", "message": m["cancel_error"]}
+    return {"ok": False, "revoked": False, "status": "cancelling", "rzp_status": st,
+            "message": MSG_CANCEL_SENT if st == "cancellation_initiated" else MSG_CANCEL_RETRY}
+
+
+async def _mandate_escalate(db, kind: str, oid: str, customer_id: str, jid: str):
+    """Once, when NPCI has still not confirmed a cancellation after a day: the customer is told how to cancel it in the
+    UPI app (always possible there) and the shop gets a note, so nobody is left waiting on a stuck bank."""
+    m = await _mandate_get(kind, oid)
+    if not m or m.get("escalated") or _secs_since(m.get("cancel_started_at")) < MANDATE_CANCEL_ESCALATE:
+        return
+    m["escalated"] = now_iso()
+    await _mandate_put(kind, oid, m)
+    what = "SIP" if kind == "sip" else "scheme"
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=customer_id, type="sip" if kind == "sip" else "scheme",
+                        title="Please cancel AutoPay in your UPI app",
+                        message=f"Your bank has not yet confirmed the AutoPay cancellation for your {what}. We have stopped all debits "
+                                "from our side. To close it fully, open your UPI app (GPay / PhonePe / Paytm) → AutoPay / Mandates "
+                                "→ select this mandate → Cancel."))
+    await _shop_alert(db, jid, "AutoPay cancellation pending for over 24 hours",
+                      f"A customer's {what} AutoPay cancellation (mandate {m.get('token', '')}) is still not confirmed by the bank. "
+                      "Debits are blocked. You can also cancel this token in Razorpay Dashboard → Customers → Tokens.")
+
+
+async def _sip_mandate_lost(db, sip, m: dict, st: str):
+    """A debit was refused because the mandate is no longer usable (the token webhook was missed): bring the SIP in line."""
+    if st in MANDATE_DEAD:
+        m["status"], m["rzp_status"], m["cancelled_at"] = "cancelled", st, now_iso()
+        await _mandate_put("sip", sip.id, m)
+        _sip_close(db, sip, "SIP stopped: AutoPay is no longer active",
+                   "Your UPI AutoPay mandate was cancelled or has expired, so this SIP has been stopped. Your saved metal "
+                   "remains safe in your vault. You can start a new SIP any time.")
+    elif st == "paused":
+        m["status"], m["rzp_status"] = "paused", st
+        await _mandate_put("sip", sip.id, m)
+        sip.status, sip.last_status, sip.last_error = "paused", "waiting", "AutoPay is paused in your UPI app"
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP paused: AutoPay is paused",
+                            message="Your UPI AutoPay mandate is paused in your UPI app, so your SIP is paused too. "
+                                    "Resume AutoPay in the UPI app, then resume the SIP here."))
+    else:  # cancellation_initiated: a cancel is already on its way to the bank
+        m["status"], m["rzp_status"] = "cancelling", st
+        m.setdefault("cancel_started_at", now_iso())
+        await _mandate_put("sip", sip.id, m)
+        sip.status, sip.last_status, sip.last_error = "cancelling", "cancelling", MSG_CANCEL_SENT
 
 
 async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok_ent: dict):
@@ -9184,20 +9324,23 @@ async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok
             continue
         _, kind, oid = parts
         if event_name in ("token.cancelled", "token.rejected"):
+            asked = m.get("status") == "cancelling"  # the customer cancelled in our app and NPCI has now confirmed it
             m["status"] = "cancelled"
             m["rzp_status"] = event_name.split(".", 1)[1]
             m["cancelled_at"] = now_iso()
+            m.pop("cancel_error", None)
             await _mandate_put(kind, oid, m)
             if kind == "sip":
-                sip = (await db.execute(select(SIP).where(SIP.id == oid))).scalar_one_or_none()
+                sip = (await db.execute(select(SIP).where(SIP.id == oid).with_for_update())).scalar_one_or_none()
                 if sip and sip.status != "cancelled":
-                    sip.status = "cancelled"
-                    sip.last_status = "cancelled"
-                    sip.last_error = ""
-                    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip",
-                                        title="SIP AutoPay Cancelled",
-                                        message="Your UPI AutoPay mandate was cancelled and your SIP has been stopped. Your saved metal remains safe in your vault."))
-                    await db.commit()
+                    if asked or sip.status == "cancelling":
+                        _sip_close(db, sip, "SIP cancelled",
+                                   "Your bank has confirmed that the UPI AutoPay mandate is revoked. Your SIP is cancelled and no "
+                                   "further debits will be made. Your saved metal remains safe in your vault.")
+                    else:
+                        _sip_close(db, sip, "SIP AutoPay Cancelled",
+                                   "Your UPI AutoPay mandate was cancelled and your SIP has been stopped. Your saved metal remains safe in your vault.")
+                await db.commit()
             elif kind == "se":
                 en = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == oid))).scalar_one_or_none()
                 if en and en.status == "active":
@@ -9206,6 +9349,8 @@ async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok
                                         message="Your UPI AutoPay mandate was cancelled. You can still pay future instalments manually in the app."))
                     await db.commit()
         elif event_name == "token.paused":
+            if m.get("status") in ("cancelled", "cancelling"):
+                continue  # a cancel is in progress / done: a late pause event must not undo it
             m["status"] = "paused"
             m["rzp_status"] = "paused"
             await _mandate_put(kind, oid, m)
@@ -9213,32 +9358,60 @@ async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok
                 sip = (await db.execute(select(SIP).where(SIP.id == oid))).scalar_one_or_none()
                 if sip and sip.status == "active":
                     sip.status = "paused"
+                    sip.last_error = "AutoPay is paused in your UPI app"
+                    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP paused: AutoPay is paused",
+                                        message="You paused the UPI AutoPay mandate in your UPI app, so your SIP is paused too. "
+                                                "Resume AutoPay in the UPI app, then resume the SIP here."))
                     await db.commit()
         elif event_name == "token.confirmed":
-            if m.get("status") != "cancelled":
+            if m.get("status") not in ("cancelled", "cancelling"):
                 m["status"] = "active"
                 m["rzp_status"] = "confirmed"
                 await _mandate_put(kind, oid, m)
 
 
 async def _retry_cancelling_sips():
-    """Retry any SIP in 'cancelling' state until Razorpay confirms NPCI mandate revocation."""
+    """Background follow-up of every cancellation the bank has not confirmed yet (SIPs and Gold Scheme mandates), with
+    growing gaps between checks. The token.cancelled webhook normally closes them first; this covers a missed webhook."""
     async with AsyncSessionLocal() as db:
-        sids = (await db.execute(select(SIP.id).where(SIP.status == "cancelling").limit(100))).scalars().all()
+        sids = (await db.execute(select(SIP.id).where(SIP.status == "cancelling").limit(200))).scalars().all()
+        se_rows = (await db.execute(text("SELECT key, value FROM app_settings WHERE key LIKE :k AND value LIKE :v LIMIT 200"),
+                                    {"k": "mandate:se:%", "v": '%"cancelling"%'})).all()
     for sid in sids:
-        async with AsyncSessionLocal() as db:
-            sip = (await db.execute(select(SIP).where(SIP.id == sid, SIP.status == "cancelling"))).scalar_one_or_none()
-            if not sip:
+        try:
+            if not _cancel_retry_due(await _mandate_get("sip", sid)):
                 continue
-            res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
-            if res.get("revoked"):
-                sip.status = "cancelled"
-                sip.last_status = "cancelled"
-                sip.last_error = ""
-                db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip",
-                                    title="SIP Mandate Cancelled",
-                                    message="Your UPI AutoPay mandate cancellation has been confirmed with your bank/UPI app. No future debits will occur."))
+            async with AsyncSessionLocal() as db:
+                sip = (await db.execute(select(SIP).where(SIP.id == sid, SIP.status == "cancelling")
+                                        .with_for_update(skip_locked=True))).scalar_one_or_none()
+                if not sip:
+                    continue
+                res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
+                if res.get("revoked"):
+                    _sip_close(db, sip, "SIP cancelled",
+                               "Your bank has confirmed that the UPI AutoPay mandate is revoked. Your SIP is cancelled and no "
+                               "further debits will be made. Your saved metal remains safe in your vault.")
+                else:
+                    sip.last_error = (res.get("message") or "")[:200]
+                    await _mandate_escalate(db, "sip", sip.id, sip.customer_id, sip.jeweller_id)
                 await db.commit()
+        except Exception as e:
+            logger.warning(f"SIP cancel follow-up failed for {sid}: {type(e).__name__}: {str(e)[:200]}")
+    for key, raw in se_rows:
+        try:
+            m = json.loads(raw or "{}")
+            oid = key.split(":", 2)[2]
+            if m.get("status") != "cancelling" or not m.get("jid") or not _cancel_retry_due(m):
+                continue
+            res = await _mandate_cancel(m["jid"], "se", oid)
+            if not res.get("revoked"):
+                async with AsyncSessionLocal() as db:
+                    en = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == oid))).scalar_one_or_none()
+                    if en:
+                        await _mandate_escalate(db, "se", oid, en.customer_id, m["jid"])
+                        await db.commit()
+        except Exception as e:
+            logger.warning(f"Scheme mandate cancel follow-up failed for {key}: {type(e).__name__}: {str(e)[:200]}")
 
 
 # Since UPI Collect was withdrawn (NPCI, 28 Feb 2026) the only UPI flow on a phone is "intent": Checkout hands the
@@ -9332,10 +9505,13 @@ async def _confirm_autopay(db, ref: str, payment_id: str) -> bool:
             return False
         customer = (await db.execute(select(Customer).where(Customer.id == sip.customer_id))).scalar_one()
         await _mandate_put("sip", sip.id, {"customer": rec["customer"], "token": token, "status": "active" if token else "missing", "jid": rec["jid"]})
+        late = sip.status in ("cancelled", "cancelling")  # paid after the customer cancelled the unfinished setup
         if sip.status == "pending":
             sip.status = "active"
         sip.mandate_ref = (token or payment_id)[:40]
         _, metal, grams = await _sip_debit(db, sip, customer, method="upi_autopay", payment_ref=payment_id)
+        if late:  # the money is credited as metal above; the mandate that came with it is revoked by the cancel follow-up
+            sip.status, sip.last_status, sip.last_error = "cancelling", "cancelling", MSG_CANCEL_SENT
         await db.commit()
         mt5_cover(metal, grams)
     rec["done"] = True
@@ -9370,9 +9546,9 @@ async def _recurring_charge(cfg: dict, c: Customer, m: dict, amount: float, rece
     if m.get("customer") and m.get("token"):
         try:
             tok = await _rzp_call(cfg, "GET", f"/customers/{m['customer']}/tokens/{m['token']}")
-            rzp_st = str(tok.get("recurring_status") or tok.get("status") or "").lower()
-            if rzp_st in ("cancelled", "cancellation_initiated", "paused", "rejected", "expired", "deleted"):
-                raise HTTPException(400, f"UPI AutoPay mandate is {rzp_st} — cannot debit")
+            rzp_st = _token_status(tok)
+            if rzp_st in MANDATE_BLOCKED:
+                raise MandateNotUsable(rzp_st)
         except HTTPException as e:
             if e.status_code == 400:
                 raise

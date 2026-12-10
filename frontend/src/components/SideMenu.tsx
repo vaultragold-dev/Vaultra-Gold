@@ -2,7 +2,7 @@ import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import {
-  BadgeCheck, Bell, Calculator, ChevronDown, ChevronRight, ChevronUp, CircleDot, Gem, HelpCircle, Languages, LockKeyhole, LogIn, MapPin, Moon, Phone, Power, RefreshCw, Ruler, Sun, Users, Vault, X,
+  BadgeCheck, Bell, Calculator, ChevronDown, ChevronRight, ChevronUp, CircleDot, Gem, HelpCircle, Languages, LockKeyhole, LogIn, MapPin, Moon, Phone, Power, RefreshCw, Ruler, Sun, TrendingUp, Users, Vault, X,
 } from "lucide-react-native";
 import React from "react";
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -46,6 +46,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
     { key: "ring-sizer", label: "Ring Sizer", icon: Ruler, to: "/tools/ring-sizer" },
     { key: "bangle-sizer", label: "Bangle Sizer", icon: CircleDot, to: "/tools/bangle-sizer" },
     { key: "rate-calculator", label: "Jewellery Rate Calculator", icon: Calculator, to: "/tools/rate-calculator" },
+    { key: "sip-calculator", label: "SIP Calculator", icon: TrendingUp, to: "/tools/sip-calculator" },
   ];
 
   const accountItems: Item[] = [
