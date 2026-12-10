@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { ChevronRight, Coins, Download, Lock, QrCode, SlidersHorizontal, Store, TrendingUp, Vault as VaultIcon, Wallet, X } from "lucide-react-native";
+import { ChevronRight, Coins, Download, Lock, PackageCheck, QrCode, SlidersHorizontal, Store, TrendingUp, Vault as VaultIcon, Wallet, X } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -15,7 +15,7 @@ import { RedeemGramsSheet } from "@/src/components/RedeemGramsSheet";
 import { useToast } from "@/src/components/Toast";
 import { TxnRow } from "@/src/components/TxnRow";
 import { Button, Chip, ChipRow, Row, Sheet, StatusBadge } from "@/src/components/ui";
-import { dateTime, grams, inr, TENANT_NAME, TXN_LABEL } from "@/src/format";
+import { dateTime, grams, inr, shortDate, TENANT_NAME, TXN_LABEL } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
 import { cardShadow, colors, fonts, radius, themed } from "@/src/theme";
 
@@ -116,6 +116,15 @@ export default function VaultScreen() {
   const u = vault?.user;
   const up = (vault?.unrealized_pnl ?? 0) >= 0;
   const noRate = price?.has_live === false;
+  // Gold and silver are shown side by side. An older server sends no "holdings": fall back to the balances it does send.
+  const h = vault?.holdings;
+  const metals = [
+    { id: "gold", name: "Gold", purity: "24K · 999.9", tone: colors.gold, g: h?.gold.grams ?? u?.gold_grams ?? 0, value: h ? h.gold.value : vault?.current_value },
+    { id: "silver", name: "Silver", purity: "999", tone: colors.silverTone, g: h?.silver.grams ?? u?.silver_grams ?? 0, value: h ? h.silver.value : undefined },
+  ];
+  const totalValue = vault?.total_value ?? vault?.current_value;
+  const red = vault?.redeemed;
+  const times = (n: number) => `${n} ${n === 1 ? "time" : "times"}`;
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -159,15 +168,39 @@ export default function VaultScreen() {
                 </View>
               ) : null}
             </View>
-            <Text style={styles.pGrams} testID="portfolio-grams">
-              {grams(u?.gold_grams)}
+            <Text style={styles.pTotal} testID="portfolio-value" numberOfLines={1} adjustsFontSizeToFit>
+              {noRate ? "Rates paused" : inr(totalValue)}
             </Text>
-            <Text style={styles.pValue} testID="portfolio-value">
-              {noRate ? "Rates paused" : inr(vault?.current_value)} <Text style={styles.pValueSub}>{noRate ? "value shown when live rates return" : "current value"}</Text>
-            </Text>
-            {(u?.silver_grams ?? 0) > 0 ? (
-              <Text style={[styles.pValueSub, { color: colors.onSurfaceTertiary, marginTop: 4 }]} testID="portfolio-silver">Silver in vault: {grams(u?.silver_grams)}</Text>
-            ) : null}
+            <Text style={styles.pValueSub}>{noRate ? "Value is shown when live rates return" : h ? "Total value today · gold + silver" : "Current value"}</Text>
+
+            {/* One tile per metal. Tapping a tile shows only that metal in the passbook below. */}
+            <View style={styles.metalRow}>
+              {metals.map((m) => {
+                const on = metalF === m.id;
+                return (
+                  <Pressable
+                    key={m.id}
+                    onPress={() => setMetalF(on ? "all" : m.id)}
+                    style={({ pressed }) => [styles.metalTile, on && styles.metalTileOn, pressed && { opacity: 0.85 }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${m.name} in vault ${grams(m.g)}. ${on ? "Showing only this metal below" : "Tap to see its entries"}`}
+                    testID={`holding-${m.id}`}
+                  >
+                    <View style={styles.metalHead}>
+                      <View style={[styles.metalDot, { backgroundColor: m.tone }]} />
+                      <Text style={styles.metalName}>{m.name}</Text>
+                      <Text style={styles.metalPurity}>{m.purity}</Text>
+                    </View>
+                    <Text style={[styles.metalGrams, m.id === "gold" && { color: colors.goldBright }]} numberOfLines={1} adjustsFontSizeToFit testID={m.id === "gold" ? "portfolio-grams" : "portfolio-silver"}>
+                      {grams(m.g)}
+                    </Text>
+                    <Text style={styles.metalValue} numberOfLines={1}>
+                      {noRate || m.value === undefined ? "in vault" : `${inr(m.value)} today`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
             <View style={styles.pStats}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.pStatLabel}>Avg. buy price</Text>
@@ -205,6 +238,40 @@ export default function VaultScreen() {
         </LiquidGlass>
 
         <View>
+          {red ? (
+            <View style={styles.redCard} testID="redeemed-card">
+              <View style={styles.redHead}>
+                <PackageCheck size={16} color={colors.gold} strokeWidth={1.8} />
+                <Text style={styles.pLabel}>REDEEMED SO FAR</Text>
+                {red.count > 0 ? (
+                  <Pressable onPress={() => { setMetalF("all"); setFilter("redemption"); }} hitSlop={8} style={styles.redLink} testID="redeemed-view-all">
+                    <Text style={styles.clearText}>View entries</Text>
+                    <ChevronRight size={14} color={colors.goldBright} />
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={styles.redRow}>
+                {metals.map((m, i) => {
+                  const x = h?.[m.id as "gold" | "silver"];
+                  return (
+                    <View key={m.id} style={[styles.redCol, i > 0 && styles.redColDivider]} testID={`redeemed-${m.id}`}>
+                      <View style={styles.metalHead}>
+                        <View style={[styles.metalDot, { backgroundColor: m.tone }]} />
+                        <Text style={styles.metalName}>{m.name}</Text>
+                      </View>
+                      <Text style={styles.redGrams} numberOfLines={1} adjustsFontSizeToFit>{grams(x?.redeemed_grams)}</Text>
+                      <Text style={styles.metalValue}>{x?.redeemed_count ? `Collected ${times(x.redeemed_count)}` : "Nothing redeemed yet"}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+              {red.last_at || red.pending_grams > 0 ? (
+                <Text style={styles.redFoot} testID="redeemed-foot">
+                  {[red.last_at ? `Last collected on ${shortDate(red.last_at)}` : "", red.pending_grams > 0 ? `${grams(red.pending_grams)} waiting at the store` : ""].filter(Boolean).join("  ·  ")}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
           <GoalsSection />
           {(vault?.pending_pickups || []).map((p) => (
             <View key={p.id} style={styles.pickup} testID={`pending-pickup-${p.id}`}>
@@ -392,8 +459,24 @@ const styles = themed(() => ({
   pLabel: { fontFamily: fonts.bold, fontSize: 10, color: colors.muted, letterSpacing: 1.5 },
   walletPill: { marginLeft: "auto", backgroundColor: colors.layer3Fill, borderWidth: 1, borderColor: colors.layer3Border, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 },
   walletPillText: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.ink },
-  pGrams: { fontFamily: fonts.displayBold, fontSize: 40, color: colors.goldBright, letterSpacing: -0.4, marginTop: 8 },
-  pValue: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.ink, marginTop: 2 },
+  pTotal: { fontFamily: fonts.displayBold, fontSize: 34, color: colors.ink, letterSpacing: -0.4, marginTop: 8 },
+  metalRow: { flexDirection: "row", gap: 10, marginTop: 14 },
+  metalTile: { flex: 1, padding: 12, borderRadius: 16, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
+  metalTileOn: { borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },
+  metalHead: { flexDirection: "row", alignItems: "center", gap: 6 },
+  metalDot: { width: 9, height: 9, borderRadius: 5 },
+  metalName: { fontFamily: fonts.bold, fontSize: 12, color: colors.ink, letterSpacing: 0.3 },
+  metalPurity: { marginLeft: "auto", fontFamily: fonts.medium, fontSize: 10, color: colors.muted },
+  metalGrams: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.ink, letterSpacing: -0.2, marginTop: 8 },
+  metalValue: { fontFamily: fonts.regular, fontSize: 11.5, color: colors.muted, marginTop: 2 },
+  redCard: { marginHorizontal: 16, marginBottom: 4, padding: 16, borderRadius: 22, borderWidth: 1, borderColor: colors.layer2Border, backgroundColor: colors.layer2FillB },
+  redHead: { flexDirection: "row", alignItems: "center", gap: 6 },
+  redLink: { marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 2 },
+  redRow: { flexDirection: "row", marginTop: 12 },
+  redCol: { flex: 1 },
+  redColDivider: { paddingLeft: 14, marginLeft: 14, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.divider },
+  redGrams: { fontFamily: fonts.displayBold, fontSize: 20, color: colors.ink, letterSpacing: -0.2, marginTop: 6 },
+  redFoot: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider },
   pValueSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
   pStats: { flexDirection: "row", marginTop: 16, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider },
   pStatLabel: { fontFamily: fonts.medium, fontSize: 11, color: colors.muted },

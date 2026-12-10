@@ -46,6 +46,20 @@ export type SilverPrice = { buy: number; sell: number; change: number; change_pc
 
 export type Price = { buy: number; sell: number; change: number; change_pct: number; direction: "up" | "down"; updated_at: string; live?: boolean; offline?: boolean; has_live?: boolean; rates_hidden?: boolean; booking_enabled?: boolean; min_investment?: number; max_investment?: number; daily_limit?: number; kyc_required_to_buy?: boolean; source?: string; silver?: SilverPrice; karats?: Record<"24K" | "22K" | "18K", number> };
 
+/** One metal in the vault: what is there now, what it is worth, and what has been taken out so far. */
+export type MetalHolding = {
+  grams: number;
+  buy_rate: number;
+  sell_rate: number;
+  value: number;
+  /** collected at the store (completed redemptions) */
+  redeemed_grams: number;
+  redeemed_count: number;
+  /** redemption requested, not collected yet */
+  pending_grams: number;
+  last_redeemed_at: string | null;
+};
+
 export type Vault = {
   user: User;
   buy_rate: number;
@@ -53,6 +67,10 @@ export type Vault = {
   current_value: number;
   unrealized_pnl: number;
   unrealized_pct: number;
+  /** Missing on an older server: the screen then falls back to user.gold_grams / user.silver_grams. */
+  holdings?: { gold: MetalHolding; silver: MetalHolding };
+  total_value?: number;
+  redeemed?: { gold_grams: number; silver_grams: number; count: number; pending_grams: number; last_at: string | null };
   pending_pickups: any[];
   /** Open redeem pass, without its code (the code is shown only after the MPIN). */
   active_pass?: { id: string; ref: string; item: string; grams: number; metal: string; expires_at: string } | null;

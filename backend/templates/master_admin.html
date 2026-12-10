@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vaultra · Master Console</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
-<script src="/api/admin/assets/panel.js?v=20261210c"></script>
+<script src="/api/admin/assets/panel.js?v=20261210d"></script>
 <script src="/api/admin/assets/panel_ext.js?v=20261207a"></script>
 </head>
 <body class="lux">
@@ -22,7 +22,7 @@ const S = { tab: localStorage.getItem('mp_tab') || 'overview', me: JSON.parse(lo
 // A login with customer details hidden (role "no_customers"). The server enforces it; this only tidies the screen.
 const noCust = () => !!(S.me && S.me.hide_customers);
 </script>
-<script src="/api/admin/assets/master_ext.js?v=20261210c"></script>
+<script src="/api/admin/assets/master_ext.js?v=20261210d"></script>
 <script src="/api/admin/assets/app_studio.js?v=20261207a"></script>
 <script>
 const NAV_ALL = [
@@ -525,7 +525,7 @@ function vTransactions() {
       ${kpi('Silver volume', g4(totSilver), '999 silver', 'coin', 'gray')}
     </div>
     <div class="card"><div class="table-wrap"><table><thead><tr><th>When</th><th>Invoice</th><th>Customer</th><th>Store</th><th>Type</th><th>Metal</th><th class="r">Grams</th><th class="r">Total</th><th>Status</th></tr></thead><tbody>
-    ${S.txns.length ? S.txns.map((t) => `<tr><td>${dt(t.created_at)}</td><td><code>${esc(t.invoice_no)}</code></td><td><b>${esc(t.customer_name || '—')}</b>${t.customer_phone ? `<div class="sub">${phoneFmt(t.customer_phone)}</div>` : ''}</td><td>${esc(jname(t.jeweller_id))}</td><td>${esc(TL[t.type] || t.type)}</td><td>${metalTag(t.metal === 'silver' || t.type === 'buy_silver' ? 'silver' : 'gold')}</td><td class="r num">${g4(t.grams)}</td><td class="r num"><b>${inr(t.total)}</b></td><td>${statusBadge(t.status)}</td></tr>`).join('') : emptyRow(9, 'No transactions match these filters')}
+    ${S.txns.length ? S.txns.map((t) => `<tr><td>${dt(t.created_at)}</td><td><code>${esc(t.invoice_no)}</code></td><td><b>${esc(t.customer_name || '—')}</b>${t.customer_phone ? `<div class="sub">${phoneFmt(t.customer_phone)}</div>` : ''}</td><td>${esc(jname(t.jeweller_id))}</td><td>${esc(TL[t.type] || t.type)}</td><td>${metalTag(t.metal === 'silver' || t.type === 'buy_silver' ? 'silver' : 'gold')}</td><td class="r num">${g4(t.grams)}</td><td class="r num">${orderTotal(t)}</td><td>${statusBadge(t.status)}</td></tr>`).join('') : emptyRow(9, 'No transactions match these filters')}
     </tbody></table></div></div>`;
 }
 let cT;

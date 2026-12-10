@@ -112,6 +112,15 @@ function makeApi(tokenKey) {
   };
 }
 
+// A redemption's "total" is only what the customer pays at the counter (making charges), so ₹0.00 is normal there and
+// reads like a mistake. For a redemption show what the metal was worth, and say what was paid.
+function orderTotal(x) {
+  if (!(x.side === 'redeem' || x.type === 'redemption')) return `<b>${inr(x.total)}</b>`;
+  const worth = Number(x.amount) || 0, paid = Number(x.total) || 0;
+  const making = paid > 0 && Math.abs(paid - worth) > 0.01;  // an old counter redemption stored the metal value as its total
+  return `<b>${inr(worth)}</b><div class="sub">metal value${making ? ` · ${inr(paid)} making paid` : ' · nothing to pay'}</div>`;
+}
+
 function toast(msg, isErr) {
   document.querySelectorAll('.toast').forEach((t) => t.remove());
   const el = document.createElement('div');

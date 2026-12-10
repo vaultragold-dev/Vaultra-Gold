@@ -2362,9 +2362,42 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
     value = r2(cu["gold_grams"] * sell)
     pnl = r2(value - cu["invested"])
     pnl_pct = r2(pnl / cu["invested"] * 100) if cu["invested"] > 0 else 0
+    # Gold and silver side by side, and what has been taken out of the vault so far. "Redeemed" = collected at the
+    # store (completed); a redemption still waiting at the counter is "pending"; reversed and failed ones do not count.
+    s_buy, s_sell = silver_rate(customer.jeweller_id)
+    red = {m: {"grams": 0.0, "count": 0, "pending_grams": 0.0, "last_at": None} for m in ("gold", "silver")}
+    rows = (await db.execute(select(Transaction.metal, Transaction.status, func.count(), func.coalesce(func.sum(Transaction.grams), 0),
+                                    func.max(Transaction.created_at))
+                             .where(Transaction.customer_id == customer.id, Transaction.type == "redemption",
+                                    Transaction.status.in_(("completed", "processing")))
+                             .group_by(Transaction.metal, Transaction.status))).all()
+    for metal, status, n, g, last in rows:
+        x = red["silver" if metal == "silver" else "gold"]
+        if status == "completed":
+            x["grams"] += g or 0
+            x["count"] += n or 0
+            if last and (x["last_at"] is None or last > x["last_at"]):
+                x["last_at"] = last
+        else:
+            x["pending_grams"] += g or 0
+    lasts = [x["last_at"] for x in red.values() if x["last_at"]]
+
+    def _holding(metal, have, rate_buy, rate_sell):
+        x = red[metal]
+        return {"grams": r4(have), "buy_rate": rate_buy, "sell_rate": rate_sell, "value": r2(have * rate_sell),
+                "redeemed_grams": r4(x["grams"]), "redeemed_count": x["count"], "pending_grams": r4(x["pending_grams"]),
+                "last_redeemed_at": x["last_at"].isoformat() if x["last_at"] else None}
+
+    holdings = {"gold": _holding("gold", cu["gold_grams"], buy, sell), "silver": _holding("silver", cu["silver_grams"], s_buy, s_sell)}
     return {
         "user": cu, "buy_rate": buy, "sell_rate": sell,
         "current_value": value, "unrealized_pnl": pnl, "unrealized_pct": pnl_pct,
+        "holdings": holdings,
+        "total_value": r2(holdings["gold"]["value"] + holdings["silver"]["value"]),
+        "redeemed": {"gold_grams": holdings["gold"]["redeemed_grams"], "silver_grams": holdings["silver"]["redeemed_grams"],
+                     "count": red["gold"]["count"] + red["silver"]["count"],
+                     "pending_grams": r4(red["gold"]["pending_grams"] + red["silver"]["pending_grams"]),
+                     "last_at": max(lasts).isoformat() if lasts else None},
         "pending_pickups": pending,
         "active_pass": _pass_out(ap) if ap else None,
     }

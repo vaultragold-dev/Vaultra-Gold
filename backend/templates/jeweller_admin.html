@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shop Panel</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
-<script src="/api/admin/assets/panel.js?v=20261207a"></script>
+<script src="/api/admin/assets/panel.js?v=20261210d"></script>
 <script src="/api/admin/assets/panel_ext.js?v=20261210b"></script>
 <script src="/api/admin/assets/panel_v4.js?v=20261207a"></script>
 </head>
@@ -244,7 +244,7 @@ function vDashboard() {
     <div class="table-wrap"><table><thead><tr><th>When</th><th>Customer</th><th>Type</th><th>Metal</th><th class="r">Quantity</th><th class="r">Amount</th><th>Status</th></tr></thead><tbody>
     ${d.recent.length ? d.recent.map((o) => `<tr><td>${dt(o.created_at)}</td><td><b>${esc(o.customer_name)}</b><div class="sub">${phoneFmt(o.phone)}</div></td>
       <td>${o.side === 'buy' ? `<span class="badge green plain">${o.type === 'sip' ? 'SIP' : 'Buy'}</span>` : '<span class="badge amber plain">Redeem</span>'}</td><td>${metalTag(o.metal)}</td>
-      <td class="r num">${g4(o.grams)}</td><td class="r num"><b>${inr(o.total)}</b></td><td>${statusBadge(o.status)}</td></tr>`).join('') : emptyRow(7, 'No orders yet')}
+      <td class="r num">${g4(o.grams)}</td><td class="r num">${orderTotal(o)}</td><td>${statusBadge(o.status)}</td></tr>`).join('') : emptyRow(7, 'No orders yet')}
     </tbody></table></div></div>`;
 }
 
@@ -328,7 +328,7 @@ function renderOrderRows(orders) {
   return orders.map((x) => `<tr><td>${dt(x.created_at)}<div class="sub">${esc(x.invoice_no)}</div></td>
     <td><b>${esc(x.customer_name)}</b><div class="sub">${phoneFmt(x.phone)}</div></td>
     <td>${x.side === 'buy' ? `<span class="badge green plain">${x.type === 'sip' ? 'SIP buy' : 'Buy'}</span>` : '<span class="badge amber plain">Redeem</span>'}</td>
-    <td>${metalTag(x.metal)}</td><td class="r num">${g4(x.grams)}</td><td class="r num">${inr(x.rate)}</td><td class="r num"><b>${inr(x.total)}</b></td>
+    <td>${metalTag(x.metal)}</td><td class="r num">${g4(x.grams)}</td><td class="r num">${inr(x.rate)}</td><td class="r num">${orderTotal(x)}</td>
     <td>${statusBadge(x.status)}</td><td class="r" style="white-space:nowrap">${x.side === 'buy' && x.status === 'completed' && ['buy', 'buy_silver', 'sip'].includes(x.type) ? `<button class="btn sm" onclick="jDownload('/jeweller/v3/orders/${x.id}/invoice.pdf','Invoice.pdf',this)" title="Download GST invoice PDF" data-inv-pdf="${x.id}">⬇ PDF</button> ` : ''}<button class="btn sm" onclick="viewBill('${x.id}')" data-bill="${x.id}">${icon('invoice')} View bill</button></td></tr>`).join('');
 }
 async function loadOrders() {

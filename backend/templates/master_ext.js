@@ -111,7 +111,7 @@ function vMOrders() {
   const o = S.morders; if (!o) return head + loading;
   return head + `<div class="card"><div class="table-wrap"><table><thead><tr><th>When</th><th>Customer</th><th>Shop</th><th>Type</th><th>Metal</th><th class="r">Qty</th><th class="r">Total</th><th>Status</th><th></th></tr></thead><tbody>
     ${o.length ? o.map((x) => `<tr><td>${dt(x.created_at)}<div class="sub">${esc(x.invoice_no)}</div></td><td><b>${esc(x.customer_name)}</b><div class="sub">${phoneFmt(x.phone)}</div></td><td>${esc(x.shop)}</td>
-      <td>${x.side === 'buy' ? '<span class="badge green plain">Buy</span>' : '<span class="badge amber plain">Redeem</span>'}</td><td>${metalTag(x.metal)}</td><td class="r num">${g4(x.grams)}</td><td class="r num"><b>${inr(x.total)}</b></td><td>${statusBadge(x.status)}</td>
+      <td>${x.side === 'buy' ? '<span class="badge green plain">Buy</span>' : '<span class="badge amber plain">Redeem</span>'}</td><td>${metalTag(x.metal)}</td><td class="r num">${g4(x.grams)}</td><td class="r num">${orderTotal(x)}</td><td>${statusBadge(x.status)}</td>
       <td class="r">${noCust() ? '' : `<button class="btn sm" onclick="mBill('${x.id}')">${icon('invoice')} Bill</button>`}</td></tr>`).join('') : emptyRow(9, 'No orders')}</tbody></table></div></div>`;
 }
 async function mBill(id) { try { const b = await api(`/master/v3/orders/${id}/bill`); const o = b.order, c = b.customer, isR = o.side === 'redeem';

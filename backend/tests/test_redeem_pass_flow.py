@@ -310,6 +310,38 @@ def test_silver_pass_debits_silver_only():
     run(scenario)
 
 
+def test_vault_shows_gold_silver_and_what_was_redeemed_separately():
+    async def scenario(w):
+        async def vault():
+            return await w.call(server.vault, customer=await w.one(Customer, id="c1"))
+
+        v = await vault()
+        assert (v["holdings"]["gold"]["grams"], v["holdings"]["silver"]["grams"]) == (10.0, 50.0)
+        assert v["redeemed"] == {"gold_grams": 0, "silver_grams": 0, "count": 0, "pending_grams": 0, "last_at": None}
+        assert v["total_value"] == round(v["holdings"]["gold"]["value"] + v["holdings"]["silver"]["value"], 2) > v["current_value"] > 0
+        await w.set_pin()
+        for metal, g in (("gold", 2), ("silver", 20), ("gold", 1.5)):
+            p = await w.new_pass(metal=metal, grams=g)
+            assert (await vault())["redeemed"]["count"] in (0, 1, 2)  # an open pass takes nothing and counts for nothing
+            await w.call(server.pass_confirm, p["id"], server.PassCode(code=p["code"]), jeweller=w.shop)
+        v = await vault()
+        gold, silver = v["holdings"]["gold"], v["holdings"]["silver"]
+        assert (gold["grams"], gold["redeemed_grams"], gold["redeemed_count"]) == (6.5, 3.5, 2)
+        assert (silver["grams"], silver["redeemed_grams"], silver["redeemed_count"]) == (30.0, 20.0, 1)
+        assert gold["last_redeemed_at"] and silver["last_redeemed_at"]
+        assert v["redeemed"]["gold_grams"] == 3.5 and v["redeemed"]["silver_grams"] == 20.0 and v["redeemed"]["count"] == 3 and v["redeemed"]["last_at"]
+        # a reversed redemption is not "redeemed"; one still waiting at the counter is "pending"
+        async with w.S() as db:
+            ts = (await db.execute(select(Transaction).where(Transaction.type == "redemption", Transaction.metal == "gold"))).scalars().all()
+            ts[0].status, ts[1].status = "reversed", "processing"
+            await db.commit()
+        v = await vault()
+        assert v["holdings"]["gold"]["redeemed_grams"] == 0 and v["holdings"]["gold"]["redeemed_count"] == 0
+        assert v["holdings"]["gold"]["pending_grams"] in (2.0, 1.5) and v["redeemed"]["count"] == 1 and v["redeemed"]["silver_grams"] == 20.0
+
+    run(scenario)
+
+
 def test_another_shop_cannot_see_or_use_the_pass():
     async def scenario(w):
         await w.set_pin()
