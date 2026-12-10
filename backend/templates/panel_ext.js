@@ -686,20 +686,20 @@ async function billEmail(id, current) {
   try { const r = await api(`/jeweller/v3/orders/${id}/invoice/email`, { method: 'POST', body: { to: to.trim() } }); toast(r.message); const el = $('#bill-mail-state'); if (el) el.textContent = `E-mailed to ${r.invoice_email.to} · ${dt(r.invoice_email.at)}`; } catch (e) { toast(e.message, true); }
 }
 
-/* ── Push Notifications (shop): connect the shop's own Firebase project ── */
+/* ── Push Notifications (shop): Android through the shop's own Firebase project, iPhone through the shop's own Apple key ── */
 async function loadPush() { try { S.push = await api('/jeweller/v3/push'); } catch (e) { toast(e.message, true); } if (S.tab === 'push') render(); }
 function vPush() {
-  const head = `<div class="page-head"><div><h2>Push Notifications</h2><p>Messages and alerts pop up on your customers' phones, sent from your own Firebase project under your app's name.</p></div></div>`;
+  const head = `<div class="page-head"><div><h2>Push Notifications</h2><p>Messages and alerts pop up on your customers' phones under your app's name. Android phones use your own Firebase project; iPhones use your own Apple key (set up further down this page).</p></div></div>`;
   const p = S.push; if (!p) return head + loading;
   const step = (n, t, body) => `<div class="card pad section"><div style="display:flex;gap:12px;align-items:flex-start"><div style="min-width:28px;height:28px;border-radius:14px;background:var(--ink,#111);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">${n}</div><div style="flex:1;min-width:0"><h3 style="margin:2px 0 8px">${t}</h3>${body}</div></div></div>`;
   const pkg = `<code style="user-select:all">${esc(p.package_name)}</code> <button class="btn sm" onclick="copyText('${esc(p.package_name)}')">${icon('copy')} Copy</button>`;
   const status = p.connected
     ? `<div class="card pad section" data-testid="push-status"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
         <div><h3 class="card-t" style="margin:0">${p.enabled ? '<span class="badge green">Connected</span>' : '<span class="badge amber">Connected · switched off</span>'} Firebase project <code>${esc(p.project_id)}</code></h3>
-          <div class="sub" style="margin-top:6px">${p.devices} phone${p.devices === 1 ? '' : 's'} ready to receive notifications${p.devices ? '' : ' — phones appear here after customers install an app version built after connecting'}</div>
+          <div class="sub" style="margin-top:6px">${p.devices} Android phone${p.devices === 1 ? '' : 's'} ready to receive notifications${p.devices ? '' : ' — phones appear here after customers install an app version built after connecting'}</div>
           ${p.last_error ? `<div class="sub" style="margin-top:6px;color:#B91C1C">Last problem: ${esc(p.last_error)}</div>` : ''}</div>
         <div style="display:flex;gap:8px"><button class="btn sm" onclick="pushToggle(${p.enabled ? 'false' : 'true'})">${p.enabled ? 'Switch off' : 'Switch on'}</button><button class="btn sm danger" onclick="pushDisconnect()">Disconnect</button></div></div></div>`
-    : `<div class="card pad section" data-testid="push-status"><h3 class="card-t" style="margin:0"><span class="badge red">Not connected</span> Customers see messages only when they open the app</h3>
+    : `<div class="card pad section" data-testid="push-status"><h3 class="card-t" style="margin:0"><span class="badge red">Android not connected</span> Android customers see messages only when they open the app</h3>
         <div class="sub" style="margin-top:6px">Connect your own free Firebase project below (about 10 minutes, one time) to send notifications to their phones.</div></div>`;
   return head + status
     + step(1, 'Create your Firebase project', `<p class="sub" style="margin-top:0">Sign in with your shop's Google account and create a project (it is free). Google Analytics is not needed.</p><a class="btn primary" href="https://console.firebase.google.com/" target="_blank" rel="noopener">Open Firebase Console ↗</a>`)
@@ -711,8 +711,48 @@ function vPush() {
       <button class="btn primary" id="push-save" style="margin-top:12px" onclick="pushSave()">${p.connected ? 'Save changes' : 'Connect Firebase'}</button>
       <div class="sub" style="margin-top:8px">We check the key with Google before saving it.</div>`)
     + step(5, 'Get a new app build', `<p class="sub" style="margin-top:0">Notifications work in app versions built <b>after</b> you connect. Ask the platform team for a new build of your app and publish it. Customers who update the app and allow notifications will then receive them.</p>`)
-    + step(6, 'Send a test', `<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" id="push_test" placeholder="10-digit mobile number logged in on the phone" maxlength="10" data-fmt="phone" style="max-width:320px"><button class="btn" onclick="pushTest()" ${p.connected && p.enabled ? '' : 'disabled'}>Send test notification</button></div>
-      <div class="sub" style="margin-top:6px">Use a number that is logged in to the new app version on a phone with notifications allowed.</div>`);
+    + step(6, 'Send a test', `<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" id="push_test" placeholder="10-digit mobile number logged in on the phone" maxlength="10" data-fmt="phone" style="max-width:320px"><button class="btn" onclick="pushTest()" ${(p.connected && p.enabled) || (p.ios && p.ios.connected && p.ios.enabled) ? '' : 'disabled'}>Send test notification</button></div>
+      <div class="sub" style="margin-top:6px">Use a number that is logged in to the new app version on a phone with notifications allowed. The test goes to that customer's Android phones and iPhones.</div>`)
+    + vPushIos(p, step);
+}
+/* iPhone: the shop's own APNs Auth Key (.p8). No Firebase is needed for iPhones. */
+function vPushIos(p, step) {
+  const i = p.ios || {};
+  const bid = `<code style="user-select:all">${esc(i.bundle_id || p.package_name)}</code>`;
+  const status = i.connected
+    ? `<div class="card pad section" data-testid="push-ios-status"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
+        <div><h3 class="card-t" style="margin:0">${i.enabled ? '<span class="badge green">iPhone connected</span>' : '<span class="badge amber">iPhone connected · switched off</span>'} Apple key <code>${esc(i.key_id)}</code> · team <code>${esc(i.team_id)}</code></h3>
+          <div class="sub" style="margin-top:6px">${i.devices} iPhone${i.devices === 1 ? '' : 's'} ready to receive notifications${i.devices ? '' : ' — iPhones appear here after customers install an iOS app version built after connecting'}</div>
+          ${i.last_error ? `<div class="sub" style="margin-top:6px;color:#B91C1C">Last problem: ${esc(i.last_error)}</div>` : ''}</div>
+        <div style="display:flex;gap:8px"><button class="btn sm" onclick="pushIosToggle(${i.enabled ? 'false' : 'true'})">${i.enabled ? 'Switch off' : 'Switch on'}</button><button class="btn sm danger" onclick="pushIosDisconnect()">Disconnect</button></div></div></div>`
+    : `<div class="card pad section" data-testid="push-ios-status"><h3 class="card-t" style="margin:0"><span class="badge red">iPhone not connected</span> iPhone customers see messages only when they open the app</h3>
+        <div class="sub" style="margin-top:6px">Needed only if you publish an iPhone app. Connect your Apple key below (about 5 minutes, one time). Firebase is not used for iPhones.</div></div>`;
+  return `<div class="page-head" style="margin-top:28px"><div><h2>iPhone notifications</h2><p>Sent straight to Apple with your own Apple Developer account's key, for the app <b>${esc(i.bundle_id || p.package_name)}</b>.</p></div></div>` + status
+    + step('A', 'Create an APNs key in your Apple Developer account', `<ol class="sub" style="margin:0;padding-left:18px;line-height:1.8"><li>Open <b>developer.apple.com → Account → Certificates, Identifiers &amp; Profiles → Keys</b> and click <b>+</b></li><li>Give it a name, tick <b>Apple Push Notifications service (APNs)</b> and continue (if Apple asks: environment <b>Sandbox &amp; Production</b>, key restriction <b>Team Scoped</b>)</li><li>Click <b>Register</b>, then <b>Download</b>. You get a file named <code>AuthKey_XXXXXXXXXX.p8</code>. Apple lets you download it <b>only once</b>, so keep it safe and private</li><li>Note the <b>Key ID</b> shown on that page (10 characters)</li></ol>
+        <a class="btn primary" style="margin-top:10px" href="https://developer.apple.com/account/resources/authkeys/list" target="_blank" rel="noopener">Open Apple Developer Keys ↗</a>
+        <div class="sub" style="margin-top:8px">One key works for every app in your Apple Developer account. Your app's Bundle ID is ${bid}.</div>`)
+    + step('B', 'Find your Team ID', `<p class="sub" style="margin:0">In <b>developer.apple.com → Account → Membership details</b> copy the <b>Team ID</b> (10 characters).</p>`)
+    + step('C', 'Upload the key', `<div class="grid g2">
+        <div class="field"><label>APNs key file (.p8) ${i.connected ? '<span class="sub">(saved — choose a file only to replace it)</span>' : ''}</label><input class="input" type="file" id="push_p8" accept=".p8,.txt,text/plain,application/x-pem-file" style="padding-top:8px"></div>
+        <div class="field"><label>Key ID</label><input class="input" id="push_kid" maxlength="10" placeholder="ABC123DEFG" value="${esc(i.key_id || '')}" autocomplete="off" style="text-transform:uppercase"></div>
+        <div class="field"><label>Team ID</label><input class="input" id="push_tid" maxlength="10" placeholder="1A2B3C4D5E" value="${esc(i.team_id || '')}" autocomplete="off" style="text-transform:uppercase"></div></div>
+      <button class="btn primary" id="push-ios-save" style="margin-top:12px" onclick="pushIosSave()">${i.connected ? 'Replace key' : 'Connect Apple key'}</button>
+      <div class="sub" style="margin-top:8px">We check the key with Apple before saving it. It is stored encrypted.</div>`)
+    + step('D', 'Get a new iPhone app build', `<p class="sub" style="margin-top:0">iPhone notifications work in iOS app versions built <b>after</b> you connect. Ask the platform team for a new iOS build and publish it (TestFlight or App Store). Customers who update and tap <b>Allow</b> will then receive notifications. Use <b>Send a test</b> above to try it.</p>`);
+}
+async function pushIosSave() {
+  const p8 = await readFileText('push_p8');
+  const key_id = ($('#push_kid').value || '').trim().toUpperCase(), team_id = ($('#push_tid').value || '').trim().toUpperCase();
+  if (!p8) return toast('Choose the .p8 key file first', true);
+  if (!/^[A-Z0-9]{10}$/.test(key_id) || !/^[A-Z0-9]{10}$/.test(team_id)) return toast('Key ID and Team ID are 10 letters / digits each', true);
+  const b = $('#push-ios-save'); b.disabled = true; b.textContent = 'Checking with Apple…';
+  try { S.push = await api('/jeweller/v3/push/ios', { method: 'PUT', body: { p8, key_id, team_id, enabled: true } }); toast('Apple key connected'); render(); }
+  catch (e) { toast(e.message, true); b.disabled = false; b.textContent = S.push?.ios?.connected ? 'Replace key' : 'Connect Apple key'; }
+}
+async function pushIosToggle(on) { try { S.push = await api('/jeweller/v3/push/ios', { method: 'PUT', body: { enabled: on } }); toast(on ? 'iPhone push switched on' : 'iPhone push switched off'); render(); } catch (e) { toast(e.message, true); } }
+async function pushIosDisconnect() {
+  if (!confirm('Disconnect the Apple key? iPhone customers will stop getting notifications.')) return;
+  try { S.push = await api('/jeweller/v3/push/ios/disconnect', { method: 'POST' }); toast('Apple key disconnected'); render(); } catch (e) { toast(e.message, true); }
 }
 const readFileText = (id) => new Promise((res) => { const f = $('#' + id)?.files?.[0]; if (!f) return res(''); const r = new FileReader(); r.onload = () => res(String(r.result || '')); r.onerror = () => res(''); r.readAsText(f); });
 async function pushSave() {

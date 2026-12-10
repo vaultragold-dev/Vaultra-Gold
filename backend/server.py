@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, asc, text, case
+from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, asc, text, case, bindparam
 from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
@@ -21,6 +21,7 @@ import white_label as wl
 import kyc_cashfree as ks
 import invoicing as inv
 import push_fcm as push
+import push_apns as apns
 import store_signing as ss
 import policies as pol
 import bcrypt, jwt
@@ -1793,6 +1794,7 @@ async def delete_me(
         )
 
     await db.execute(delete(PushDevice).where(PushDevice.customer_id == customer.id))
+    await db.execute(text("DELETE FROM app_settings WHERE key = :k"), {"k": f"notifpref:{customer.id}"})
     sips_result = await db.execute(select(SIP).where(SIP.customer_id == customer.id, SIP.status == "active"))
     for s in sips_result.scalars().all():
         s.status = "cancelled"
@@ -6243,13 +6245,30 @@ async def _push_sa(jid: str) -> Optional[dict]:
         return None
 
 
+async def _apns_cfg(jid: str) -> Optional[dict]:
+    """The shop's APNs Auth Key (iPhone push) when it is connected and switched on, or None."""
+    r = await _json_setting(f"apns:{jid}")
+    if not r.get("enabled") or not r.get("key_enc"):
+        return None
+    key = _dec(r["key_enc"])
+    return {"key": key, "key_id": r.get("key_id", ""), "team_id": r.get("team_id", "")} if key else None
+
+
 async def _push_public(j, db) -> dict:
     r = await _json_setting(f"push:{j.id}")
-    devices = (await db.execute(select(func.count()).select_from(PushDevice).where(PushDevice.jeweller_id == j.id))).scalar() or 0
+    a = await _json_setting(f"apns:{j.id}")
+    rows = (await db.execute(select(PushDevice.platform, func.count()).where(PushDevice.jeweller_id == j.id).group_by(PushDevice.platform))).all()
+    n = {}
+    for platform, count in rows:
+        k = "ios" if platform == "ios" else "android"
+        n[k] = n.get(k, 0) + (count or 0)
     return {"connected": bool(r.get("sa_enc")), "enabled": bool(r.get("enabled")), "project_id": r.get("project_id", ""),
             "client_email": r.get("client_email", ""), "has_google_services": bool(r.get("google_services")),
             "package_name": _app_package(j), "verified_at": r.get("verified_at"), "connected_at": r.get("connected_at"),
-            "last_error": r.get("last_error", ""), "devices": devices}
+            "last_error": r.get("last_error", ""), "devices": n.get("android", 0),
+            "ios": {"connected": bool(a.get("key_enc")), "enabled": bool(a.get("enabled")), "key_id": a.get("key_id", ""),
+                    "team_id": a.get("team_id", ""), "bundle_id": _app_package(j), "verified_at": a.get("verified_at"),
+                    "connected_at": a.get("connected_at"), "last_error": a.get("last_error", ""), "devices": n.get("ios", 0)}}
 
 
 @api.get("/jeweller/v3/push")
@@ -6297,8 +6316,46 @@ async def jp_push_save(body: PushConfigBody, jeweller: Jeweller = Depends(get_cu
 @api.post("/jeweller/v3/push/disconnect")
 async def jp_push_disconnect(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
     await _setting(f"push:{jeweller.id}", json.dumps({}))
-    await db.execute(delete(PushDevice).where(PushDevice.jeweller_id == jeweller.id))
+    await db.execute(delete(PushDevice).where(PushDevice.jeweller_id == jeweller.id, PushDevice.platform != "ios"))
     await audit(db, "jeweller", jeweller, "push.disconnected", jeweller.id, {}, jeweller.id)
+    await db.commit()
+    return await _push_public(jeweller, db)
+
+
+class PushIosBody(BaseModel):
+    p8: str = Field(default="", max_length=6000)  # the APNs Auth Key file (AuthKey_XXXXXXXXXX.p8); empty = keep the saved key
+    key_id: str = Field(default="", max_length=20)
+    team_id: str = Field(default="", max_length=20)
+    enabled: bool = True
+
+
+@api.put("/jeweller/v3/push/ios")
+async def jp_push_ios_save(body: PushIosBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """iPhone push: the shop's own APNs Auth Key. It is checked with Apple before it is saved, and stored encrypted."""
+    cur = await _json_setting(f"apns:{jeweller.id}")
+    rec = dict(cur)
+    if body.p8.strip():
+        try:
+            cfg = apns.parse_key(body.p8, body.key_id, body.team_id)
+            await apns.check(cfg, _app_package(jeweller))  # never save a key that cannot send
+        except push.PushError as e:
+            raise HTTPException(400, str(e))
+        rec |= {"key_enc": _enc(cfg["key"]), "key_id": cfg["key_id"], "team_id": cfg["team_id"],
+                "verified_at": now_iso(), "connected_at": now_iso(), "last_error": ""}
+    elif not cur.get("key_enc"):
+        raise HTTPException(400, "Upload the APNs Auth Key (.p8 file) from Apple Developer")
+    rec["enabled"] = bool(body.enabled)
+    await _setting(f"apns:{jeweller.id}", json.dumps(rec))
+    await audit(db, "jeweller", jeweller, "push.ios_config_saved", jeweller.id, {"key_id": rec.get("key_id", ""), "team_id": rec.get("team_id", ""), "enabled": rec["enabled"]}, jeweller.id)
+    await db.commit()
+    return await _push_public(jeweller, db)
+
+
+@api.post("/jeweller/v3/push/ios/disconnect")
+async def jp_push_ios_disconnect(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    await _setting(f"apns:{jeweller.id}", json.dumps({}))
+    await db.execute(delete(PushDevice).where(PushDevice.jeweller_id == jeweller.id, PushDevice.platform == "ios"))
+    await audit(db, "jeweller", jeweller, "push.ios_disconnected", jeweller.id, {}, jeweller.id)
     await db.commit()
     return await _push_public(jeweller, db)
 
@@ -6309,19 +6366,25 @@ class PushTestBody(BaseModel):
 
 @api.post("/jeweller/v3/push/test")
 async def jp_push_test(body: PushTestBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    """Sends a real test notification to the phones of one of the shop's own customers (usually the owner's number)."""
+    """Sends a real test notification to the phones (Android and iPhone) of one of the shop's own customers."""
     sa = await _push_sa(jeweller.id)
-    if not sa:
-        raise HTTPException(400, "Connect Firebase and switch push on first")
+    ios = await _apns_cfg(jeweller.id)
+    if not sa and not ios:
+        raise HTTPException(400, "Connect Firebase (Android) or your Apple key (iPhone) and switch push on first")
     c = (await db.execute(select(Customer).where(Customer.jeweller_id == jeweller.id, Customer.phone == norm_phone(body.phone)))).scalar_one_or_none()
     devices = (await db.execute(select(PushDevice).where(PushDevice.customer_id == c.id))).scalars().all() if c else []
+    devices = [d for d in devices if (ios if d.platform == "ios" else sa)]  # only phones whose platform is connected
     if not devices:
         raise HTTPException(400, "No phone with this number is ready for notifications yet. Install the latest version of your app on it, "
                                  "log in with this number and allow notifications, then try again.")
-    sent = 0
+    sent, text_ = 0, "Test notification: push is working on this phone."
     try:
         for d in devices:
-            if await push.send(sa, d.token, jeweller.business_name, "Test notification: push is working on this phone.", {"type": "test"}) == "sent":
+            if d.platform == "ios":
+                res = await apns.send(ios, d.token, _app_package(jeweller), jeweller.business_name, text_, {"type": "test"})
+            else:
+                res = await push.send(sa, d.token, jeweller.business_name, text_, {"type": "test"})
+            if res == "sent":
                 sent += 1
             else:
                 await db.delete(d)
@@ -6342,6 +6405,8 @@ class PushTokenBody(BaseModel):
 @api.post("/devices/push-token")
 async def device_push_token(body: PushTokenBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     """The app calls this after login when notifications are allowed. A phone token belongs to whoever is logged in on it now."""
+    if body.platform == "ios" and not apns.is_device_token(body.token):
+        raise HTTPException(400, "This is not a valid iPhone notification token")
     d = (await db.execute(select(PushDevice).where(PushDevice.token == body.token))).scalar_one_or_none()
     if d:
         d.customer_id, d.jeweller_id, d.platform, d.updated_at = customer.id, customer.jeweller_id, body.platform, now_utc()
@@ -6368,9 +6433,63 @@ async def tenant_google_services(jid: str):
     return Response(r["google_services"], media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
+@api.get("/tenant/{jid}/push-ios.json")
+async def tenant_push_ios(jid: str):
+    """Read by the app build: iPhone push is added to this shop's iOS app only when the shop has connected its Apple key."""
+    r = await _json_setting(f"apns:{jid}")
+    if not r.get("enabled") or not r.get("key_enc"):
+        raise HTTPException(404, "iPhone push is not connected for this store")
+    return {"enabled": True}
+
+
+# What a customer can switch off in the app (Profile → Notifications). Only the PUSH is held back: the notice still
+# appears in the in-app bell. Transactional pushes (payments, SIP debits, KYC, direct messages) are never muted.
+# Apple requires this choice for promotional notifications (App Review guideline 4.5.4).
+NOTIF_PREFS = ("price_alerts", "offers")
+PUSH_PREF_FOR = {"price_dip": "price_alerts", "price": "price_alerts", "offer": "offers"}  # notification type -> preference
+
+
+class NotifPrefsBody(BaseModel):
+    price_alerts: bool = True
+    offers: bool = True
+
+
+@api.get("/me/notification-prefs")
+async def my_notification_prefs(customer: Customer = Depends(get_current_customer)):
+    p = await _json_setting(f"notifpref:{customer.id}")
+    return {k: p.get(k) is not False for k in NOTIF_PREFS}
+
+
+@api.put("/me/notification-prefs")
+async def save_notification_prefs(body: NotifPrefsBody, customer: Customer = Depends(get_current_customer)):
+    p = {k: bool(getattr(body, k)) for k in NOTIF_PREFS}
+    await _setting(f"notifpref:{customer.id}", json.dumps(p))
+    return p
+
+
+async def _notif_muted(db, customer_ids) -> dict:
+    """customer id -> the preferences that customer has switched off."""
+    ids = list(customer_ids)
+    if not ids:
+        return {}
+    rows = (await db.execute(text("SELECT key, value FROM app_settings WHERE key IN :k").bindparams(bindparam("k", expanding=True)),
+                             {"k": [f"notifpref:{c}" for c in ids]})).all()
+    out = {}
+    for key, raw in rows:
+        try:
+            p = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        off = {k for k in NOTIF_PREFS if isinstance(p, dict) and p.get(k) is False}
+        if off:
+            out[key.split(":", 1)[1]] = off
+    return out
+
+
 async def _push_pending() -> int:
-    """Pushes notifications created in the last 15 minutes that have not been pushed yet. Rows are claimed with
-    SKIP LOCKED and marked before sending, so several server processes never send the same one twice."""
+    """Pushes notifications created in the last 15 minutes that have not been pushed yet, to Android phones through the
+    shop's Firebase project and to iPhones through the shop's Apple key. Rows are claimed with SKIP LOCKED and marked
+    before sending, so several server processes never send the same one twice."""
     async with AsyncSessionLocal() as db:
         if not (await db.execute(select(PushDevice.id).limit(1))).first():
             return 0  # no phone has registered yet: nothing to do
@@ -6385,38 +6504,65 @@ async def _push_pending() -> int:
             n.pushed_at = now_utc()
         devices = {}
         for d in (await db.execute(select(PushDevice).where(PushDevice.customer_id.in_({j[1] for j in jobs})))).scalars().all():
-            devices.setdefault(d.customer_id, []).append(d.token)
+            devices.setdefault(d.customer_id, []).append((d.token, "ios" if d.platform == "ios" else "android"))
+        muted = await _notif_muted(db, {j[1] for j in jobs if j[5] in PUSH_PREF_FOR and j[1] in devices})
+        ios_jids = {j[2] for j in jobs if any(p == "ios" for _, p in devices.get(j[1], []))}
+        bundles = {}
+        if ios_jids:
+            for j in (await db.execute(select(Jeweller).where(Jeweller.id.in_(ios_jids)))).scalars().all():
+                bundles[j.id] = _app_package(j)
         await db.commit()
 
-    keys = {jid: await _push_sa(jid) for jid in {j[2] for j in jobs if j[1] in devices}}
-    gone, failed = set(), {}
+    keys = {jid: await _push_sa(jid) for jid in {j[2] for j in jobs if any(p == "android" for _, p in devices.get(j[1], []))}}
+    akeys = {jid: await _apns_cfg(jid) for jid in ios_jids}
+    gone, failed, afailed = set(), {}, {}
     sem = asyncio.Semaphore(20)
 
-    async def one(client, job, token):
-        nid, _, jid, title, message, ntype = job
-        if not keys.get(jid) or jid in failed:
+    async def one(client, aclient, job, token, platform):
+        nid, cid, jid, title, message, ntype = job
+        if PUSH_PREF_FOR.get(ntype) in muted.get(cid, ()):
+            return  # the customer switched this kind of notification off: it stays in the in-app bell only
+        ios = platform == "ios"
+        key, bad = (akeys.get(jid), afailed) if ios else (keys.get(jid), failed)
+        if not key or jid in bad or (ios and (not aclient or not bundles.get(jid))):
             return
+        data = {"type": ntype, "notification_id": nid}
         async with sem:
             try:
-                if await push.send(keys[jid], token, title, message, {"type": ntype, "notification_id": nid}, client=client) == "gone":
+                if ios:
+                    res = await apns.send(key, token, bundles[jid], title, message, data, client=aclient)
+                else:
+                    res = await push.send(key, token, title, message, data, client=client)
+                if res == "gone":
                     gone.add(token)
             except push.PushError as e:
                 if e.code in ("auth", "forbidden"):
-                    failed[jid] = str(e)  # stop trying this shop's key in this batch and show the reason in its panel
+                    bad[jid] = str(e)  # stop trying this shop's key in this batch and show the reason in its panel
                 else:
-                    logger.warning(f"Push to a phone of shop {jid} failed: {str(e)[:160]}")
+                    logger.warning(f"Push to a{'n iPhone' if ios else ' phone'} of shop {jid} failed: {str(e)[:160]}")
 
-    async with httpx.AsyncClient(timeout=20) as client:
-        await asyncio.gather(*(one(client, job, tok) for job in jobs for tok in devices.get(job[1], [])))
+    aclient = None
+    if any(akeys.values()):
+        try:
+            aclient = apns.new_client()
+        except push.PushError as e:
+            afailed.update({jid: str(e) for jid, k in akeys.items() if k})
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            await asyncio.gather(*(one(client, aclient, job, tok, plat) for job in jobs for tok, plat in devices.get(job[1], [])))
+    finally:
+        if aclient:
+            await aclient.aclose()
 
     async with AsyncSessionLocal() as db:
         if gone:
             await db.execute(delete(PushDevice).where(PushDevice.token.in_(gone)))
             await db.commit()
-    for jid, reason in failed.items():
-        rec = await _json_setting(f"push:{jid}")
-        rec["last_error"] = reason[:300]
-        await _setting(f"push:{jid}", json.dumps(rec))
+    for store, bad in (("push", failed), ("apns", afailed)):
+        for jid, reason in bad.items():
+            rec = await _json_setting(f"{store}:{jid}")
+            rec["last_error"] = reason[:300]
+            await _setting(f"{store}:{jid}", json.dumps(rec))
     return len(jobs)
 
 
@@ -7067,11 +7213,11 @@ class MessageBody(BaseModel):
     jeweller_id: str = Field(default="", max_length=60)   # master: one shop; empty = all shops
 
 
-async def _notify_customers(db, where: list, title: str, message: str) -> int:
+async def _notify_customers(db, where: list, title: str, message: str, ntype: str = "message") -> int:
     ids = (await db.execute(select(Customer.id).where(Customer.status == "active", *where))).scalars().all()
     for i in range(0, len(ids), 1000):
         await db.execute(insert(Notification), [{"id": str(uuid.uuid4()), "customer_id": cid, "title": title, "message": message,
-                                                 "type": "message", "read": False, "created_at": now_utc()} for cid in ids[i:i + 1000]])
+                                                 "type": ntype, "read": False, "created_at": now_utc()} for cid in ids[i:i + 1000]])
     return len(ids)
 
 
@@ -7101,7 +7247,7 @@ async def jp_message_send(body: MessageBody, jeweller: Jeweller = Depends(get_cu
             raise HTTPException(404, "Customer not found")
         where.append(Customer.id == c.id)
         target = f"{_cname(c)} ({c.phone})"
-    n = await _notify_customers(db, where, title, message)
+    n = await _notify_customers(db, where, title, message, "message" if body.customer_id else "offer")
     if not n:
         raise HTTPException(400, "There are no active customers to send this to yet")
     a = Announcement(id=str(uuid.uuid4()), audience="customers", sender="shop", sender_name=jeweller.business_name, jeweller_id=jeweller.id,
@@ -7150,7 +7296,7 @@ async def mp_message_send(body: MessageBody, admin: MasterAdmin = Depends(get_ma
         if not j:
             raise HTTPException(404, "Shop not found")
     if body.audience == "customers":
-        n = await _notify_customers(db, [Customer.jeweller_id == j.id] if j else [], title, message)
+        n = await _notify_customers(db, [Customer.jeweller_id == j.id] if j else [], title, message, "offer")
         if not n:
             raise HTTPException(400, "There are no active customers to send this to yet")
     else:
