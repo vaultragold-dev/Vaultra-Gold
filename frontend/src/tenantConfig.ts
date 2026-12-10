@@ -51,8 +51,10 @@ export type TenantConfig = {
   homeLayout: HomeSection[] | null;
   assets: { logoUrl: string; splashUrl: string };
   support?: { phone: string; email: string };
-  /** set by the cloud build when the shop's google-services.json was added (push notifications) */
+  /** set by the cloud build when the shop's google-services.json was added (Android push notifications) */
   push?: boolean;
+  /** set by the cloud build when the shop has connected its Apple key (iPhone push notifications) */
+  pushIos?: boolean;
   storeInfo?: { name: string; address: string; city: string; state: string; pincode: string; phone: string; lat?: number | null; lng?: number | null; hours?: string };
 };
 

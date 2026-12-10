@@ -1,10 +1,13 @@
 /**
- * Push notifications for branded Android builds whose shop has connected its own Firebase project.
- * The cloud build sets `push: true` in tenant.config.json only when it found the shop's google-services.json,
- * so every other build never touches the notification APIs.
+ * Push notifications for branded builds.
+ *   Android: the shop connected its own Firebase project. The cloud build sets `push: true` in tenant.config.json only
+ *            when it found the shop's google-services.json. The phone's token is an FCM token.
+ *   iPhone:  the shop connected its own Apple key (APNs). The cloud build sets `pushIos: true`. The phone's token is the
+ *            APNs device token, which the backend sends to Apple directly (no Firebase on iOS).
+ * Every other build never touches the notification APIs.
  *
  * Flow (the same order the big consumer apps use):
- *   1. initPush()      first launch, before login: create the channel and ask "Allow notifications?" once.
+ *   1. initPush()      first launch, before login: ask "Allow notifications?" once (Android: after creating the channel).
  *   2. registerPush()  after login: send this phone's token to the backend (also when the token changes, or when the
  *                      customer later allows notifications in the phone's Settings and comes back to the app).
  *   3. a tap on a notification opens the matching screen.
@@ -16,14 +19,16 @@ import { Linking, Platform } from "react-native";
 import { api } from "@/src/api";
 import { tenantConfig } from "@/src/tenantConfig";
 
-const ENABLED = Platform.OS === "android" && !!tenantConfig.push;
+const IOS = Platform.OS === "ios";
+const ENABLED = (Platform.OS === "android" && !!tenantConfig.push) || (IOS && !!tenantConfig.pushIos);
+const PLATFORM = IOS ? "ios" : "android";
 let registered = "";
 let loggedIn = false;
 let started = false;
 
 export type PushState = "unsupported" | "granted" | "denied" | "undetermined";
 
-/** False in builds made before the shop connected Firebase (and on iOS for now): the app then never asks. */
+/** False in builds made before the shop connected push for this platform: the app then never asks. */
 export const pushSupported = ENABLED;
 
 if (ENABLED) {
@@ -33,14 +38,20 @@ if (ENABLED) {
   });
 }
 
-/** Android shows the permission dialog only after a channel exists, so the channel always comes first. */
+/** Android shows the permission dialog only after a channel exists, so the channel always comes first. iOS has no channels. */
 async function ensureChannel() {
+  if (IOS) return;
   await Notifications.setNotificationChannelAsync("default", { name: "Updates", importance: Notifications.AndroidImportance.HIGH });
 }
 
+type Perm = Awaited<ReturnType<typeof Notifications.getPermissionsAsync>>;
+/** iOS also counts "provisional" (quiet delivery) as allowed. */
+const allowed = (p: Perm) => p.status === "granted" || p.ios?.status === Notifications.IosAuthorizationStatus.PROVISIONAL;
+const ask = () => Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } });
+
 async function sendToken(token: string) {
   if (!loggedIn || !token || token === registered) return;
-  await api("/devices/push-token", { method: "POST", body: { token, platform: "android" } });
+  await api("/devices/push-token", { method: "POST", body: { token, platform: PLATFORM } });
   registered = token;
 }
 
@@ -60,7 +71,7 @@ export async function pushState(): Promise<PushState> {
   if (!ENABLED) return "unsupported";
   try {
     const p = await Notifications.getPermissionsAsync();
-    if (p.status === "granted") return "granted";
+    if (allowed(p)) return "granted";
     return p.canAskAgain === false ? "denied" : "undetermined";
   } catch {
     return "unsupported";
@@ -77,8 +88,8 @@ export async function initPush() {
   try {
     await ensureChannel();
     const p = await Notifications.getPermissionsAsync();
-    if (p.status !== "granted" && p.canAskAgain !== false) await Notifications.requestPermissionsAsync();
-    // FCM replaces a phone's token now and then: keep the backend's copy current
+    if (!allowed(p) && p.canAskAgain !== false) await ask();
+    // FCM / Apple replace a phone's token now and then: keep the backend's copy current
     Notifications.addPushTokenListener((t) => {
       const token = typeof t?.data === "string" ? t.data : "";
       sendToken(token).catch(() => {});
@@ -96,8 +107,7 @@ export async function registerPush(isLoggedIn?: boolean) {
   if (!ENABLED || !loggedIn) return;
   try {
     await ensureChannel();
-    const { status } = await Notifications.getPermissionsAsync();
-    if (status !== "granted") return;
+    if (!allowed(await Notifications.getPermissionsAsync())) return;
     const t = await Notifications.getDevicePushTokenAsync();
     await sendToken(typeof t?.data === "string" ? t.data : "");
   } catch {
@@ -107,15 +117,15 @@ export async function registerPush(isLoggedIn?: boolean) {
 
 /**
  * "Turn on notifications" in Profile: shows the system dialog when Android still allows it, otherwise opens the app's
- * page in the phone's Settings (after "Don't allow" Android never shows the dialog again).
+ * page in the phone's Settings (after "Don't allow" neither Android nor iOS shows the dialog again).
  */
 export async function enablePush(): Promise<PushState> {
   if (!ENABLED) return "unsupported";
   try {
     await ensureChannel();
     let p = await Notifications.getPermissionsAsync();
-    if (p.status !== "granted" && p.canAskAgain !== false) p = await Notifications.requestPermissionsAsync();
-    if (p.status !== "granted") {
+    if (!allowed(p) && p.canAskAgain !== false) p = await ask();
+    if (!allowed(p)) {
       await Linking.openSettings();
       return "denied";
     }
@@ -133,6 +143,6 @@ export async function unregisterPush() {
   const token = registered;
   registered = "";
   try {
-    await api("/devices/push-token/remove", { method: "POST", body: { token, platform: "android" } });
+    await api("/devices/push-token/remove", { method: "POST", body: { token, platform: PLATFORM } });
   } catch {}
 }

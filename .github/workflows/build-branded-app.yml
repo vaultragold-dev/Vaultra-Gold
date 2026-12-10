@@ -233,6 +233,18 @@ jobs:
                         f"google-services.json, upload it in the Shop panel (Push Notifications) and build again.")
           except Exception as e:
               print(f"::warning title=Push notifications are OFF in this build::Could not read the shop's push setup from {base_url} ({type(e).__name__}: {e})")
+          # iPhone push: only when the shop has connected its own Apple key (Shop panel -> Push Notifications -> iPhone).
+          try:
+              ir = requests.get(f"{base_url}/api/tenant/{j.id}/push-ios.json", timeout=10)
+              if ir.status_code == 200 and ir.json().get("enabled"):
+                  cfg["pushIos"] = True
+                  Path("frontend/tenant.config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+                  print("iPhone push notifications: ON")
+              else:
+                  print(f"::notice title=iPhone push is OFF in this build::The shop has not connected its Apple key (HTTP {ir.status_code}). "
+                        f"Shop panel -> Push Notifications -> iPhone notifications, then build the iOS app again.")
+          except Exception as e:
+              print(f"::notice title=iPhone push is OFF in this build::Could not read the shop's iPhone push setup from {base_url} ({type(e).__name__}: {e})")
           print("Successfully generated white-label branding for:", j.app_name, j.bundle_id, "versionCode", cfg["versionCode"])
           EOF
 
@@ -529,6 +541,7 @@ jobs:
         env:
           EXPO_PUBLIC_BACKEND_URL: ${{ inputs.api_base_url }}
           APP_VERSION_CODE: ${{ inputs.version_code }}
+          VAULTRA_PUSH_IOS: "1"  # app.config.js adds iPhone push only in the iOS build, and only if the shop connected its Apple key
         run: npx --yes expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods
