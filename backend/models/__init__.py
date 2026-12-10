@@ -100,6 +100,13 @@ class Customer(Base):
     kyc_status = Column(String(20), default="not_submitted")  # not_submitted, pending, approved, rejected
     kyc_data = Column(JSON, default=dict)
     mpin_reset_at = Column(DateTime(timezone=True), nullable=True)  # shop/master asked the customer to set a new MPIN
+    # MPIN kept on the server (bcrypt of a keyed digest, never the digits): the same MPIN works after a new login or
+    # on a new phone, and the server can check it before a redemption.
+    mpin_hash = Column(String(100), nullable=True)
+    mpin_set_at = Column(DateTime(timezone=True), nullable=True)
+    mpin_fails = Column(Integer, default=0)  # wrong tries since the last correct one
+    mpin_locked_until = Column(DateTime(timezone=True), nullable=True)
+    redeem_hold_until = Column(DateTime(timezone=True), nullable=True)  # no redemption until then (MPIN was replaced using OTP)
     # My Profile: photo, address, PAN, bank details (photo_url, address, city, state, pincode, country, pan_number,
     # pan_card_id, bank_name, bank_branch, bank_account, bank_ifsc, cheque_id). Document ids point to private uploads.
     profile = Column(JSON, default=dict)
@@ -320,6 +327,32 @@ class Pickup(Base):
     status = Column(String(20), default="pending")  # pending, collected, cancelled
     collected_at = Column(DateTime(timezone=True), nullable=True)
     collected_by = Column(String(100), default="")
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class RedeemPass(Base):
+    """A customer's one-time permission to collect metal at the store. Created in the app after the MPIN is checked;
+    nothing leaves the vault until the store confirms the pass with the code the customer shows at the counter."""
+    __tablename__ = "redeem_passes"
+
+    id = Column(String, primary_key=True, default=gen_uuid)
+    ref = Column(String(16), nullable=False, index=True)  # shown to both sides, e.g. RP-7K2M9Q (not a secret)
+    customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
+    jeweller_id = Column(String, ForeignKey("jewellers.id"), nullable=False, index=True)
+    kind = Column(String(10), default="grams")  # grams | coin | product
+    metal = Column(String(10), default="gold")
+    grams = Column(Float, default=0.0)  # fine metal that leaves the vault
+    item = Column(String(200), default="")
+    product_id = Column(String, nullable=True)
+    making_charges = Column(Float, default=0.0)
+    code_hash = Column(String(64), default="", index=True)  # sha256 of the code in the QR; the code itself is never stored
+    code_expires_at = Column(DateTime(timezone=True), nullable=True)
+    attempts = Column(Integer, default=0)  # wrong codes tried against this pass
+    status = Column(String(12), default="active", index=True)  # active | used | cancelled | expired
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    transaction_id = Column(String, ForeignKey("transactions.id"), nullable=True)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    used_by = Column(String(100), default="")
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 

@@ -37,6 +37,7 @@ function ThemedStack() {
         <Stack.Screen name="cart" />
         <Stack.Screen name="store-locator" />
         <Stack.Screen name="security" />
+        <Stack.Screen name="redeem-pass" />
         <Stack.Screen name="checkout" options={{ presentation: "modal" }} />
         <Stack.Screen name="tools/ring-sizer" options={{ gestureEnabled: false }} />
         <Stack.Screen name="tools/bangle-sizer" options={{ gestureEnabled: false }} />

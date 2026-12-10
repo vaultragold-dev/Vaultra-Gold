@@ -1,7 +1,12 @@
 /**
- * App lock: customers must unlock with their 4-digit MPIN or fingerprint / Face ID every time
- * the app is opened (and after it has been in the background for a minute).
- * A new login (OTP) asks the customer to create an MPIN first.
+ * App lock: customers unlock with their 4-digit MPIN or fingerprint / Face ID every time the app is opened
+ * (and after it has been in the background for a minute).
+ *
+ * The MPIN belongs to the account, not to the phone: the server keeps a hash of it. So
+ *  - after a new login or on a new phone the customer types the MPIN they already have (they are not asked to
+ *    create one again); only a customer who never had one creates it;
+ *  - the server can ask for it before a redemption (withMpin), where a modified app cannot skip the check.
+ * This phone also keeps a copy in the Keychain / Keystore so the app opens instantly and offline.
  */
 import { usePathname, useRouter } from "expo-router";
 import { Delete, Fingerprint, LockKeyhole, ShieldCheck } from "lucide-react-native";
@@ -9,9 +14,11 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { Animated, AppState, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { api } from "@/src/api";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { haptic } from "@/src/components/tools/haptics";
 import { LogoMark } from "@/src/components/Header";
+import { useToast } from "@/src/components/Toast";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, lightOr, radius, themed } from "@/src/theme";
@@ -19,9 +26,19 @@ import { storage } from "@/src/utils/storage";
 
 const PIN_KEY = "vdg_mpin";
 const BIO_KEY = "vdg_mpin_bio";
+/** The server's mpin_set_at that this phone's copy belongs to (app versions before the server kept MPINs: the phone's own time). */
 const PIN_AT_KEY = "vdg_mpin_set_at";
+/** "Forgot MPIN" was tapped: after the OTP login the customer sets a new MPIN instead of typing the old one. */
+const FORGOT_KEY = "vdg_mpin_forgot";
 const LOCK_AFTER_MS = 60_000;
 const MAX_ATTEMPTS = 5;
+/** The server lets an OTP login made in the last 10 minutes replace a forgotten MPIN; stay safely inside that. */
+const FRESH_LOGIN_MS = 8 * 60_000;
+
+/** Same rule as the server: no 1111, no 1234 / 4321 style runs. */
+export const mpinWeak = (p: string) => new Set(p.split("")).size === 1 || "0123456789".includes(p) || "9876543210".includes(p);
+const sameTime = (a?: string | null, b?: string | null) => !!a && !!b && new Date(a).getTime() === new Date(b).getTime();
+type MpinState = { has_mpin?: boolean; mpin_set_at?: string | null; redeem_hold_until?: string | null; changed?: boolean };
 
 // expo-local-authentication is native-only; load lazily so web / older builds never crash.
 let LocalAuth: any = null;
@@ -51,38 +68,78 @@ async function biometricPrompt(): Promise<boolean> {
   }
 }
 
+type AskText = { title?: string; sub?: string };
 type LockCtx = {
   hasPin: boolean;
   bioEnabled: boolean;
   bioSupported: boolean;
   setBioEnabled: (v: boolean) => Promise<void>;
   startChangePin: () => void;
+  /**
+   * Shows the MPIN pad and calls run(pin) with what the customer typed; the server checks it. A wrong MPIN keeps the
+   * pad open for another try. Resolves with run's result, or null when the customer cancels. Fingerprint is never
+   * accepted here. The pad cannot draw above a Sheet / Modal: close that first.
+   */
+  withMpin: <T>(run: (pin: string) => Promise<T>, text?: AskText) => Promise<T | null>;
 };
 
-const Ctx = createContext<LockCtx>({ hasPin: false, bioEnabled: false, bioSupported: false, setBioEnabled: async () => {}, startChangePin: () => {} });
+const Ctx = createContext<LockCtx>({
+  hasPin: false, bioEnabled: false, bioSupported: false, setBioEnabled: async () => {}, startChangePin: () => {}, withMpin: async () => null,
+});
 export const useAppLock = () => useContext(Ctx);
 
-type Mode = "none" | "unlock" | "create" | "confirm";
+/**
+ * unlock  - this phone's copy of the MPIN (or fingerprint) opens the app
+ * server  - signed in, but this phone has no copy: type the MPIN the account already has; the server checks it
+ * create / confirm - choose a new MPIN (first time, after Forgot MPIN, or the second half of Change MPIN)
+ * old     - Change MPIN: the current one first
+ * ask     - confirm an action such as a redemption (withMpin)
+ */
+type Mode = "none" | "unlock" | "server" | "create" | "confirm" | "old" | "ask";
+type Ask = { run: (pin: string) => Promise<any>; resolve: (v: any) => void; reject: (e: any) => void };
 
 export function AppLockProvider({ children }: { children: React.ReactNode }) {
-  const { token, booting, signOut, user } = useApp();
+  const { token, booting, signOut, user, patchUser } = useApp();
   const router = useRouter();
   const pathname = usePathname();
+  const toast = useToast();
   const [pin, setPin] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [bioEnabled, setBio] = useState(false);
   const [bioSupported, setBioSupported] = useState(false);
   const [mode, setMode] = useState<Mode>("none");
   const [firstPin, setFirstPin] = useState("");
+  const [changing, setChanging] = useState(false);
+  const [askText, setAskText] = useState<AskText>({});
+  const [notice, setNotice] = useState("");
   const unlockedRef = useRef(false);
   const bgAt = useRef<number | null>(null);
   const prevToken = useRef<string | null>(null);
+  const sawFirstState = useRef(false);
+  const loginAt = useRef(0); // when an OTP login happened in this run of the app
+  const forgotRef = useRef(false);
+  const oldPin = useRef("");
+  const askRef = useRef<Ask | null>(null);
+  const syncing = useRef(false);
 
-  // Load saved MPIN once the session is known
+  /** null while the profile is loading; undefined-safe for a backend that does not keep MPINs yet. */
+  const serverKnows = typeof user?.has_mpin === "boolean";
+  const serverPin = user ? !!user.has_mpin : null;
+
+  const cancelAsk = useCallback(() => {
+    const a = askRef.current;
+    askRef.current = null;
+    a?.resolve(null);
+  }, []);
+
+  // Load this phone's copy once the session is known
   useEffect(() => {
     if (booting) return;
     (async () => {
-      const [p, b, sup] = await Promise.all([storage.secureGet(PIN_KEY, null), storage.getItem(BIO_KEY, false), biometricAvailable()]);
+      const [p, b, sup, f] = await Promise.all([
+        storage.secureGet(PIN_KEY, null), storage.getItem(BIO_KEY, false), biometricAvailable(), storage.getItem(FORGOT_KEY, false),
+      ]);
+      forgotRef.current = !!f;
       setPin(p ? String(p) : null);
       setBio(!!b && sup);
       setBioSupported(sup);
@@ -94,7 +151,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!loaded) return;
     if (!token) {
-      // Logged out: forget the MPIN so the next account sets its own
+      // Logged out: forget this phone's copy so the next account uses its own MPIN
       if (prevToken.current) {
         storage.secureRemove(PIN_KEY);
         storage.removeItem(BIO_KEY);
@@ -103,32 +160,72 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         setBio(false);
       }
       unlockedRef.current = false;
+      cancelAsk();
       setMode("none");
-    } else if (!pin) {
-      // Let a brand-new customer finish the sign-up form first; ask for the MPIN right after.
-      setMode(pathname === "/login" ? "none" : "create");
-    } else if (!unlockedRef.current) {
-      setMode("unlock");
-    }
-    prevToken.current = token;
-  }, [token, pin, loaded, pathname]);
-
-  // Shop / support pressed "Reset MPIN": forget the saved MPIN so the customer creates a new one
-  useEffect(() => {
-    const resetAt = (user as any)?.mpin_reset_at as string | null | undefined;
-    if (!loaded || !token || !pin || !resetAt) return;
-    (async () => {
-      const setAt = String((await storage.getItem(PIN_AT_KEY, "")) || "");
-      if (!setAt || new Date(resetAt).getTime() > new Date(setAt).getTime()) {
-        await storage.secureRemove(PIN_KEY);
-        await storage.removeItem(BIO_KEY);
-        setBio(false);
-        unlockedRef.current = false;
-        setPin(null);
-        setMode("create");
+    } else {
+      if (sawFirstState.current && !prevToken.current) loginAt.current = Date.now();
+      if (!pin) {
+        if (pathname === "/login") setMode("none"); // let a brand-new customer finish the sign-up form first
+        else if (serverPin === null) { /* profile still loading: decide when it arrives */ }
+        else if (serverPin && !forgotRef.current) setMode("server"); // the account already has an MPIN: ask for it, never "create again"
+        else setMode((m) => (m === "confirm" ? m : "create"));
+      } else if (!unlockedRef.current) {
+        setMode("unlock");
       }
+    }
+    sawFirstState.current = true;
+    prevToken.current = token;
+  }, [token, pin, loaded, pathname, serverPin, cancelAsk]);
+
+  const dropLocal = useCallback(async (next: "server" | "create") => {
+    await storage.secureRemove(PIN_KEY);
+    await storage.removeItem(BIO_KEY);
+    await storage.removeItem(PIN_AT_KEY);
+    setBio(false);
+    unlockedRef.current = false;
+    setFirstPin("");
+    setPin(null);
+    setMode(next);
+  }, []);
+
+  // Keep this phone's copy in step with the account's MPIN
+  useEffect(() => {
+    if (!loaded || !token || !pin || !user || !serverKnows || syncing.current) return;
+    let off = false;
+    (async () => {
+      const marker = String((await storage.getItem(PIN_AT_KEY, "")) || "");
+      if (off) return;
+      if (user.has_mpin) {
+        // changed on another phone, or this copy was never checked against the account: type it once more
+        if (!sameTime(marker, user.mpin_set_at)) await dropLocal("server");
+        return;
+      }
+      const resetAt = user.mpin_reset_at;
+      if (resetAt && (!marker || new Date(resetAt).getTime() > new Date(marker).getTime())) {
+        await dropLocal("create"); // shop / support pressed "Reset MPIN"
+        return;
+      }
+      if (mpinWeak(pin)) {
+        setNotice(t("mpin_weak"));
+        await dropLocal("create");
+        return;
+      }
+      // First start of this app version: the account takes over the MPIN this phone already uses.
+      syncing.current = true;
+      try {
+        const r = await api<MpinState>("/me/mpin", { method: "POST", body: { pin, only_if_unset: true } });
+        if (r.changed === false) await dropLocal("server"); // the account got an MPIN elsewhere meanwhile
+        else {
+          await storage.setItem(PIN_AT_KEY, r.mpin_set_at || "");
+          patchUser({ has_mpin: true, mpin_set_at: r.mpin_set_at });
+        }
+      } catch {
+        // offline: try again at the next start
+      }
+      syncing.current = false;
     })();
-  }, [user, loaded, token, pin]);
+    return () => { off = true; };
+  }, [user?.has_mpin, user?.mpin_set_at, user?.mpin_reset_at, loaded, token, pin, serverKnows]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-lock after the app was in the background for a while
   useEffect(() => {
@@ -140,12 +237,15 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         bgAt.current = null;
         if (away > LOCK_AFTER_MS && token && pin) {
           unlockedRef.current = false;
+          cancelAsk();
+          oldPin.current = "";
+          setChanging(false);
           setMode("unlock");
         }
       }
     });
     return () => sub.remove();
-  }, [token, pin]);
+  }, [token, pin, cancelAsk]);
 
   const setBioEnabled = useCallback(async (v: boolean) => {
     if (v) {
@@ -157,80 +257,205 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const startChangePin = useCallback(() => {
+    oldPin.current = "";
     setFirstPin("");
-    setMode("create");
-  }, []);
+    setNotice("");
+    setChanging(true);
+    setMode(pin ? "old" : "create"); // the current MPIN first, even when the app was opened with a fingerprint
+  }, [pin]);
+
+  const withMpin = useCallback(<T,>(run: (p: string) => Promise<T>, text?: AskText) => new Promise<T | null>((resolve, reject) => {
+    askRef.current?.resolve(null);
+    askRef.current = { run, resolve, reject };
+    setAskText(text || {});
+    setMode("ask");
+  }), []);
 
   const onUnlocked = () => {
     haptic.success();
     unlockedRef.current = true;
+    setChanging(false);
+    setNotice("");
     setMode("none");
   };
 
-  const onForgot = async () => {
+  /** Keeps the MPIN on this phone and notes which MPIN of the account it is. */
+  const saveLocal = async (value: string, s: MpinState) => {
+    await storage.secureSet(PIN_KEY, value);
+    await storage.setItem(PIN_AT_KEY, s.mpin_set_at || new Date().toISOString());
+    await storage.removeItem(FORGOT_KEY);
+    forgotRef.current = false;
+    if (serverKnows) patchUser({ has_mpin: true, mpin_set_at: s.mpin_set_at, redeem_hold_until: s.redeem_hold_until ?? null });
+    setPin(value);
+  };
+
+  const relogin = async () => {
     unlockedRef.current = false;
     await signOut();
     setMode("none");
     setTimeout(() => router.push("/login"), 50);
   };
 
+  const onForgot = async () => {
+    forgotRef.current = true;
+    await storage.setItem(FORGOT_KEY, true);
+    if (mode === "server" && Date.now() - loginAt.current < FRESH_LOGIN_MS) {
+      // just signed in with OTP: that is the proof the server asks for
+      setFirstPin("");
+      setMode("create");
+      return;
+    }
+    await relogin();
+  };
+
+  const onCancel = () => {
+    if (mode === "ask") cancelAsk();
+    oldPin.current = "";
+    setFirstPin("");
+    setChanging(false);
+    setMode("none");
+  };
+
+  const onSubmit = async (value: string, fail: (msg: string) => void) => {
+    if (mode === "unlock") {
+      if (value === pin) onUnlocked();
+      else fail(t("wrong_mpin"));
+    } else if (mode === "server") {
+      try {
+        const r = await api<MpinState>("/me/mpin/verify", { method: "POST", body: { pin: value } });
+        await saveLocal(value, r);
+        onUnlocked();
+        if (bioSupported) setTimeout(() => { setBioEnabled(true); }, 400);
+      } catch (e: any) {
+        fail(e?.message || t("wrong_mpin")); // the server counts wrong tries and locks the MPIN
+      }
+    } else if (mode === "old") {
+      if (pin && value !== pin) return fail(t("wrong_mpin"));
+      oldPin.current = value;
+      setMode("create");
+    } else if (mode === "create") {
+      if (mpinWeak(value)) return fail(t("mpin_weak"));
+      setNotice("");
+      setFirstPin(value);
+      setMode("confirm");
+    } else if (mode === "confirm") {
+      if (value !== firstPin) {
+        fail(t("mpin_mismatch"));
+        setFirstPin("");
+        setMode("create");
+        return;
+      }
+      let state: MpinState = {};
+      if (serverKnows) {
+        try {
+          state = await api<MpinState>("/me/mpin", { method: "POST", body: { pin: value, ...(oldPin.current ? { current_pin: oldPin.current } : {}) } });
+        } catch (e: any) {
+          setFirstPin("");
+          if (e?.status === 409) {
+            fail(t("mpin_login_again")); // the OTP login is too old to replace an MPIN
+            setTimeout(relogin, 1800);
+          } else if (oldPin.current && e?.status !== undefined && /MPIN/i.test(e?.message || "")) {
+            fail(e.message); // the current MPIN was wrong, or the MPIN is locked
+            oldPin.current = "";
+            setMode("old");
+          } else {
+            fail(e?.message || "Could not save. Try again.");
+            setMode("create");
+          }
+          return;
+        }
+      }
+      const wasChanging = changing;
+      oldPin.current = "";
+      await saveLocal(value, state);
+      onUnlocked();
+      if (state.redeem_hold_until) {
+        toast("success", t("mpin_set_done"), "For your safety, redemption at the store is paused for 24 hours after a forgotten MPIN is replaced.");
+      } else if (wasChanging) {
+        toast("success", t("mpin_set_done"));
+      }
+      // Offer biometric right after creating the MPIN
+      if (!wasChanging && bioSupported && !bioEnabled) {
+        setTimeout(() => { setBioEnabled(true); }, 400);
+      }
+    } else if (mode === "ask") {
+      const a = askRef.current;
+      if (!a) return setMode("none");
+      try {
+        const out = await a.run(value);
+        askRef.current = null;
+        setMode("none");
+        a.resolve(out);
+      } catch (e: any) {
+        const wrong = (e?.status === 400 && /^Incorrect MPIN/.test(e?.message || "")) || e?.status === 423;
+        if (wrong) return fail(e.message); // stay on the pad for another try (or Cancel)
+        askRef.current = null;
+        setMode("none");
+        a.reject(e);
+      }
+    }
+  };
+
+  const creating = mode === "create" || mode === "confirm";
+  const title = mode === "unlock" ? t("unlock_title") : mode === "server" ? t("welcome_back") : mode === "ask" ? askText.title || t("confirm_with_mpin")
+    : changing ? t("change_mpin") : t("secure_vault");
+  const sub = mode === "unlock" ? t("enter_mpin") : mode === "server" ? t("enter_existing_mpin") : mode === "ask" ? askText.sub || t("enter_mpin_continue")
+    : mode === "old" ? t("enter_current_mpin") : mode === "confirm" ? t("confirm_mpin") : changing || forgotRef.current ? t("new_mpin") : t("set_mpin");
+
   return (
-    <Ctx.Provider value={{ hasPin: !!pin, bioEnabled, bioSupported, setBioEnabled, startChangePin }}>
+    <Ctx.Provider value={{ hasPin: !!pin, bioEnabled, bioSupported, setBioEnabled, startChangePin, withMpin }}>
       <View style={{ flex: 1 }}>{children}</View>
       {mode !== "none" && token ? (
         <LockScreen
           mode={mode}
+          title={title}
+          sub={sub}
+          hint={creating && !changing ? t("mpin_hint") : ""}
+          notice={mode === "create" ? notice : ""}
+          lockIcon={!creating}
+          countAttempts={mode === "unlock" || mode === "old"}
           bioEnabled={bioEnabled && mode === "unlock"}
-          onSubmit={async (value, fail) => {
-            if (mode === "unlock") {
-              if (value === pin) onUnlocked();
-              else fail(t("wrong_mpin"));
-            } else if (mode === "create") {
-              setFirstPin(value);
-              setMode("confirm");
-            } else if (mode === "confirm") {
-              if (value !== firstPin) {
-                fail(t("mpin_mismatch"));
-                setFirstPin("");
-                setMode("create");
-                return;
-              }
-              await storage.secureSet(PIN_KEY, value);
-              await storage.setItem(PIN_AT_KEY, new Date().toISOString());
-              setPin(value);
-              onUnlocked();
-              // Offer biometric right after creating the MPIN
-              if (bioSupported && !bioEnabled) {
-                setTimeout(() => { setBioEnabled(true); }, 400);
-              }
-            }
-          }}
+          onSubmit={onSubmit}
           onBiometric={async () => {
             if (await biometricPrompt()) onUnlocked();
           }}
-          onForgot={onForgot}
+          onForgot={mode === "unlock" || mode === "server" ? onForgot : undefined}
+          onCancel={mode === "ask" || changing ? onCancel : undefined}
+          onTooManyTries={relogin}
         />
       ) : null}
     </Ctx.Provider>
   );
 }
 
-function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
+function LockScreen({ mode, title, sub, hint, notice, lockIcon, countAttempts, bioEnabled, onSubmit, onBiometric, onForgot, onCancel, onTooManyTries }: {
   mode: Mode;
+  title: string;
+  sub: string;
+  hint: string;
+  /** Shown in place of an error until the customer types (why they are asked to choose a new MPIN). */
+  notice: string;
+  lockIcon: boolean;
+  /** Wrong tries are counted here only when this phone checks the MPIN itself; otherwise the server counts. */
+  countAttempts: boolean;
   bioEnabled: boolean;
-  onSubmit: (pin: string, fail: (msg: string) => void) => void;
+  onSubmit: (pin: string, fail: (msg: string) => void) => void | Promise<void>;
   onBiometric: () => void;
-  onForgot: () => void;
+  onForgot?: () => void;
+  onCancel?: () => void;
+  onTooManyTries: () => void;
 }) {
   const insets = useSafeAreaInsets();
   const { tenantName } = useApp();
   const [value, setValue] = useState("");
   const [err, setErr] = useState("");
   const [attempts, setAttempts] = useState(0);
+  const [busy, setBusy] = useState(false); // the server is checking: no more digits until it answers
 
   useEffect(() => {
     setValue("");
-    setErr((e) => (mode === "create" ? e : ""));
+    setBusy(false);
+    setErr((e) => (mode === "create" || mode === "old" ? e : ""));
   }, [mode]);
 
   useEffect(() => {
@@ -255,41 +480,45 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
   const shakeX = shake.interpolate({ inputRange: [-1, 1], outputRange: [-14, 14] });
 
   const del = () => {
-    if (!value.length) return;
+    if (!value.length || busy) return;
     haptic.del();
     setValue((v) => v.slice(0, -1));
   };
 
   const press = (d: string) => {
-    if (value.length >= 4) return;
+    if (value.length >= 4 || busy) return;
     haptic.tap();
     const next = value + d;
     setValue(next);
     setErr("");
     if (next.length === 4) {
-      setTimeout(() => {
-        onSubmit(next, (msg) => {
-          haptic.error();
-          runShake();
-          setValue("");
-          if (mode === "unlock") {
-            const a = attempts + 1;
-            setAttempts(a);
-            if (a >= MAX_ATTEMPTS) {
-              onForgot();
-              return;
+      setBusy(true);
+      setTimeout(async () => {
+        try {
+          await onSubmit(next, (msg) => {
+            haptic.error();
+            runShake();
+            setValue("");
+            if (countAttempts) {
+              const a = attempts + 1;
+              setAttempts(a);
+              if (a >= MAX_ATTEMPTS) {
+                onTooManyTries();
+                return;
+              }
+              setErr(`${msg} · ${MAX_ATTEMPTS - a} ${t("attempts_left")}`);
+            } else {
+              setErr(msg);
             }
-            setErr(`${msg} · ${MAX_ATTEMPTS - a} ${t("attempts_left")}`);
-          } else {
-            setErr(msg);
-          }
-        });
+          });
+        } finally {
+          setBusy(false);
+        }
       }, 120);
     }
   };
 
-  const title = mode === "unlock" ? t("unlock_title") : t("secure_vault");
-  const sub = mode === "unlock" ? t("enter_mpin") : mode === "create" ? t("set_mpin") : t("confirm_mpin");
+  const footer = onForgot ? "forgot" : onCancel ? "cancel" : "";
   const rows = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], [bioEnabled ? "bio" : "", "0", "del"]];
 
   // Keypad sized dynamically from the real screen width & remaining vertical space so it ALWAYS renders
@@ -306,8 +535,8 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
   // Estimate header + footer budget so 4 keypad rows never clip off-screen
   const topPad = veryCompact ? 8 : compact ? 14 : 26;
   const botPad = veryCompact ? 8 : compact ? 12 : 18;
-  const headerEst = veryCompact ? 175 : compact ? 225 : (mode === "unlock" ? 265 : 295);
-  const footerEst = mode === "unlock" ? 44 : (veryCompact ? 8 : 28);
+  const headerEst = veryCompact ? 175 : compact ? 225 : (hint ? 295 : 265);
+  const footerEst = footer ? 44 : (veryCompact ? 8 : 28);
   const keypadBudgetH = Math.max(210, availH - topPad - botPad - headerEst - footerEst);
   const rawRowGap = veryCompact ? 8 : compact ? 10 : 14;
   const byHeight = (keypadBudgetH - rawRowGap * 3) / 4;
@@ -334,18 +563,20 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
           <Text style={[styles.store, veryCompact && { fontSize: 13, marginTop: 6 }]} numberOfLines={1} maxFontSizeMultiplier={1.15}>{tenantName || "Digital Gold"}</Text>
           {!veryCompact ? (
             <View style={[styles.iconWrap, compact && { width: 38, height: 38, borderRadius: 13, marginTop: 12 }]}>
-              {mode === "unlock" ? <LockKeyhole size={compact ? 18 : 20} color={colors.gold} strokeWidth={1.8} /> : <ShieldCheck size={compact ? 18 : 20} color={colors.gold} strokeWidth={1.8} />}
+              {lockIcon ? <LockKeyhole size={compact ? 18 : 20} color={colors.gold} strokeWidth={1.8} /> : <ShieldCheck size={compact ? 18 : 20} color={colors.gold} strokeWidth={1.8} />}
             </View>
           ) : null}
           <Text style={[styles.title, veryCompact && { fontSize: 19, marginTop: 8 }]} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.15}>{title}</Text>
           <Text style={[styles.sub, veryCompact && { fontSize: 13 }]} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.15}>{sub}</Text>
-          {mode !== "unlock" && !compact ? <Text style={styles.hint} numberOfLines={2} maxFontSizeMultiplier={1.15}>{t("mpin_hint")}</Text> : null}
+          {hint && !compact ? <Text style={styles.hint} numberOfLines={2} maxFontSizeMultiplier={1.15}>{hint}</Text> : null}
           <Animated.View style={[styles.dots, veryCompact ? { marginTop: 12, gap: 14 } : compact ? { marginTop: 16 } : null, { transform: [{ translateX: shakeX }] }]} testID="pin-dots">
             {[0, 1, 2, 3].map((i) => (
               <View key={i} style={[styles.dot, veryCompact && { width: 14, height: 14, borderRadius: 7 }, i < value.length && styles.dotOn]} />
             ))}
           </Animated.View>
-          <Text style={[styles.err, veryCompact && { marginTop: 8, minHeight: 16 }]} maxFontSizeMultiplier={1.15}>{err}</Text>
+          <Text style={[styles.err, veryCompact && { marginTop: 8, minHeight: 16 }, busy && !err ? { color: colors.muted } : null]} maxFontSizeMultiplier={1.15} testID="pin-message">
+            {err || (busy && !countAttempts ? t("checking") : value.length ? "" : notice)}
+          </Text>
         </View>
 
         <View style={{ alignSelf: "center", width: keypadWidth, direction: "ltr" }}>
@@ -390,9 +621,9 @@ function LockScreen({ mode, bioEnabled, onSubmit, onBiometric, onForgot }: {
           ))}
         </View>
 
-        {mode === "unlock" ? (
-          <Pressable onPress={onForgot} style={{ alignSelf: "center", paddingVertical: veryCompact ? 8 : 12, paddingHorizontal: 16 }} testID="pin-forgot">
-            <Text style={styles.forgot} maxFontSizeMultiplier={1.15}>{t("forgot_mpin")}</Text>
+        {footer ? (
+          <Pressable onPress={footer === "forgot" ? onForgot : onCancel} style={{ alignSelf: "center", paddingVertical: veryCompact ? 8 : 12, paddingHorizontal: 16 }} testID={footer === "forgot" ? "pin-forgot" : "pin-cancel"}>
+            <Text style={styles.forgot} maxFontSizeMultiplier={1.15}>{footer === "forgot" ? t("forgot_mpin") : t("cancel")}</Text>
           </Pressable>
         ) : <View style={{ height: veryCompact ? 6 : compact ? 12 : 28 }} />}
       </ScrollView>

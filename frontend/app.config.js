@@ -84,8 +84,13 @@ module.exports = ({ config }) => {
 
   // Push notifications: the cloud build drops the shop's google-services.json into tenant-assets (and sets push: true)
   // only when the shop has connected its own Firebase project. Without it the app is built exactly as before.
-  // Android only for now: the Android build job sets VAULTRA_PUSH_ANDROID=1, so iOS builds are not changed at all.
+  // The Android build job sets VAULTRA_PUSH_ANDROID=1.
   const push = process.env.VAULTRA_PUSH_ANDROID === "1" && !!t.push && fs.existsSync(path.join(__dirname, "tenant-assets", "google-services.json"));
+  // iPhone push goes straight to Apple with the shop's own APNs key (no Firebase file). The cloud build sets pushIos: true
+  // only when the shop has connected that key, and the iOS build job sets VAULTRA_PUSH_IOS=1. The expo-notifications plugin
+  // then adds the aps-environment entitlement; Xcode's automatic signing enables Push Notifications on the App ID and
+  // the App Store export signs it for Apple's production push service.
+  const pushIos = process.env.VAULTRA_PUSH_IOS === "1" && !!t.pushIos;
 
   const plugins = (common.plugins || []).map((p) => {
     if (Array.isArray(p) && p[0] === "expo-splash-screen") {
@@ -127,7 +132,7 @@ module.exports = ({ config }) => {
         backgroundColor: iconBg,
       },
     },
-    plugins: push ? [...plugins, ["expo-notifications", { color: (t.theme && t.theme.primaryColor) || "#D4AF37" }]] : plugins,
-    extra: { ...common.extra, tenant: { tenantId: t.tenantId, appName: t.appName, versionCode, push } },
+    plugins: push || pushIos ? [...plugins, ["expo-notifications", { color: (t.theme && t.theme.primaryColor) || "#D4AF37" }]] : plugins,
+    extra: { ...common.extra, tenant: { tenantId: t.tenantId, appName: t.appName, versionCode, push, pushIos } },
   });
 };

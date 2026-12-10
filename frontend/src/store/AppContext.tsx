@@ -6,7 +6,7 @@ import { storage } from "@/src/utils/storage";
 import { TENANT_NAME, TENANT_PHONE } from "@/src/format";
 import { LOCKED_TENANT_ID, tenantConfig, type TenantTheme } from "@/src/tenantConfig";
 import { applyBrandFonts, applyBrandTheme } from "@/src/theme";
-import { registerPush, unregisterPush } from "@/src/push";
+import { initPush, registerPush, unregisterPush } from "@/src/push";
 
 export const DEFAULT_TENANT = "demo-jeweller-001";
 // Branded builds identify themselves on the very first request
@@ -35,6 +35,11 @@ export type User = {
   referral_balance?: number;
   referred_by?: string | null;
   mpin_reset_at?: string | null;
+  /** The server holds this customer's MPIN (older app versions kept it only on the phone). */
+  has_mpin?: boolean;
+  mpin_set_at?: string | null;
+  /** Redemption is paused until then (the MPIN was replaced using OTP). */
+  redeem_hold_until?: string | null;
 };
 
 export type SilverPrice = { buy: number; sell: number; change: number; change_pct: number; direction: "up" | "down" };
@@ -49,6 +54,8 @@ export type Vault = {
   unrealized_pnl: number;
   unrealized_pct: number;
   pending_pickups: any[];
+  /** Open redeem pass, without its code (the code is shown only after the MPIN). */
+  active_pass?: { id: string; ref: string; item: string; grams: number; metal: string; expires_at: string } | null;
 };
 
 export type PriceAlert = {
@@ -81,6 +88,8 @@ type Ctx = {
   signIn: (token: string, user: User) => Promise<void>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
+  /** Apply fields the server just returned without waiting for the next refresh. */
+  patchUser: (p: Partial<User>) => void;
 };
 
 function toAbsUrl(u?: string): string {
@@ -145,10 +154,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, [price, alerts, token, tenant, reloadAlerts]);
 
-  // Branded builds with push connected: register this phone once the customer is logged in
+  // Branded builds with push connected. Ask "Allow notifications?" on the first launch (before login, like every
+  // consumer app), then register this phone once the customer is logged in.
   useEffect(() => {
-    if (token && user?.id) registerPush();
+    if (!booting) initPush();
+  }, [booting]);
+  useEffect(() => {
+    registerPush(!!(token && user?.id));
   }, [token, user?.id]);
+  // Back from the phone's Settings (where notifications may just have been allowed): register without a restart
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st === "active") registerPush();
+    });
+    return () => sub.remove();
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -208,6 +228,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (t) {
         setToken("user", String(t));
         setTok(String(t));
+        // Keep a customer who uses the app signed in: swap the session for a new one at every start.
+        // (The app is still locked by MPIN / fingerprint.) An expired session is handled by refresh().
+        api<{ access_token: string }>("/auth/refresh", { method: "POST" })
+          .then(async (r) => {
+            if (!r?.access_token) return;
+            setToken("user", r.access_token);
+            await storage.secureSet(TOKEN_KEY, r.access_token);
+          })
+          .catch(() => {});
       }
       setBooting(false);
     })();
@@ -330,6 +359,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTok(t);
   };
 
+  const patchUser = useCallback((p: Partial<User>) => {
+    setUser((u) => (u ? { ...u, ...p } : u));
+    setVault((v) => (v ? { ...v, user: { ...v.user, ...p } } : v));
+  }, []);
+
   const signOut = async () => {
     await unregisterPush();
     setToken("user", null);
@@ -340,7 +374,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AppCtx.Provider value={{ booting, token, user, tenant, tenantName, tenantPhone: TENANT_PHONE[tenant] || "", tenantLogo, tenantLocked, price, priceError, vault, alerts, unreadNotifs, reloadAlerts, reloadNotifs, setTenant, signIn, signOut, refresh }}>
+    <AppCtx.Provider value={{ booting, token, user, tenant, tenantName, tenantPhone: TENANT_PHONE[tenant] || "", tenantLogo, tenantLocked, price, priceError, vault, alerts, unreadNotifs, reloadAlerts, reloadNotifs, setTenant, signIn, signOut, refresh, patchUser }}>
       {children}
     </AppCtx.Provider>
   );

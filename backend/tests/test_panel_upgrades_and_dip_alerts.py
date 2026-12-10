@@ -1,5 +1,5 @@
 """Offline unit tests for Master/Shop panel upgrades, Security & Controls, Audit IP/Device + Clear,
-Shop Edit, Bifurcation Invoices backfill, Razorpay UPI AutoPay cancel/re-verify, and Auto Price-Dip Alerts.
+Shop Edit, Bifurcation Invoices backfill, Razorpay UPI AutoPay cancel (PUT) / re-verify, and Auto Price-Dip Alerts.
 Run: python -m pytest -c NUL tests/test_panel_upgrades_and_dip_alerts.py -v
 """
 import asyncio
@@ -85,57 +85,137 @@ def test_mc_put_broadcasts_and_updates_freeze_guard():
         server.PRICE.clear(); server.PRICE.update(orig_price)
 
 
-# 3. Razorpay UPI AutoPay real cancellation (POST .../cancel + GET re-verify)
-def test_mandate_cancel_uses_post_cancel_and_verifies():
-    saved = {}
-    mandate = {"customer": "cust_123", "token": "token_abc", "status": "active", "jid": "j1"}
+# 3. Razorpay UPI AutoPay real cancellation: PUT .../cancel, and "cancelled" only once NPCI has confirmed it
+def _run_mandate_cancel(mandate, fake_rzp):
+    saved, calls = {}, []
 
-    async def fake_rzp(cfg, method, path, body=None):
-        if method == "POST" and path == "/customers/cust_123/tokens/token_abc/cancel":
-            return {"id": "token_abc", "recurring_status": "cancellation_initiated"}
-        if method == "GET" and path == "/customers/cust_123/tokens/token_abc":
-            return {"id": "token_abc", "recurring_status": "cancellation_initiated"}
-        raise AssertionError(f"Unexpected Razorpay call: {method} {path}")
+    async def rzp(cfg, method, path, body=None):
+        calls.append((method, path))
+        return await fake_rzp(method, path)
 
     async def fake_put(kind, oid, rec):
         saved["rec"] = dict(rec)
 
     with patch.object(server, "_mandate_get", new=AsyncMock(return_value=dict(mandate))), \
          patch.object(server, "_pay_cfg", new=AsyncMock(return_value={"key_id": "k", "key_secret": "s"})), \
-         patch.object(server, "_rzp_call", new=AsyncMock(side_effect=fake_rzp)), \
+         patch.object(server, "_rzp_call", new=AsyncMock(side_effect=rzp)), \
          patch.object(server, "_mandate_put", new=AsyncMock(side_effect=fake_put)):
         res = asyncio.run(server._mandate_cancel("j1", "sip", "sip1"))
+    return res, saved.get("rec"), calls
 
-    assert res["ok"] is True and res["revoked"] is True
-    assert res["status"] == "cancellation_initiated"
-    assert saved["rec"]["status"] == "cancelled"
-    assert saved["rec"]["rzp_status"] == "cancellation_initiated"
+
+TOKEN_PATH = "/customers/cust_123/tokens/token_abc"
+ACTIVE_MANDATE = {"customer": "cust_123", "token": "token_abc", "status": "active", "jid": "j1"}
+
+
+def test_token_status_reads_recurring_details_first():
+    assert server._token_status({"recurring_details": {"status": "Confirmed"}, "status": None}) == "confirmed"
+    assert server._token_status({"recurring_status": "cancelled"}) == "cancelled"
+    assert server._token_status({"recurring_details": {"status": "paused"}, "recurring_status": "confirmed"}) == "paused"
+    assert server._token_status({}) == "" and server._token_status(None) == ""
+
+
+def test_mandate_cancel_uses_put_and_is_not_revoked_while_cancellation_initiated():
+    """Razorpay answers "cancellation_initiated": NPCI has only been asked, so the SIP must NOT be shown as cancelled yet."""
+    state = {"st": "confirmed"}
+
+    async def fake_rzp(method, path):
+        if method == "PUT" and path == TOKEN_PATH + "/cancel":
+            state["st"] = "cancellation_initiated"
+            return {"status": "cancellation_initiated"}
+        if method == "GET" and path == TOKEN_PATH:
+            return {"id": "token_abc", "recurring_details": {"status": state["st"]}}
+        raise AssertionError(f"Unexpected Razorpay call: {method} {path}")
+
+    res, rec, calls = _run_mandate_cancel(ACTIVE_MANDATE, fake_rzp)
+    assert ("PUT", TOKEN_PATH + "/cancel") in calls and not any(m == "POST" for m, _ in calls)
+    assert res["revoked"] is False and res["status"] == "cancelling" and res["rzp_status"] == "cancellation_initiated"
+    assert rec["status"] == "cancelling" and rec["rzp_status"] == "cancellation_initiated"
+    assert rec["cancel_requested_at"] and rec["cancel_requests"] == 1 and "cancel_error" not in rec
+
+
+def test_mandate_cancel_revoked_once_npci_confirms():
+    async def fake_rzp(method, path):
+        if method == "GET":
+            return {"id": "token_abc", "recurring_details": {"status": "cancelled"}}
+        raise AssertionError("no cancel request is needed for a mandate that is already cancelled")
+
+    pending = dict(ACTIVE_MANDATE, status="cancelling", rzp_status="cancellation_initiated", cancel_requested_at=server.now_iso())
+    res, rec, calls = _run_mandate_cancel(pending, fake_rzp)
+    assert res["ok"] is True and res["revoked"] is True and res["status"] == "cancelled"
+    assert rec["status"] == "cancelled" and rec["rzp_status"] == "cancelled" and rec["cancelled_at"]
+    assert calls == [("GET", TOKEN_PATH)]
+
+
+def test_mandate_cancel_does_not_resend_within_razorpay_lock_window():
+    """A second tap on Retry inside 60 s must only re-check: a second PUT would be refused (concurrent_request_in_progress)."""
+    async def fake_rzp(method, path):
+        if method == "GET":
+            return {"id": "token_abc", "recurring_details": {"status": "cancellation_initiated"}}
+        raise AssertionError("cancel must not be sent again so soon")
+
+    pending = dict(ACTIVE_MANDATE, status="cancelling", cancel_requested_at=server.now_iso(), cancel_attempts=1)
+    res, rec, calls = _run_mandate_cancel(pending, fake_rzp)
+    assert res["revoked"] is False and rec["cancel_attempts"] == 2
+    assert calls == [("GET", TOKEN_PATH)]
 
 
 def test_mandate_cancel_keeps_cancelling_when_unverified():
-    saved = {}
-    mandate = {"customer": "cust_123", "token": "token_abc", "status": "active", "jid": "j1"}
-
-    async def fake_rzp(cfg, method, path, body=None):
-        if method == "POST":
+    async def fake_rzp(method, path):
+        if method == "PUT":
             raise server.HTTPException(502, "NPCI timeout")
         if method == "GET":
-            return {"id": "token_abc", "recurring_status": "confirmed"}
+            return {"id": "token_abc", "recurring_details": {"status": "confirmed"}}
         raise AssertionError("Unexpected")
 
-    async def fake_put(kind, oid, rec):
-        saved["rec"] = dict(rec)
-
-    with patch.object(server, "_mandate_get", new=AsyncMock(return_value=dict(mandate))), \
-         patch.object(server, "_pay_cfg", new=AsyncMock(return_value={"key_id": "k", "key_secret": "s"})), \
-         patch.object(server, "_rzp_call", new=AsyncMock(side_effect=fake_rzp)), \
-         patch.object(server, "_mandate_put", new=AsyncMock(side_effect=fake_put)):
-        res = asyncio.run(server._mandate_cancel("j1", "sip", "sip1"))
-
+    res, rec, _ = _run_mandate_cancel(ACTIVE_MANDATE, fake_rzp)
     assert res["ok"] is False and res["revoked"] is False
     assert res["status"] == "cancelling"
-    assert saved["rec"]["status"] == "cancelling"
-    assert saved["rec"]["cancel_attempts"] == 1
+    assert rec["status"] == "cancelling"
+    assert rec["cancel_attempts"] == 1 and "NPCI timeout" in rec["cancel_error"]
+    assert "NPCI timeout" not in res["message"]  # the customer sees a plain message, not the gateway error
+
+
+def test_mandate_cancel_when_razorpay_is_unreachable_stays_cancelling():
+    async def fake_rzp(method, path):
+        raise server.HTTPException(502, "Could not reach Razorpay. Please try again")
+
+    res, rec, _ = _run_mandate_cancel(ACTIVE_MANDATE, fake_rzp)
+    assert res["revoked"] is False and rec["status"] == "cancelling"
+
+
+def test_cancel_retry_backoff_grows():
+    just_now = server.now_iso()
+    assert server._cancel_retry_due({}) is True
+    assert server._cancel_retry_due({"cancel_checked_at": just_now, "cancel_attempts": 1}) is False
+    old = (server.now_utc() - server.timedelta(seconds=130)).isoformat()
+    assert server._cancel_retry_due({"cancel_checked_at": old, "cancel_attempts": 1}) is True
+    assert server._cancel_retry_due({"cancel_checked_at": old, "cancel_attempts": 4}) is False
+
+
+def test_recurring_charge_refuses_a_mandate_that_is_not_usable():
+    async def fake_rzp(cfg, method, path, body=None):
+        if method == "GET":
+            return {"id": "token_abc", "recurring_details": {"status": "cancellation_initiated"}}
+        raise AssertionError("no order / debit may be created on a mandate that is being cancelled")
+
+    cust = SimpleNamespace(id="c1", email="", wallet_id="W1", phone="9999999999")
+    with patch.object(server, "_rzp_call", new=AsyncMock(side_effect=fake_rzp)):
+        with pytest.raises(server.MandateNotUsable) as ei:
+            asyncio.run(server._recurring_charge({"key_id": "k", "key_secret": "s"}, cust, dict(ACTIVE_MANDATE), 500.0, "r", {}, "sipr:s1"))
+    assert ei.value.mandate_status == "cancellation_initiated" and ei.value.status_code == 400
+
+
+def test_dip_quiet_hours_window():
+    from datetime import datetime, timezone
+    night = datetime(2026, 12, 10, 19, 30, tzinfo=timezone.utc)  # 01:00 Indian time
+    noon = datetime(2026, 12, 10, 6, 30, tzinfo=timezone.utc)    # 12:00 Indian time
+    with patch.object(server, "now_utc", return_value=night):
+        assert server._dip_quiet_now({"quiet_start": 22, "quiet_end": 8}) is True
+        assert server._dip_quiet_now({"quiet_start": 0, "quiet_end": 0}) is False
+    with patch.object(server, "now_utc", return_value=noon):
+        assert server._dip_quiet_now({"quiet_start": 22, "quiet_end": 8}) is False
+        assert server._dip_quiet_now({"quiet_start": 9, "quiet_end": 18}) is True
 
 
 # 4. Automatic Gold & Silver Dip Alert Engine (thresholds + cooldown + notifications)
@@ -164,7 +244,7 @@ def test_dip_alert_triggers_at_threshold_and_respects_cooldown():
             return FakeResult([])
 
         db = SimpleNamespace(execute=fake_exec, add=lambda obj: added.append(obj))
-        cfg = dict(server.DIP_DEFAULT_CFG, enabled=True, gold_thresholds=[5.0, 10.0], cooldown_hours=24)
+        cfg = dict(server.DIP_DEFAULT_CFG, enabled=True, gold_thresholds=[5.0, 10.0], cooldown_hours=24, quiet_start=0, quiet_end=0)
 
         with patch.object(server, "dip_cfg", new=AsyncMock(return_value=cfg)), \
              patch.object(server, "_json_setting", new=AsyncMock(return_value={"items": []})), \

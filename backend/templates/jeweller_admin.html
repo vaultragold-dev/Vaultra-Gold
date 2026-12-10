@@ -6,7 +6,7 @@
 <title>Shop Panel</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
 <script src="/api/admin/assets/panel.js?v=20261207a"></script>
-<script src="/api/admin/assets/panel_ext.js?v=20261207a"></script>
+<script src="/api/admin/assets/panel_ext.js?v=20261210b"></script>
 <script src="/api/admin/assets/panel_v4.js?v=20261207a"></script>
 </head>
 <body>
@@ -496,11 +496,11 @@ function vRedemptions() {
   const head = `<div class="page-head"><div><h2>Redemptions</h2><p>Hand over physical coins and jewellery against your customers' digital balance.</p></div></div>`;
   if (!S.pickups) return head + loading;
   const L = S.lookup;
-  return head + `<div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)">
-    <div class="card"><div class="card-h"><div><h3>Waiting for pickup</h3><p>Ask the customer for the 6-digit pickup code from their app</p></div><span class="badge amber">${S.pickups.length}</span></div>
+  return head + (typeof rpCard === 'function' ? rpCard() : '') + `<div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)">
+    <div class="card"><div class="card-h"><div><h3>Waiting for pickup</h3><p>Requests from older versions of the app: ask for the 6-digit pickup code</p></div><span class="badge amber">${S.pickups.length}</span></div>
       <div class="list">${S.pickups.length ? S.pickups.map((p) => `<div class="item"><div class="avatar">${esc(initials(p.customer_name))}</div><div class="grow"><div class="t">${esc(p.item)} · ${g4(p.grams)}</div><div class="s">${esc(p.customer_name)} · ${esc(p.wallet_id)} · ${dt(p.created_at)}${p.making_charges ? ' · making ' + inr(p.making_charges) : ''}</div></div>
         <input class="input" style="width:110px" maxlength="6" placeholder="Code" id="otp_${p.id}"><button class="btn sm primary" onclick="collect('${p.id}')">Hand over</button></div>`).join('') : '<div class="empty"><b>No pending pickups</b>New requests from the app appear here.</div>'}</div></div>
-    <div class="card"><div class="card-h"><div><h3>Redeem at counter</h3><p>For walk-in customers without an app request</p></div></div><div style="padding:20px">
+    <div class="card"><div class="card-h"><div><h3>Redeem at counter</h3><p>Only for customers who do not have the app with them. The customer gets a notification and the entry is logged.</p></div></div><div style="padding:20px">
       <div class="field"><label>Customer wallet ID</label><div style="display:flex;gap:8px"><input class="input" style="flex:1" id="rw" placeholder="e.g. VDG123456" value="${esc(L?.customer?.wallet_id || '')}"><button class="btn" onclick="lookupW()">Find</button></div></div>
       ${L ? (L.found ? `<div class="card pad" style="margin-top:14px;background:#FCFBF8"><b>${esc(L.customer.name)}</b><div style="font-size:12px;color:var(--mute)">${phoneFmt(L.customer.phone)} · KYC ${esc(L.customer.kyc_status)}</div>
         <div class="kv" style="margin-top:8px"><span>Gold available</span><b class="num">${g4(L.customer.gold_grams)}</b></div>
@@ -706,7 +706,16 @@ function vPayments() {
         <div class="field"><label>Webhook Secret <span class="sub">(the secret you type in step 4)</span></label><input class="input" id="pay_wsec" type="password" placeholder="${p.has_webhook_secret ? 'Saved (leave empty to keep)' : 'Create any strong password'}" autocomplete="new-password"></div>
         <button class="btn primary" id="pay-save" onclick="payConnect()">Verify & Connect</button>
         <div class="sub" style="margin-top:6px">We check the keys live with Razorpay before saving. Secrets are stored encrypted.</div>`)
-    + step(4, 'Add the webhook in Razorpay', `<ol class="sub" style="margin:0 0 10px;padding-left:18px;line-height:1.8"><li>Razorpay → <b>Account & Settings → Webhooks → Add New Webhook</b></li><li>Paste this URL and the same Webhook Secret as step 3</li><li>Tick events: <b>${p.webhook_events.join(', ')}</b> → Save</li></ol>
+    + step(4, 'Add the webhook in Razorpay', `<ol class="sub" style="margin:0 0 10px;padding-left:18px;line-height:1.8"><li>Razorpay → <b>Account & Settings → Webhooks → Add New Webhook</b></li><li>Paste this URL and the same Webhook Secret as step 3</li><li>Tick <b>all</b> of these events, then Save:
+          <div style="margin:6px 0 2px">Payments: <b>${esc((p.webhook_events_payment || []).join(', '))}</b></div>
+          <div>UPI AutoPay (SIP &amp; Gold Schemes): <b>${esc((p.webhook_events_autopay || []).join(', '))}</b></div></li></ol>
+        <div class="sub" style="background:#FFFAEB;border:1px solid #FEDF89;border-radius:10px;padding:10px 12px;margin:0 0 10px;line-height:1.6" data-testid="autopay-events-note">
+          <b>Do not skip the four <code>token.*</code> events.</b> When a customer cancels or pauses AutoPay, in your app or in GPay / PhonePe / Paytm, Razorpay tells your app through these events.
+          With them a cancelled SIP shows as <b>Cancelled</b> within minutes. Without them the app has to keep asking Razorpay, the SIP stays on "Cancelling" much longer, and a mandate cancelled in the UPI app is noticed only at the next debit.<br>
+          <b>Already added the webhook earlier?</b> In Razorpay open <b>Account &amp; Settings → Webhooks</b>, click your webhook → <b>Edit</b>, tick the four <code>token.*</code> events and Save. The URL and secret stay the same.</div>
+        <div class="sub" style="margin:0 0 10px" data-testid="webhook-seen">${(() => { const w = p.webhook_seen || {}; const d = (x) => esc(new Date(x).toLocaleString('en-IN'));
+          return (w.any ? `✓ Last event received from Razorpay: <b>${d(w.any)}</b>` : '○ No event received from Razorpay yet. Check the URL and secret above if you have already taken a payment.')
+            + '<br>' + (w.token ? `✓ Last AutoPay (token) event received: <b>${d(w.token)}</b>` : '○ No AutoPay (token) event received yet. This is normal until a customer starts a SIP; after that, if it still shows this, the four token.* events are not ticked.'); })()}</div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><code style="background:#F8F5EE;border:1px solid #EADFC8;border-radius:8px;padding:8px 10px;word-break:break-all;flex:1">${esc(p.webhook_url)}</code><button class="btn sm" onclick="copyTxt('${esc(p.webhook_url)}')">${icon('copy')} Copy</button></div>`);
 }
 

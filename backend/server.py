@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, asc, text, case
+from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, asc, text, case, bindparam
 from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
@@ -21,6 +21,7 @@ import white_label as wl
 import kyc_cashfree as ks
 import invoicing as inv
 import push_fcm as push
+import push_apns as apns
 import store_signing as ss
 import policies as pol
 import bcrypt, jwt
@@ -32,7 +33,7 @@ from database import get_db, init_db, AsyncSessionLocal
 from models import (
     Jeweller, Customer, OtpChallenge, Transaction, Order, PoolAccumulator,
     PoolContribution, BifurcationInvoice, Product, Pickup, SIP, Alert, Goal,
-    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck, Announcement, PushDevice
+    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck, Announcement, PushDevice, RedeemPass
 )
 
 JWT_SECRET = os.environ['JWT_SECRET']
@@ -939,6 +940,7 @@ def customer_dict(c: Customer):
         "wallet_balance": r2(c.wallet_balance or 0),
         "referred_by": c.referred_by,
         "mpin_reset_at": c.mpin_reset_at.isoformat() if getattr(c, "mpin_reset_at", None) else None,
+        **_mpin_state(c),
         "photo_url": ((c.profile or {}) if isinstance(getattr(c, "profile", None), dict) else {}).get("photo_url", ""),
         "created_at": c.created_at.isoformat() if c.created_at else "",
     }
@@ -1717,7 +1719,7 @@ async def otp_verify(body: OtpVerify, db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(customer)
 
-    token = make_token(customer.id, "customer", {"jeweller_id": jeweller_id})
+    token = make_token(customer.id, "customer", {"jeweller_id": jeweller_id, "otp_at": int(now_utc().timestamp())}, days=CUSTOMER_SESSION_DAYS)
     return {"access_token": token, "user": customer_dict(customer), "is_new_user": is_new}
 
 
@@ -1793,6 +1795,9 @@ async def delete_me(
         )
 
     await db.execute(delete(PushDevice).where(PushDevice.customer_id == customer.id))
+    await db.execute(text("DELETE FROM app_settings WHERE key = :k"), {"k": f"notifpref:{customer.id}"})
+    await db.execute(update(RedeemPass).where(RedeemPass.customer_id == customer.id, RedeemPass.status == "active").values(status="cancelled"))
+    customer.mpin_hash = None
     sips_result = await db.execute(select(SIP).where(SIP.customer_id == customer.id, SIP.status == "active"))
     for s in sips_result.scalars().all():
         s.status = "cancelled"
@@ -2297,6 +2302,8 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
     pending = [{"id": x.id, "item": x.item, "grams": r4(x.grams), "otp": x.otp, "status": x.status,
                 "tenant": x.jeweller_id, "created_at": x.created_at.isoformat() if x.created_at else ""} for x in pk.scalars().all()]
     cu = customer_dict(customer)
+    ap = (await db.execute(select(RedeemPass).where(RedeemPass.customer_id == customer.id, RedeemPass.status == "active",
+                                                    RedeemPass.expires_at > now_utc()).order_by(desc(RedeemPass.created_at)).limit(1))).scalar_one_or_none()
     value = r2(cu["gold_grams"] * sell)
     pnl = r2(value - cu["invested"])
     pnl_pct = r2(pnl / cu["invested"] * 100) if cu["invested"] > 0 else 0
@@ -2304,6 +2311,7 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
         "user": cu, "buy_rate": buy, "sell_rate": sell,
         "current_value": value, "unrealized_pnl": pnl, "unrealized_pct": pnl_pct,
         "pending_pickups": pending,
+        "active_pass": _pass_out(ap) if ap else None,
     }
 
 
@@ -2311,12 +2319,28 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
 @api.get("/transactions")
 async def my_transactions(
     type: Optional[str] = None,
+    metal: Optional[str] = Query(None, pattern="^(all|gold|silver)$"),
+    days: Optional[int] = Query(None, ge=1, le=3650),
+    date_from: Optional[str] = Query(None, max_length=10),
+    date_to: Optional[str] = Query(None, max_length=10),
     customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)
 ):
+    """Passbook. Filters: type (all | buy | sell | sip | redemption | gift | ...), metal (gold | silver),
+    period (days = last N days, or date_from / date_to as YYYY-MM-DD, Indian time)."""
     q = select(Transaction).where(Transaction.customer_id == customer.id)
     if type and type != "all":
-        type_groups = {"buy": ["buy", "buy_silver"], "gift": ["gift_sent", "gift_received"]}
+        type_groups = {"buy": ["buy", "buy_silver", "counter_sale"], "gift": ["gift_sent", "gift_received"]}
         q = q.where(Transaction.type.in_(type_groups[type]) if type in type_groups else Transaction.type == type)
+    if metal == "silver":
+        q = q.where(or_(Transaction.metal == "silver", Transaction.type == "buy_silver"))
+    elif metal == "gold":
+        q = q.where(or_(Transaction.metal.is_(None), Transaction.metal != "silver"), Transaction.type != "buy_silver")
+    if days:
+        q = q.where(Transaction.created_at >= now_utc() - timedelta(days=days))
+    if date_from:
+        q = q.where(Transaction.created_at >= _ist_day(date_from, "From date"))
+    if date_to:
+        q = q.where(Transaction.created_at < _ist_day(date_to, "To date") + timedelta(days=1))
     q = q.order_by(desc(Transaction.created_at)).limit(200)
     result = await db.execute(q)
     return [txn_dict(t) for t in result.scalars().all()]
@@ -2632,6 +2656,26 @@ def _mask(v: str) -> str:
     return (v[:4] + "•" * 6 + v[-4:]) if v and len(v) > 8 else ("•" * 6 if v else "")
 
 
+# Events every shop ticks on its Razorpay webhook (Shop panel -> Payments & API, step 4 shows these lists)
+RZP_EVENTS_PAYMENT = ["payment.captured", "order.paid", "payment.failed"]
+RZP_EVENTS_AUTOPAY = ["token.confirmed", "token.rejected", "token.paused", "token.cancelled"]
+
+
+async def _webhook_seen(jid: str, name: str):
+    """Remembers when this shop's webhook last delivered anything, and when it last delivered an AutoPay (token.*) event,
+    so the setup guide can show the shop whether its webhook is really working. Written at most every 10 minutes."""
+    try:
+        rec = await _json_setting(f"rzp_whseen:{jid}")
+        keys = ["any"] + (["token"] if name.startswith("token.") else [])
+        if all(_secs_since(rec.get(k)) < 600 for k in keys):
+            return
+        for k in keys:
+            rec[k] = now_iso()
+        await _setting(f"rzp_whseen:{jid}", json.dumps(rec))
+    except Exception:
+        pass  # only a hint for the panel: never get in the way of a payment event
+
+
 async def _pay_public(jid: str, request: Request) -> dict:
     r = await _pay_raw(jid)
     base = _public_base(request)
@@ -2647,7 +2691,10 @@ async def _pay_public(jid: str, request: Request) -> dict:
         "verified_at": r.get("verified_at"),
         "connected_via": r.get("via", "keys"),
         "webhook_url": f"{base}/api/payments/razorpay/webhook/{jid}",
-        "webhook_events": ["payment.captured", "order.paid", "payment.failed", "token.cancelled", "token.paused", "token.confirmed"],
+        "webhook_events": RZP_EVENTS_PAYMENT + RZP_EVENTS_AUTOPAY,
+        "webhook_events_payment": RZP_EVENTS_PAYMENT,
+        "webhook_events_autopay": RZP_EVENTS_AUTOPAY,  # without these a cancelled / paused AutoPay is noticed late
+        "webhook_seen": await _json_setting(f"rzp_whseen:{jid}"),  # {"any": iso, "token": iso}: shown in the setup guide
         "referral_link": link,
         "oauth_available": bool(os.environ.get("RAZORPAY_OAUTH_CLIENT_ID")),
     }
@@ -2841,6 +2888,7 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
     except ValueError:
         return {"ok": True}
     name = evt.get("event") or ""
+    await _webhook_seen(jid, name)
     if name.startswith("refund.") or name.startswith("payment.dispute."):
         try:
             await _payment_reversed_event(db, jid, name, evt.get("payload") or {})
@@ -3002,6 +3050,7 @@ async def sell_disabled(customer: Customer = Depends(get_current_customer)):
 
 @api.post("/redeem")
 async def redeem(body: RedeemRequest, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    _old_redeem_closed(customer)
     require_redeem_kyc(customer)
     customer = (await db.execute(select(Customer).where(Customer.id == customer.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
     # Check minimum redemption for their jeweller
@@ -3107,7 +3156,8 @@ async def toggle_sip(sip_id: str, customer: Customer = Depends(get_current_custo
     if not sip:
         raise HTTPException(404, "SIP not found")
     if sip.status not in ("active", "paused"):  # a pending (unpaid) or cancelled SIP can never be switched on from here
-        raise HTTPException(400, "This SIP is not active yet. Complete the UPI AutoPay setup first." if sip.status == "pending" else "This SIP is closed")
+        raise HTTPException(400, "This SIP is not active yet. Complete the UPI AutoPay setup first." if sip.status == "pending"
+                            else "This SIP is being cancelled" if sip.status == "cancelling" else "This SIP is closed")
     sip.status = "paused" if sip.status == "active" else "active"
     await db.commit()
     return {"id": sip.id, "status": sip.status}
@@ -3115,25 +3165,30 @@ async def toggle_sip(sip_id: str, customer: Customer = Depends(get_current_custo
 
 @api.delete("/sips/{sip_id}")
 async def cancel_sip(sip_id: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(SIP).where(SIP.id == sip_id, SIP.customer_id == customer.id))
-    sip = result.scalar_one_or_none()
+    """The customer cancels a SIP. Debits stop at once, but the SIP is reported (and shown in the app) as cancelled only
+    after the UPI AutoPay mandate is confirmed revoked at Razorpay/NPCI. Until then it stays "cancelling".
+    Safe to call again: it re-checks the mandate and answers with the current state."""
+    sip = (await db.execute(select(SIP).where(SIP.id == sip_id, SIP.customer_id == customer.id).with_for_update())).scalar_one_or_none()
     if not sip:
         raise HTTPException(404, "SIP not found")
+    if sip.status == "cancelled":
+        return {"ok": True, "status": "cancelled", "mandate_status": "cancelled", "message": "This SIP is already cancelled."}
+    if sip.status != "cancelling":
+        # Stop our own debits BEFORE talking to the bank: a timeout or crash below can never leave the SIP active
+        sip.status, sip.last_status, sip.last_error = "cancelling", "cancelling", MSG_CANCEL_SENT
+        await db.commit()
     res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
     if res.get("revoked"):
-        sip.status = "cancelled"
-        sip.last_status = "cancelled"
-        sip.last_error = ""
+        _sip_close(db, sip, "SIP cancelled",
+                   "Your SIP is cancelled and the UPI AutoPay mandate is revoked. No further debits will be made. "
+                   "Your saved metal remains safe in your vault.")
         await db.commit()
         return {"ok": True, "status": "cancelled", "mandate_status": res.get("status", "cancelled"),
-                "message": res.get("message") or "SIP cancelled and UPI AutoPay mandate revoked."}
-    # Mandate revoke could not be confirmed yet: block all future debits immediately and keep retrying in background
-    sip.status = "cancelling"
-    sip.last_status = "cancelling"
-    sip.last_error = (res.get("message") or "Waiting for bank/UPI AutoPay cancellation confirmation")[:200]
+                "message": "SIP cancelled and UPI AutoPay mandate revoked."}
+    sip.last_error = (res.get("message") or MSG_CANCEL_RETRY)[:200]
     await db.commit()
-    return {"ok": False, "status": "cancelling", "mandate_status": "cancelling",
-            "message": "Auto-debit is stopped, and we are confirming mandate cancellation with your bank/UPI app. You can tap Retry or cancel it directly in your UPI app's AutoPay section."}
+    return {"ok": False, "status": "cancelling", "mandate_status": res.get("rzp_status") or "cancelling",
+            "message": res.get("message") or MSG_CANCEL_RETRY}
 
 
 SIP_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
@@ -3292,6 +3347,9 @@ async def sip_scheduler():
                             await db.commit()
                             try:
                                 await _recurring_charge(cfg, customer, m, sip.amount, "sipr" + sip.id[:20], {"sip_id": sip.id, "what": "SIP instalment"}, f"sipr:{sip.id}")
+                            except MandateNotUsable as ce:  # cancelled / paused in the UPI app and the webhook was missed
+                                await _sip_mandate_lost(db, sip, m, ce.mandate_status)
+                                await db.commit()
                             except Exception as ce:  # the gateway refused to even start the debit
                                 detail = getattr(ce, "detail", None) or str(ce)
                                 await _sip_charge_failed(db, sip, f"Auto-debit could not be started: {str(detail)[:200]}")
@@ -3775,6 +3833,12 @@ async def jeweller_approve_redemption(body: RedemptionApprove, jeweller: Jewelle
         extra={"item": body.item, "approved_by": jeweller.owner_name, "metal": "silver" if is_silver else "gold"}
     )
     db.add(txn)
+    mname = "silver" if is_silver else "gold"
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=customer.id, type="vault", title=f"{body.grams:g} g {mname} redeemed at the store",
+                        message=f"{jeweller.business_name} recorded a redemption of {body.grams:g} g {mname} ({body.item}) at the counter, invoice {txn.invoice_no}. "
+                                "Not you? Contact the store immediately."))
+    await audit(db, "jeweller", jeweller, "redeem.counter", customer.wallet_id,
+                {"item": body.item, "grams": body.grams, "metal": mname, "invoice": txn.invoice_no}, jeweller.id)
     await db.commit()
     return {"ok": True, "transaction": txn_dict(txn), "customer": customer_dict(customer)}
 
@@ -4401,6 +4465,7 @@ async def _delete_customers(db, where_sql: str, params: dict):
         "DELETE FROM kyc_checks WHERE customer_id = ANY(:ids)",
         "DELETE FROM pool_contributions WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
         "DELETE FROM pickups WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
+        "DELETE FROM redeem_passes WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
         "DELETE FROM notifications WHERE customer_id = ANY(:ids)",
         "DELETE FROM push_devices WHERE customer_id = ANY(:ids)",
         "DELETE FROM wallet_transactions WHERE customer_id = ANY(:ids)",
@@ -4434,7 +4499,7 @@ async def master_delete_jeweller(jeweller_id: str, body: ShopDelete, admin: Mast
     p = {"jid": jeweller_id}
     for stmt in (
         "DELETE FROM kyc_checks WHERE jeweller_id = :jid", "DELETE FROM pool_contributions WHERE jeweller_id = :jid",
-        "DELETE FROM pickups WHERE jeweller_id = :jid", "DELETE FROM gifts WHERE jeweller_id = :jid",
+        "DELETE FROM pickups WHERE jeweller_id = :jid", "DELETE FROM redeem_passes WHERE jeweller_id = :jid", "DELETE FROM gifts WHERE jeweller_id = :jid",
         "DELETE FROM alerts WHERE jeweller_id = :jid", "DELETE FROM sips WHERE jeweller_id = :jid",
         "DELETE FROM orders WHERE jeweller_id = :jid", "DELETE FROM transactions WHERE jeweller_id = :jid",
         "DELETE FROM quotes WHERE jeweller_id = :jid", "DELETE FROM otp_challenges WHERE jeweller_id = :jid",
@@ -4453,6 +4518,8 @@ async def master_delete_jeweller(jeweller_id: str, body: ShopDelete, admin: Mast
 
 async def _reset_mpin(db, c, by: str):
     c.mpin_reset_at = now_utc()
+    c.mpin_hash, c.mpin_set_at, c.mpin_fails, c.mpin_locked_until = None, None, 0, None
+    await db.execute(update(RedeemPass).where(RedeemPass.customer_id == c.id, RedeemPass.status == "active").values(status="cancelled"))
     db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="Set a new MPIN",
                         message=f"{by} has reset your app MPIN. Please set a new 4-digit MPIN the next time you open the app."))
     await db.commit()
@@ -5778,6 +5845,7 @@ class RedeemGrams(BaseModel):
 
 @api.post("/redeem-requests")
 async def rr_create(body: RedeemGrams, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    _old_redeem_closed(customer)
     grams = r4(body.grams)
     j = (await db.execute(select(Jeweller).where(Jeweller.id == customer.jeweller_id))).scalar_one_or_none()
     is_silver = body.metal == "silver"
@@ -5846,6 +5914,468 @@ async def rr_act(rid: str, action: str, jeweller: Jeweller = Depends(get_current
     await db.commit()
     return {"ok": True, "status": "pending"}
 
+
+
+# ─── MPIN on the server ───────────────────────────────────────────────────────
+# The app used to keep the MPIN only on the phone, so every new login asked the customer to create it again and the
+# server could not ask for it before a redemption. Now the server keeps a hash: the same MPIN works after a new login
+# or on a new phone, and money-out actions are checked here, where a modified app cannot skip the check.
+MPIN_MAX_FAILS = 5         # wrong tries before the MPIN locks
+MPIN_LOCK_MIN = 15         # first lock; doubles after every further 5 wrong tries, up to one day
+MPIN_FRESH_OTP_MIN = 10    # an OTP login this recent may replace a forgotten MPIN
+REDEEM_COOLOFF_H = 24      # after a forgotten MPIN is replaced using OTP, nothing can be redeemed for this long
+CUSTOMER_SESSION_DAYS = 90
+
+
+def _mpin_secret(cid: str, pin: str) -> bytes:
+    """What bcrypt hashes: a keyed digest, so a copy of the database alone is not enough to try all 10,000 MPINs."""
+    return _b64.b64encode(hmac.new(JWT_SECRET.encode(), f"mpin:{cid}:{pin}".encode(), hashlib.sha256).digest())
+
+
+def _mpin_weak(pin: str) -> bool:
+    return len(set(pin)) == 1 or pin in "0123456789" or pin in "9876543210"
+
+
+def _aware(dt):
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _wait_text(secs: float) -> str:
+    mins = max(1, math.ceil(secs / 60))
+    if mins < 90:
+        return f"{mins} minute{'' if mins == 1 else 's'}"
+    return f"{math.ceil(mins / 60)} hours"
+
+
+def _ist_text(dt) -> str:
+    return _aware(dt).astimezone(inv.IST).strftime("%d %b, %I:%M %p")
+
+
+def _mpin_state(c) -> dict:
+    hold = _aware(getattr(c, "redeem_hold_until", None))
+    return {"has_mpin": bool(getattr(c, "mpin_hash", None)),
+            "mpin_set_at": _aware(c.mpin_set_at).isoformat() if getattr(c, "mpin_set_at", None) else None,  # always with a time zone
+            "redeem_hold_until": hold.isoformat() if hold and hold > now_utc() else None}
+
+
+def _otp_fresh(creds) -> bool:
+    """True when this session began with an OTP login in the last few minutes (refreshing a session keeps the old time)."""
+    p = decode_token(creds, "customer")
+    at = p.get("otp_at") or p.get("iat")  # sessions older than otp_at were always started by an OTP login
+    try:
+        return bool(at) and 0 <= now_utc().timestamp() - float(at) <= MPIN_FRESH_OTP_MIN * 60
+    except (TypeError, ValueError):
+        return False
+
+
+async def _locked_customer(db, cid: str):
+    return (await db.execute(select(Customer).where(Customer.id == cid).with_for_update().execution_options(populate_existing=True))).scalar_one()
+
+
+async def _mpin_check(db, c, pin: str):
+    """c is a locked customer row. Returns when the MPIN is right. A wrong try is counted and saved before the error
+    goes out, so closing the app or retrying in parallel cannot win extra guesses."""
+    if not c.mpin_hash:
+        raise HTTPException(409, "Set your MPIN first: close the app completely and open it again")
+    until = _aware(c.mpin_locked_until)
+    if until and until > now_utc():
+        raise HTTPException(423, f"MPIN is locked after too many wrong tries. Try again in {_wait_text((until - now_utc()).total_seconds())}, or use Forgot MPIN.")
+    if await asyncio.to_thread(bcrypt.checkpw, _mpin_secret(c.id, pin), c.mpin_hash.encode()):
+        c.mpin_fails, c.mpin_locked_until = 0, None
+        return
+    c.mpin_fails = (c.mpin_fails or 0) + 1
+    if c.mpin_fails % MPIN_MAX_FAILS == 0:
+        mins = min(24 * 60, MPIN_LOCK_MIN * 2 ** (c.mpin_fails // MPIN_MAX_FAILS - 1))
+        c.mpin_locked_until = now_utc() + timedelta(minutes=mins)
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="MPIN locked",
+                            message=f"Your MPIN was entered wrongly {MPIN_MAX_FAILS} times and is locked for {_wait_text(mins * 60)}. If this was not you, contact your store."))
+        await db.commit()
+        raise HTTPException(423, f"MPIN is locked after {MPIN_MAX_FAILS} wrong tries. Try again in {_wait_text(mins * 60)}, or use Forgot MPIN.")
+    left = MPIN_MAX_FAILS - c.mpin_fails % MPIN_MAX_FAILS
+    await db.commit()
+    raise HTTPException(400, f"Incorrect MPIN. {left} {'try' if left == 1 else 'tries'} left")
+
+
+class MpinBody(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+
+
+class MpinSet(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+    current_pin: Optional[str] = Field(None, pattern=r"^\d{4}$")
+    only_if_unset: bool = False  # the app handing over the MPIN an older version kept on the phone: never replaces one
+
+
+@api.post("/auth/refresh")
+async def auth_refresh(customer: Customer = Depends(get_current_customer), creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
+    """The app calls this when it starts: a customer who keeps using the app stays signed in (the app itself is still
+    locked by MPIN / fingerprint). The time of the OTP login is carried over, so a refreshed session is never 'fresh'."""
+    p = decode_token(creds, "customer")
+    return {"access_token": make_token(customer.id, "customer", {"jeweller_id": customer.jeweller_id, "otp_at": int(p.get("otp_at") or p.get("iat") or 0)},
+                                       days=CUSTOMER_SESSION_DAYS)}
+
+
+@api.post("/me/mpin")
+async def set_mpin(body: MpinSet, customer: Customer = Depends(get_current_customer),
+                   creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
+    """Sets the MPIN. Replacing an existing one needs the current MPIN, or an OTP login made in the last few minutes
+    (Forgot MPIN) - and that second way pauses redemption for a day, so a stolen phone or SIM cannot empty the vault."""
+    if _mpin_weak(body.pin):
+        raise HTTPException(400, "This MPIN is too easy to guess. Avoid 1234 or the same digit four times.")
+    c = await _locked_customer(db, customer.id)
+    had, forgot = bool(c.mpin_hash), False
+    if had and body.only_if_unset:
+        return {**_mpin_state(c), "changed": False}
+    if had:
+        if body.current_pin:
+            await _mpin_check(db, c, body.current_pin)
+        elif _otp_fresh(creds):
+            forgot = True
+        else:
+            raise HTTPException(409, "To set a new MPIN, sign in again with OTP (Forgot MPIN)")
+    c.mpin_hash = (await asyncio.to_thread(bcrypt.hashpw, _mpin_secret(c.id, body.pin), bcrypt.gensalt())).decode()
+    c.mpin_set_at, c.mpin_fails, c.mpin_locked_until = now_utc(), 0, None
+    if forgot:
+        c.redeem_hold_until = now_utc() + timedelta(hours=REDEEM_COOLOFF_H)
+        await db.execute(update(RedeemPass).where(RedeemPass.customer_id == c.id, RedeemPass.status == "active").values(status="cancelled"))
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="MPIN changed using OTP",
+                            message=f"A new MPIN was set after an OTP login. For your safety, redemption is paused until {_ist_text(c.redeem_hold_until)}. If this was not you, contact your store now."))
+    elif had:
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="MPIN changed",
+                            message="Your app MPIN was changed. If this was not you, contact your store now."))
+    await audit(db, "customer", c, "mpin.forgot_reset" if forgot else "mpin.change" if had else "mpin.set", c.wallet_id, None, c.jeweller_id)
+    await db.commit()
+    return {**_mpin_state(c), "changed": True}
+
+
+@api.post("/me/mpin/verify")
+async def verify_mpin(body: MpinBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """Used by the app lock after a new login or on a new phone: the customer types the MPIN they already have."""
+    c = await _locked_customer(db, customer.id)
+    await _mpin_check(db, c, body.pin)
+    await db.commit()
+    return {"ok": True, **_mpin_state(c)}
+
+
+# ─── Redeem pass: MPIN in the app → one-time QR → store confirms → vault is debited ─────────────────────────────────
+# 1. Customer picks what to collect and types the MPIN. The server checks MPIN, KYC and balance and issues a pass.
+#    Nothing is taken from the vault yet.
+# 2. The app shows a QR / 10-character code that lives for 10 minutes. Only its hash is stored. A new code needs the
+#    MPIN again, and replaces the old one.
+# 3. The store scans or types the code in the Shop Panel, sees who and what, and confirms. Only then, in one database
+#    transaction with both rows locked, is the pass marked used and the metal taken out. A pass works once.
+PASS_TTL_H = 24            # a pass that is not collected simply lapses; nothing was taken
+PASS_CODE_TTL_MIN = 10     # life of one QR / code
+PASS_CODE_LEN = 10
+PASS_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # no 0/O/1/I: easy to read out and type
+PASS_QR_PREFIX = "VRP1:"
+PASS_MAX_ATTEMPTS = 5      # wrong codes against one pass before it is cancelled
+PASS_SHOP_FAILS = 8        # wrong codes from one shop login ...
+PASS_SHOP_WINDOW = 600     # ... within this many seconds pause code entry for that shop
+_PASS_FAILS: dict = {}     # jeweller id -> times of recent wrong codes (the API runs as one process)
+PASS_COINS = (1, 2, 5, 10)
+
+
+def _pass_new_code() -> str:
+    return "".join(secrets.choice(PASS_ALPHABET) for _ in range(PASS_CODE_LEN))
+
+
+def _pass_norm(raw: str) -> str:
+    """Accepts what a scanner or a person types: the QR text, or the code with or without the dash / spaces."""
+    s = (raw or "").strip().upper()
+    if s.startswith(PASS_QR_PREFIX):
+        s = s[len(PASS_QR_PREFIX):]
+    return "".join(ch for ch in s if ch in PASS_ALPHABET)
+
+
+def _pass_hash(code: str) -> str:
+    return hmac.new(JWT_SECRET.encode(), f"redeem-pass:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _pass_live(p) -> bool:
+    """Marks a lapsed pass as expired. True while the pass can still be used."""
+    if p.status == "active" and _aware(p.expires_at) <= now_utc():
+        p.status = "expired"
+    return p.status == "active"
+
+
+def _pass_out(p, code: str = None) -> dict:
+    d = {"id": p.id, "ref": p.ref, "kind": p.kind, "metal": p.metal, "grams": r4(p.grams or 0), "item": p.item,
+         "making_charges": r2(p.making_charges or 0), "status": p.status, "tenant": p.jeweller_id,
+         "created_at": p.created_at.isoformat() if p.created_at else None,
+         "expires_at": _aware(p.expires_at).isoformat() if p.expires_at else None,
+         "used_at": p.used_at.isoformat() if p.used_at else None}
+    if code:
+        d.update({"code": f"{code[:5]}-{code[5:]}", "qr": PASS_QR_PREFIX + code,
+                  "code_expires_at": _aware(p.code_expires_at).isoformat(), "code_ttl": PASS_CODE_TTL_MIN * 60})
+    return d
+
+
+def _redeem_hold(c):
+    until = _aware(getattr(c, "redeem_hold_until", None))
+    if until and until > now_utc():
+        raise HTTPException(409, f"For your safety, redemption is paused until {_ist_text(until)} because your MPIN was reset with OTP. "
+                                 "Need it sooner? Visit the store with your ID.")
+
+
+def _old_redeem_closed(c):
+    """Apps that know the MPIN + QR pass must use it: the older routes do not ask for the MPIN."""
+    if getattr(c, "mpin_hash", None):
+        raise HTTPException(409, "Please update the app to redeem. Redemption now needs your MPIN and a QR pass.")
+
+
+class PassCreate(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+    kind: str = Field(pattern="^(grams|coin|product)$")
+    metal: str = Field("gold", pattern="^(gold|silver)$")
+    grams: Optional[float] = Field(None, gt=0, le=100000)
+    form: str = Field("coin", pattern="^(coin|bar)$")
+    coin_grams: Optional[float] = None
+    product_id: Optional[str] = None
+
+
+async def _pass_item(db, c, j, body):
+    """What the pass is for -> (metal, grams of fine metal, item name, making charges, product id). Same rules as before."""
+    min_gold = max(1.0, (j.min_redemption_grams if j else 1.0) or 1.0)
+    if body.kind == "grams":
+        if not body.grams:
+            raise HTTPException(400, "Enter how many grams you want to redeem")
+        silver = body.metal == "silver"
+        grams, min_g = r4(body.grams), (10.0 if silver else min_gold)
+        if grams < min_g:
+            raise HTTPException(400, f"Minimum redemption is {min_g:g}g")
+        return body.metal, grams, f"{grams:g}g {'999 Pure Silver' if silver else '24K Gold'} {'Bar' if body.form == 'bar' else 'Coin'}", 0.0, None
+    if body.kind == "coin":
+        if body.coin_grams not in PASS_COINS:
+            raise HTTPException(400, "Invalid coin denomination")
+        if body.coin_grams < min_gold:
+            raise HTTPException(400, f"Minimum redemption is {min_gold:g}g for your jeweller")
+        return "gold", float(body.coin_grams), f"{body.coin_grams:g}g 24K Gold Coin", 250.0, None
+    p = (await db.execute(select(Product).where(Product.id == body.product_id, Product.jeweller_id == c.jeweller_id))).scalar_one_or_none()
+    if not p or p.is_active is False:
+        raise HTTPException(404, "Product not found")
+    if p.purity == "999":
+        raise HTTPException(400, "Silver items can be bought at the store; they cannot be redeemed from your gold vault")
+    grams = r4(p.grams * PURITY_PCT.get(p.purity, PURITY_PCT["22K"]) / 100)  # 24K-equivalent fine gold
+    if grams < min_gold:
+        raise HTTPException(400, f"Minimum redemption is {min_gold:g}g for your jeweller")
+    return "gold", grams, p.name, float(product_making(p, gold_rate(c.jeweller_id)[0])[1] or 0), p.id
+
+
+@api.post("/redeem-passes")
+async def pass_create(body: PassCreate, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    c = await _locked_customer(db, customer.id)
+    require_redeem_kyc(c)
+    _redeem_hold(c)
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == c.jeweller_id))).scalar_one_or_none()
+    metal, grams, item, making, product_id = await _pass_item(db, c, j, body)
+    have = (c.silver_grams if metal == "silver" else c.gold_grams) or 0
+    if grams > have + 1e-9:
+        raise HTTPException(400, f"You have only {r4(have)}g {metal} in your vault")
+    await _mpin_check(db, c, body.pin)  # last: every wrong MPIN is counted, every right one clears the count
+    # one open pass per customer: a new one replaces the old
+    await db.execute(update(RedeemPass).where(RedeemPass.customer_id == c.id, RedeemPass.status == "active").values(status="cancelled"))
+    code, now = _pass_new_code(), now_utc()
+    p = RedeemPass(id=str(uuid.uuid4()), ref="RP-" + "".join(secrets.choice(PASS_ALPHABET) for _ in range(6)), customer_id=c.id,
+                   jeweller_id=c.jeweller_id, kind=body.kind, metal=metal, grams=grams, item=item, product_id=product_id,
+                   making_charges=making, code_hash=_pass_hash(code), code_expires_at=now + timedelta(minutes=PASS_CODE_TTL_MIN),
+                   attempts=0, status="active", expires_at=now + timedelta(hours=PASS_TTL_H), created_at=now)
+    db.add(p)
+    await audit(db, "customer", c, "redeem.pass.create", p.ref, {"item": item, "grams": grams, "metal": metal}, c.jeweller_id)
+    await db.commit()
+    return _pass_out(p, code)
+
+
+@api.get("/redeem-passes")
+async def pass_list(customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(RedeemPass).where(RedeemPass.customer_id == customer.id).order_by(desc(RedeemPass.created_at)).limit(20))).scalars().all()
+    changed = [p for p in rows if p.status == "active" and not _pass_live(p)]
+    if changed:
+        await db.commit()
+    return [_pass_out(p) for p in rows]
+
+
+async def _my_pass(db, customer, pid: str, lock: bool = False):
+    q = select(RedeemPass).where(RedeemPass.id == pid, RedeemPass.customer_id == customer.id)
+    p = (await db.execute(q.with_for_update() if lock else q)).scalar_one_or_none()
+    if not p:
+        raise HTTPException(404, "Redeem pass not found")
+    return p
+
+
+@api.get("/redeem-passes/{pid}")
+async def pass_get(pid: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """The app polls this while the QR is on screen, to show 'collected' the moment the store confirms."""
+    p = await _my_pass(db, customer, pid)
+    if p.status == "active" and not _pass_live(p):
+        await db.commit()
+    out = _pass_out(p)
+    out["code_active"] = bool(p.status == "active" and p.code_expires_at and _aware(p.code_expires_at) > now_utc())
+    if p.status == "used" and p.transaction_id:
+        t = (await db.execute(select(Transaction).where(Transaction.id == p.transaction_id))).scalar_one_or_none()
+        out["invoice_no"] = t.invoice_no if t else ""
+    return out
+
+
+@api.post("/redeem-passes/{pid}/code")
+async def pass_new_code(pid: str, body: MpinBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """A fresh QR for an open pass (the old one stops working). Needs the MPIN every time."""
+    c = await _locked_customer(db, customer.id)
+    p = await _my_pass(db, customer, pid, lock=True)
+    if not _pass_live(p):
+        await db.commit()
+        raise HTTPException(409, f"This pass is {p.status}. Start a new redemption.")
+    await _mpin_check(db, c, body.pin)
+    code = _pass_new_code()
+    p.code_hash, p.code_expires_at, p.attempts = _pass_hash(code), now_utc() + timedelta(minutes=PASS_CODE_TTL_MIN), 0
+    await db.commit()
+    return _pass_out(p, code)
+
+
+@api.delete("/redeem-passes/{pid}")
+async def pass_cancel(pid: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    p = await _my_pass(db, customer, pid, lock=True)
+    if p.status == "used":
+        raise HTTPException(409, "This pass was already used at the store")
+    if p.status == "active":
+        p.status, p.code_hash = "cancelled", ""
+    await db.commit()
+    return _pass_out(p)
+
+
+# ── Shop Panel side ──
+class PassCode(BaseModel):
+    code: str = Field(min_length=4, max_length=80)
+
+
+def _pass_shop_guard(jid: str):
+    recent = [t for t in _PASS_FAILS.get(jid, []) if time.time() - t < PASS_SHOP_WINDOW]
+    _PASS_FAILS[jid] = recent
+    if len(recent) >= PASS_SHOP_FAILS:
+        raise HTTPException(429, f"Too many wrong codes. Code entry is paused for {_wait_text(PASS_SHOP_WINDOW - (time.time() - recent[0]))}.")
+
+
+async def _pass_shop_fail(db, jeweller):
+    fails = _PASS_FAILS.setdefault(jeweller.id, [])
+    fails.append(time.time())
+    if len(fails) == PASS_SHOP_FAILS:
+        await _shop_alert(db, jeweller.id, "Many wrong redeem codes were entered",
+                          f"{PASS_SHOP_FAILS} wrong redeem codes were entered in your panel within {PASS_SHOP_WINDOW // 60} minutes, so code entry is paused for a few minutes. "
+                          "If this was not your staff, change your panel password.")
+        await audit(db, "jeweller", jeweller, "redeem.pass.wrong_codes", "", {"count": PASS_SHOP_FAILS}, jeweller.id)
+
+
+def _pass_shop_out(p, c, invoice: str = "") -> dict:
+    have = ((c.silver_grams if p.metal == "silver" else c.gold_grams) or 0) if c else 0
+    left = int((_aware(p.code_expires_at) - now_utc()).total_seconds()) if p.code_expires_at else 0
+    return {**_pass_out(p), "code_seconds_left": max(0, left), "used_by": p.used_by or "", "invoice_no": invoice,
+            "balance": r4(have), "balance_after": r4(max(0.0, have - (p.grams or 0))), "enough": have + 1e-9 >= (p.grams or 0),
+            "customer": {"name": (f"{c.first_name or ''} {c.last_name or ''}".strip() or "Customer") if c else "Customer",
+                         "phone": c.phone if c else "", "wallet_id": c.wallet_id if c else "", "kyc_status": c.kyc_status if c else "",
+                         "photo_url": ((c.profile or {}) if c and isinstance(c.profile, dict) else {}).get("photo_url", "")}}
+
+
+@api.post("/jeweller/v3/redeem-pass/lookup")
+async def pass_lookup(body: PassCode, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Step 1 at the counter: the scanned / typed code shows who the customer is and what they came for. Changes nothing."""
+    _pass_shop_guard(jeweller.id)
+    code = _pass_norm(body.code)
+    p = None
+    if len(code) == PASS_CODE_LEN:
+        p = (await db.execute(select(RedeemPass).where(RedeemPass.jeweller_id == jeweller.id, RedeemPass.code_hash == _pass_hash(code))
+                              .order_by(desc(RedeemPass.created_at)).limit(1))).scalar_one_or_none()
+    if not p:
+        await _pass_shop_fail(db, jeweller)
+        await db.commit()
+        raise HTTPException(404, "No redeem pass matches this code. Ask the customer to open the pass in their app and show the code again.")
+    if not _pass_live(p):
+        await db.commit()
+        raise HTTPException(409, f"This pass is {p.status}. Ask the customer to start a new redemption in the app.")
+    if _aware(p.code_expires_at) <= now_utc():
+        raise HTTPException(410, "This code has expired. Ask the customer to tap 'Show new code' in the app.")
+    c = (await db.execute(select(Customer).where(Customer.id == p.customer_id))).scalar_one_or_none()
+    return _pass_shop_out(p, c)
+
+
+@api.post("/jeweller/v3/redeem-pass/{pid}/confirm")
+async def pass_confirm(pid: str, body: PassCode, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Step 2: hand over and debit the vault, in one transaction. The pass and the customer are locked, so a double
+    click, two counters or a replayed request can never debit twice."""
+    _pass_shop_guard(jeweller.id)
+    p = (await db.execute(select(RedeemPass).where(RedeemPass.id == pid, RedeemPass.jeweller_id == jeweller.id).with_for_update())).scalar_one_or_none()
+    if not p:
+        raise HTTPException(404, "Redeem pass not found")
+    if p.status == "used":  # the same click arriving twice: answer the same, change nothing
+        t = (await db.execute(select(Transaction).where(Transaction.id == p.transaction_id))).scalar_one_or_none()
+        c = (await db.execute(select(Customer).where(Customer.id == p.customer_id))).scalar_one_or_none()
+        return {"ok": True, "already": True, "pass": _pass_shop_out(p, c, t.invoice_no if t else "")}
+    if not _pass_live(p):
+        await db.commit()
+        raise HTTPException(409, f"This pass is {p.status}. Ask the customer to start a new redemption in the app.")
+    code = _pass_norm(body.code)
+    if not p.code_hash or not hmac.compare_digest(p.code_hash, _pass_hash(code)):
+        p.attempts = (p.attempts or 0) + 1
+        if p.attempts >= PASS_MAX_ATTEMPTS:
+            p.status, p.code_hash = "cancelled", ""
+        await _pass_shop_fail(db, jeweller)
+        await db.commit()
+        raise HTTPException(400, "The code does not match this pass. Scan the customer's QR again.")
+    if _aware(p.code_expires_at) <= now_utc():
+        raise HTTPException(410, "This code has expired. Ask the customer to tap 'Show new code' in the app.")
+    c = await _locked_customer(db, p.customer_id)
+    if (c.status or "active") != "active":
+        raise HTTPException(409, "This customer's account is not active")
+    try:
+        require_redeem_kyc(c)
+    except HTTPException:
+        raise HTTPException(409, "This customer's KYC is not approved any more. They must complete KYC in the app first.")
+    silver = p.metal == "silver"
+    have = (c.silver_grams if silver else c.gold_grams) or 0
+    if p.grams > have + 1e-9:
+        raise HTTPException(409, f"The customer now has only {r4(have)}g {p.metal} in the vault. Nothing was deducted.")
+    if silver:
+        c.silver_grams = r4(max(0.0, have - p.grams))
+        rate = silver_rate(jeweller.id)[0]
+    else:
+        avg = (c.invested / have) if have > 0 else 0
+        c.gold_grams = r4(max(0.0, have - p.grams))
+        c.invested = r2(max(0.0, (c.invested or 0) - avg * p.grams))
+        rate = gold_rate(jeweller.id)[0]
+    by = jeweller.owner_name or jeweller.business_name or ""
+    txn = Transaction(id=str(uuid.uuid4()), invoice_no=invoice_no(), customer_id=c.id, jeweller_id=jeweller.id, type="redemption",
+                      metal=p.metal, grams=p.grams, rate=rate, amount=r2(p.grams * rate), gst=0, total=r2(p.making_charges or 0),
+                      method="vault_silver" if silver else "vault_gold", status="completed", note=f"{p.item} · Collected at store",
+                      extra={"item": p.item, "metal": p.metal, "making_charges": r2(p.making_charges or 0), "pass_ref": p.ref, "approved_by": by})
+    db.add(txn)
+    await db.flush()
+    p.status, p.transaction_id, p.used_at, p.used_by, p.code_hash = "used", txn.id, now_utc(), by[:100], ""
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="vault", title=f"{p.grams:g} g {p.metal} collected at the store",
+                        message=f"You collected {p.item} at {jeweller.business_name}. {p.grams:g} g {p.metal} left your vault (pass {p.ref}, invoice {txn.invoice_no}). "
+                                "Not you? Contact the store immediately."))
+    await audit(db, "jeweller", jeweller, "redeem.pass.confirm", p.ref,
+                {"customer": c.wallet_id, "item": p.item, "grams": p.grams, "metal": p.metal, "invoice": txn.invoice_no}, jeweller.id)
+    await db.commit()
+    return {"ok": True, "already": False, "transaction": txn_dict(txn), "pass": _pass_shop_out(p, c, txn.invoice_no)}
+
+
+@api.get("/jeweller/v3/redeem-passes")
+async def pass_shop_list(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Open passes (customers who may walk in) and the latest ones handed over. Never contains a code."""
+    rows = (await db.execute(select(RedeemPass, Customer).join(Customer, Customer.id == RedeemPass.customer_id)
+            .where(RedeemPass.jeweller_id == jeweller.id, RedeemPass.status.in_(("active", "used")),
+                   RedeemPass.created_at >= now_utc() - timedelta(days=7))
+            .order_by(desc(RedeemPass.created_at)).limit(60))).all()
+    out = {"open": [], "done": []}
+    for p, c in rows:
+        if p.status == "active" and _aware(p.expires_at) <= now_utc():
+            continue
+        row = {"id": p.id, "ref": p.ref, "item": p.item, "grams": r4(p.grams or 0), "metal": p.metal, "status": p.status,
+               "name": f"{c.first_name or ''} {c.last_name or ''}".strip() or "Customer", "wallet_id": c.wallet_id,
+               "created_at": p.created_at.isoformat() if p.created_at else None, "used_at": p.used_at.isoformat() if p.used_at else None,
+               "used_by": p.used_by or ""}
+        out["open" if p.status == "active" else "done"].append(row)
+    out["done"] = out["done"][:15]
+    return out
 
 
 # ─── MT5 cover: customer buys are booked as BUY orders on the MT5 account ─────
@@ -6194,13 +6724,30 @@ async def _push_sa(jid: str) -> Optional[dict]:
         return None
 
 
+async def _apns_cfg(jid: str) -> Optional[dict]:
+    """The shop's APNs Auth Key (iPhone push) when it is connected and switched on, or None."""
+    r = await _json_setting(f"apns:{jid}")
+    if not r.get("enabled") or not r.get("key_enc"):
+        return None
+    key = _dec(r["key_enc"])
+    return {"key": key, "key_id": r.get("key_id", ""), "team_id": r.get("team_id", "")} if key else None
+
+
 async def _push_public(j, db) -> dict:
     r = await _json_setting(f"push:{j.id}")
-    devices = (await db.execute(select(func.count()).select_from(PushDevice).where(PushDevice.jeweller_id == j.id))).scalar() or 0
+    a = await _json_setting(f"apns:{j.id}")
+    rows = (await db.execute(select(PushDevice.platform, func.count()).where(PushDevice.jeweller_id == j.id).group_by(PushDevice.platform))).all()
+    n = {}
+    for platform, count in rows:
+        k = "ios" if platform == "ios" else "android"
+        n[k] = n.get(k, 0) + (count or 0)
     return {"connected": bool(r.get("sa_enc")), "enabled": bool(r.get("enabled")), "project_id": r.get("project_id", ""),
             "client_email": r.get("client_email", ""), "has_google_services": bool(r.get("google_services")),
             "package_name": _app_package(j), "verified_at": r.get("verified_at"), "connected_at": r.get("connected_at"),
-            "last_error": r.get("last_error", ""), "devices": devices}
+            "last_error": r.get("last_error", ""), "devices": n.get("android", 0),
+            "ios": {"connected": bool(a.get("key_enc")), "enabled": bool(a.get("enabled")), "key_id": a.get("key_id", ""),
+                    "team_id": a.get("team_id", ""), "bundle_id": _app_package(j), "verified_at": a.get("verified_at"),
+                    "connected_at": a.get("connected_at"), "last_error": a.get("last_error", ""), "devices": n.get("ios", 0)}}
 
 
 @api.get("/jeweller/v3/push")
@@ -6248,8 +6795,46 @@ async def jp_push_save(body: PushConfigBody, jeweller: Jeweller = Depends(get_cu
 @api.post("/jeweller/v3/push/disconnect")
 async def jp_push_disconnect(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
     await _setting(f"push:{jeweller.id}", json.dumps({}))
-    await db.execute(delete(PushDevice).where(PushDevice.jeweller_id == jeweller.id))
+    await db.execute(delete(PushDevice).where(PushDevice.jeweller_id == jeweller.id, PushDevice.platform != "ios"))
     await audit(db, "jeweller", jeweller, "push.disconnected", jeweller.id, {}, jeweller.id)
+    await db.commit()
+    return await _push_public(jeweller, db)
+
+
+class PushIosBody(BaseModel):
+    p8: str = Field(default="", max_length=6000)  # the APNs Auth Key file (AuthKey_XXXXXXXXXX.p8); empty = keep the saved key
+    key_id: str = Field(default="", max_length=20)
+    team_id: str = Field(default="", max_length=20)
+    enabled: bool = True
+
+
+@api.put("/jeweller/v3/push/ios")
+async def jp_push_ios_save(body: PushIosBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """iPhone push: the shop's own APNs Auth Key. It is checked with Apple before it is saved, and stored encrypted."""
+    cur = await _json_setting(f"apns:{jeweller.id}")
+    rec = dict(cur)
+    if body.p8.strip():
+        try:
+            cfg = apns.parse_key(body.p8, body.key_id, body.team_id)
+            await apns.check(cfg, _app_package(jeweller))  # never save a key that cannot send
+        except push.PushError as e:
+            raise HTTPException(400, str(e))
+        rec |= {"key_enc": _enc(cfg["key"]), "key_id": cfg["key_id"], "team_id": cfg["team_id"],
+                "verified_at": now_iso(), "connected_at": now_iso(), "last_error": ""}
+    elif not cur.get("key_enc"):
+        raise HTTPException(400, "Upload the APNs Auth Key (.p8 file) from Apple Developer")
+    rec["enabled"] = bool(body.enabled)
+    await _setting(f"apns:{jeweller.id}", json.dumps(rec))
+    await audit(db, "jeweller", jeweller, "push.ios_config_saved", jeweller.id, {"key_id": rec.get("key_id", ""), "team_id": rec.get("team_id", ""), "enabled": rec["enabled"]}, jeweller.id)
+    await db.commit()
+    return await _push_public(jeweller, db)
+
+
+@api.post("/jeweller/v3/push/ios/disconnect")
+async def jp_push_ios_disconnect(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    await _setting(f"apns:{jeweller.id}", json.dumps({}))
+    await db.execute(delete(PushDevice).where(PushDevice.jeweller_id == jeweller.id, PushDevice.platform == "ios"))
+    await audit(db, "jeweller", jeweller, "push.ios_disconnected", jeweller.id, {}, jeweller.id)
     await db.commit()
     return await _push_public(jeweller, db)
 
@@ -6260,19 +6845,25 @@ class PushTestBody(BaseModel):
 
 @api.post("/jeweller/v3/push/test")
 async def jp_push_test(body: PushTestBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    """Sends a real test notification to the phones of one of the shop's own customers (usually the owner's number)."""
+    """Sends a real test notification to the phones (Android and iPhone) of one of the shop's own customers."""
     sa = await _push_sa(jeweller.id)
-    if not sa:
-        raise HTTPException(400, "Connect Firebase and switch push on first")
+    ios = await _apns_cfg(jeweller.id)
+    if not sa and not ios:
+        raise HTTPException(400, "Connect Firebase (Android) or your Apple key (iPhone) and switch push on first")
     c = (await db.execute(select(Customer).where(Customer.jeweller_id == jeweller.id, Customer.phone == norm_phone(body.phone)))).scalar_one_or_none()
     devices = (await db.execute(select(PushDevice).where(PushDevice.customer_id == c.id))).scalars().all() if c else []
+    devices = [d for d in devices if (ios if d.platform == "ios" else sa)]  # only phones whose platform is connected
     if not devices:
         raise HTTPException(400, "No phone with this number is ready for notifications yet. Install the latest version of your app on it, "
                                  "log in with this number and allow notifications, then try again.")
-    sent = 0
+    sent, text_ = 0, "Test notification: push is working on this phone."
     try:
         for d in devices:
-            if await push.send(sa, d.token, jeweller.business_name, "Test notification: push is working on this phone.", {"type": "test"}) == "sent":
+            if d.platform == "ios":
+                res = await apns.send(ios, d.token, _app_package(jeweller), jeweller.business_name, text_, {"type": "test"})
+            else:
+                res = await push.send(sa, d.token, jeweller.business_name, text_, {"type": "test"})
+            if res == "sent":
                 sent += 1
             else:
                 await db.delete(d)
@@ -6293,6 +6884,8 @@ class PushTokenBody(BaseModel):
 @api.post("/devices/push-token")
 async def device_push_token(body: PushTokenBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     """The app calls this after login when notifications are allowed. A phone token belongs to whoever is logged in on it now."""
+    if body.platform == "ios" and not apns.is_device_token(body.token):
+        raise HTTPException(400, "This is not a valid iPhone notification token")
     d = (await db.execute(select(PushDevice).where(PushDevice.token == body.token))).scalar_one_or_none()
     if d:
         d.customer_id, d.jeweller_id, d.platform, d.updated_at = customer.id, customer.jeweller_id, body.platform, now_utc()
@@ -6319,9 +6912,63 @@ async def tenant_google_services(jid: str):
     return Response(r["google_services"], media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
+@api.get("/tenant/{jid}/push-ios.json")
+async def tenant_push_ios(jid: str):
+    """Read by the app build: iPhone push is added to this shop's iOS app only when the shop has connected its Apple key."""
+    r = await _json_setting(f"apns:{jid}")
+    if not r.get("enabled") or not r.get("key_enc"):
+        raise HTTPException(404, "iPhone push is not connected for this store")
+    return {"enabled": True}
+
+
+# What a customer can switch off in the app (Profile → Notifications). Only the PUSH is held back: the notice still
+# appears in the in-app bell. Transactional pushes (payments, SIP debits, KYC, direct messages) are never muted.
+# Apple requires this choice for promotional notifications (App Review guideline 4.5.4).
+NOTIF_PREFS = ("price_alerts", "offers")
+PUSH_PREF_FOR = {"price_dip": "price_alerts", "price": "price_alerts", "offer": "offers"}  # notification type -> preference
+
+
+class NotifPrefsBody(BaseModel):
+    price_alerts: bool = True
+    offers: bool = True
+
+
+@api.get("/me/notification-prefs")
+async def my_notification_prefs(customer: Customer = Depends(get_current_customer)):
+    p = await _json_setting(f"notifpref:{customer.id}")
+    return {k: p.get(k) is not False for k in NOTIF_PREFS}
+
+
+@api.put("/me/notification-prefs")
+async def save_notification_prefs(body: NotifPrefsBody, customer: Customer = Depends(get_current_customer)):
+    p = {k: bool(getattr(body, k)) for k in NOTIF_PREFS}
+    await _setting(f"notifpref:{customer.id}", json.dumps(p))
+    return p
+
+
+async def _notif_muted(db, customer_ids) -> dict:
+    """customer id -> the preferences that customer has switched off."""
+    ids = list(customer_ids)
+    if not ids:
+        return {}
+    rows = (await db.execute(text("SELECT key, value FROM app_settings WHERE key IN :k").bindparams(bindparam("k", expanding=True)),
+                             {"k": [f"notifpref:{c}" for c in ids]})).all()
+    out = {}
+    for key, raw in rows:
+        try:
+            p = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        off = {k for k in NOTIF_PREFS if isinstance(p, dict) and p.get(k) is False}
+        if off:
+            out[key.split(":", 1)[1]] = off
+    return out
+
+
 async def _push_pending() -> int:
-    """Pushes notifications created in the last 15 minutes that have not been pushed yet. Rows are claimed with
-    SKIP LOCKED and marked before sending, so several server processes never send the same one twice."""
+    """Pushes notifications created in the last 15 minutes that have not been pushed yet, to Android phones through the
+    shop's Firebase project and to iPhones through the shop's Apple key. Rows are claimed with SKIP LOCKED and marked
+    before sending, so several server processes never send the same one twice."""
     async with AsyncSessionLocal() as db:
         if not (await db.execute(select(PushDevice.id).limit(1))).first():
             return 0  # no phone has registered yet: nothing to do
@@ -6336,38 +6983,65 @@ async def _push_pending() -> int:
             n.pushed_at = now_utc()
         devices = {}
         for d in (await db.execute(select(PushDevice).where(PushDevice.customer_id.in_({j[1] for j in jobs})))).scalars().all():
-            devices.setdefault(d.customer_id, []).append(d.token)
+            devices.setdefault(d.customer_id, []).append((d.token, "ios" if d.platform == "ios" else "android"))
+        muted = await _notif_muted(db, {j[1] for j in jobs if j[5] in PUSH_PREF_FOR and j[1] in devices})
+        ios_jids = {j[2] for j in jobs if any(p == "ios" for _, p in devices.get(j[1], []))}
+        bundles = {}
+        if ios_jids:
+            for j in (await db.execute(select(Jeweller).where(Jeweller.id.in_(ios_jids)))).scalars().all():
+                bundles[j.id] = _app_package(j)
         await db.commit()
 
-    keys = {jid: await _push_sa(jid) for jid in {j[2] for j in jobs if j[1] in devices}}
-    gone, failed = set(), {}
+    keys = {jid: await _push_sa(jid) for jid in {j[2] for j in jobs if any(p == "android" for _, p in devices.get(j[1], []))}}
+    akeys = {jid: await _apns_cfg(jid) for jid in ios_jids}
+    gone, failed, afailed = set(), {}, {}
     sem = asyncio.Semaphore(20)
 
-    async def one(client, job, token):
-        nid, _, jid, title, message, ntype = job
-        if not keys.get(jid) or jid in failed:
+    async def one(client, aclient, job, token, platform):
+        nid, cid, jid, title, message, ntype = job
+        if PUSH_PREF_FOR.get(ntype) in muted.get(cid, ()):
+            return  # the customer switched this kind of notification off: it stays in the in-app bell only
+        ios = platform == "ios"
+        key, bad = (akeys.get(jid), afailed) if ios else (keys.get(jid), failed)
+        if not key or jid in bad or (ios and (not aclient or not bundles.get(jid))):
             return
+        data = {"type": ntype, "notification_id": nid}
         async with sem:
             try:
-                if await push.send(keys[jid], token, title, message, {"type": ntype, "notification_id": nid}, client=client) == "gone":
+                if ios:
+                    res = await apns.send(key, token, bundles[jid], title, message, data, client=aclient)
+                else:
+                    res = await push.send(key, token, title, message, data, client=client)
+                if res == "gone":
                     gone.add(token)
             except push.PushError as e:
                 if e.code in ("auth", "forbidden"):
-                    failed[jid] = str(e)  # stop trying this shop's key in this batch and show the reason in its panel
+                    bad[jid] = str(e)  # stop trying this shop's key in this batch and show the reason in its panel
                 else:
-                    logger.warning(f"Push to a phone of shop {jid} failed: {str(e)[:160]}")
+                    logger.warning(f"Push to a{'n iPhone' if ios else ' phone'} of shop {jid} failed: {str(e)[:160]}")
 
-    async with httpx.AsyncClient(timeout=20) as client:
-        await asyncio.gather(*(one(client, job, tok) for job in jobs for tok in devices.get(job[1], [])))
+    aclient = None
+    if any(akeys.values()):
+        try:
+            aclient = apns.new_client()
+        except push.PushError as e:
+            afailed.update({jid: str(e) for jid, k in akeys.items() if k})
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            await asyncio.gather(*(one(client, aclient, job, tok, plat) for job in jobs for tok, plat in devices.get(job[1], [])))
+    finally:
+        if aclient:
+            await aclient.aclose()
 
     async with AsyncSessionLocal() as db:
         if gone:
             await db.execute(delete(PushDevice).where(PushDevice.token.in_(gone)))
             await db.commit()
-    for jid, reason in failed.items():
-        rec = await _json_setting(f"push:{jid}")
-        rec["last_error"] = reason[:300]
-        await _setting(f"push:{jid}", json.dumps(rec))
+    for store, bad in (("push", failed), ("apns", afailed)):
+        for jid, reason in bad.items():
+            rec = await _json_setting(f"{store}:{jid}")
+            rec["last_error"] = reason[:300]
+            await _setting(f"{store}:{jid}", json.dumps(rec))
     return len(jobs)
 
 
@@ -7018,11 +7692,11 @@ class MessageBody(BaseModel):
     jeweller_id: str = Field(default="", max_length=60)   # master: one shop; empty = all shops
 
 
-async def _notify_customers(db, where: list, title: str, message: str) -> int:
+async def _notify_customers(db, where: list, title: str, message: str, ntype: str = "message") -> int:
     ids = (await db.execute(select(Customer.id).where(Customer.status == "active", *where))).scalars().all()
     for i in range(0, len(ids), 1000):
         await db.execute(insert(Notification), [{"id": str(uuid.uuid4()), "customer_id": cid, "title": title, "message": message,
-                                                 "type": "message", "read": False, "created_at": now_utc()} for cid in ids[i:i + 1000]])
+                                                 "type": ntype, "read": False, "created_at": now_utc()} for cid in ids[i:i + 1000]])
     return len(ids)
 
 
@@ -7052,7 +7726,7 @@ async def jp_message_send(body: MessageBody, jeweller: Jeweller = Depends(get_cu
             raise HTTPException(404, "Customer not found")
         where.append(Customer.id == c.id)
         target = f"{_cname(c)} ({c.phone})"
-    n = await _notify_customers(db, where, title, message)
+    n = await _notify_customers(db, where, title, message, "message" if body.customer_id else "offer")
     if not n:
         raise HTTPException(400, "There are no active customers to send this to yet")
     a = Announcement(id=str(uuid.uuid4()), audience="customers", sender="shop", sender_name=jeweller.business_name, jeweller_id=jeweller.id,
@@ -7101,7 +7775,7 @@ async def mp_message_send(body: MessageBody, admin: MasterAdmin = Depends(get_ma
         if not j:
             raise HTTPException(404, "Shop not found")
     if body.audience == "customers":
-        n = await _notify_customers(db, [Customer.jeweller_id == j.id] if j else [], title, message)
+        n = await _notify_customers(db, [Customer.jeweller_id == j.id] if j else [], title, message, "offer")
         if not n:
             raise HTTPException(400, "There are no active customers to send this to yet")
     else:
@@ -8204,9 +8878,12 @@ async def jp_audit_clear(jeweller: Jeweller = Depends(get_current_jeweller), db:
 # ─── Automatic Price-Drop (Dip) Push + In-App Bell Alert Engine ───────────────
 DIP_DEFAULT_CFG = {
     "enabled": True,
-    "gold_thresholds": [5.0, 10.0],
-    "silver_thresholds": [5.0, 10.0],
+    # Gold rarely moves 5% in a day, so the old 5 / 10 defaults almost never fired. These apply until Master saves its own.
+    "gold_thresholds": [1.0, 2.0, 3.0],
+    "silver_thresholds": [2.0, 3.0, 5.0],
     "cooldown_hours": 24,
+    "quiet_start": 22,  # Indian time, hour of day: no automatic alert from 10 pm ...
+    "quiet_end": 8,     # ... to 8 am (a dip that is still there at 8 am is sent then). Same hour twice = no quiet time
     "gold_title": "Gold Dip Alert — {pct}% Off 24h High!",
     "gold_message": "24K Gold just dipped {pct}% (now ₹{rate}/g). Great time to buy the dip or start a Gold SIP!",
     "silver_title": "Silver Dip Alert — {pct}% Off 24h High!",
@@ -8224,6 +8901,18 @@ DIP_TASKS = set()
 async def dip_cfg() -> dict:
     saved = await _json_setting("dip_alerts")
     return DIP_DEFAULT_CFG | (saved if isinstance(saved, dict) else {})
+
+
+def _dip_quiet_now(cfg: dict) -> bool:
+    """True during the configured night hours (Indian time): nobody wants a price alert at 3 am."""
+    try:
+        qs, qe = int(cfg.get("quiet_start", 22)) % 24, int(cfg.get("quiet_end", 8)) % 24
+    except (TypeError, ValueError):
+        return False
+    if qs == qe:
+        return False
+    h = (now_utc() + timedelta(hours=5, minutes=30)).hour
+    return qs <= h < qe if qs < qe else (h >= qs or h < qe)
 
 
 def _schedule_dip_check(metal: str, current_base: float):
@@ -8300,7 +8989,7 @@ async def evaluate_dip_alerts(metal: str, current_base: float, force_pct: Option
         triggered_th = None
         if force_pct is not None:
             triggered_th = float(force_pct)
-        elif cfg.get("enabled", True):
+        elif cfg.get("enabled", True) and not _dip_quiet_now(cfg):
             cooldown = max(1, int(cfg.get("cooldown_hours") or 24)) * 3600
             ths = sorted([float(x) for x in (cfg.get(f"{metal}_thresholds") or []) if float(x) > 0], reverse=True)
             for th in ths:
@@ -8333,9 +9022,11 @@ async def evaluate_dip_alerts(metal: str, current_base: float, force_pct: Option
 
 class DipAlertCfgBody(BaseModel):
     enabled: bool = True
-    gold_thresholds: List[float] = Field(default_factory=lambda: [5.0, 10.0])
-    silver_thresholds: List[float] = Field(default_factory=lambda: [5.0, 10.0])
+    gold_thresholds: List[float] = Field(default_factory=lambda: list(DIP_DEFAULT_CFG["gold_thresholds"]))
+    silver_thresholds: List[float] = Field(default_factory=lambda: list(DIP_DEFAULT_CFG["silver_thresholds"]))
     cooldown_hours: int = Field(default=24, ge=1, le=168)
+    quiet_start: int = Field(default=22, ge=0, le=23)
+    quiet_end: int = Field(default=8, ge=0, le=23)
     gold_title: str = Field(default=DIP_DEFAULT_CFG["gold_title"], max_length=120)
     gold_message: str = Field(default=DIP_DEFAULT_CFG["gold_message"], max_length=500)
     silver_title: str = Field(default=DIP_DEFAULT_CFG["silver_title"], max_length=120)
@@ -9100,14 +9791,68 @@ async def _mandate_put(kind: str, oid: str, rec: dict):
     await _setting(f"mandate:{kind}:{oid}", json.dumps(rec))
 
 
+# UPI AutoPay token states at Razorpay (API field: recurring_details.status). Only "confirmed" can be debited.
+# "cancellation_initiated" is NOT final: NPCI has only been asked. The mandate is gone once the status is "cancelled"
+# (also sent as the token.cancelled webhook), and a SIP is shown to the customer as cancelled only after that.
+MANDATE_DEAD = ("cancelled", "rejected", "expired", "deleted")
+MANDATE_BLOCKED = MANDATE_DEAD + ("cancellation_initiated", "paused")
+MANDATE_CANCEL_GAP = 75  # seconds: Razorpay refuses a second cancel of one token within 60 s (concurrent_request_in_progress)
+MANDATE_CANCEL_RESEND = 1800  # still "cancellation_initiated" after 30 minutes: send the cancel to NPCI again
+MANDATE_CANCEL_ESCALATE = 86400  # not confirmed after a day: ask the customer to cancel in the UPI app and alert the shop
+MANDATE_RETRY_BACKOFF = (60, 120, 300, 600, 1800, 3600)  # background re-check gaps (seconds) by attempt number
+MSG_CANCEL_SENT = ("Cancellation is sent to your bank. This SIP shows as cancelled as soon as the bank / UPI app confirms that "
+                   "AutoPay is revoked. No further debits will be made.")
+MSG_CANCEL_RETRY = ("We could not get the AutoPay cancellation confirmed by your bank yet. We keep retrying automatically and no "
+                    "further debits will be made. You can also cancel it yourself in your UPI app under AutoPay / Mandates.")
+
+
+class MandateNotUsable(HTTPException):
+    """The mandate cannot be debited (cancelled / paused in the customer's UPI app, expired...)."""
+
+    def __init__(self, mandate_status: str):
+        super().__init__(400, f"UPI AutoPay mandate is {mandate_status} — cannot debit")
+        self.mandate_status = mandate_status
+
+
+def _token_status(tok) -> str:
+    """Mandate state of a Razorpay token: recurring_details.status (API), recurring_status (webhook / order payloads)."""
+    if not isinstance(tok, dict):
+        return ""
+    rd = tok.get("recurring_details")
+    st = (rd.get("status") if isinstance(rd, dict) else "") or tok.get("recurring_status") or tok.get("status") or ""
+    return str(st).lower()
+
+
+def _secs_since(iso) -> float:
+    try:
+        return (now_utc() - datetime.fromisoformat(iso)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _cancel_retry_due(m: dict) -> bool:
+    gaps = MANDATE_RETRY_BACKOFF
+    return _secs_since(m.get("cancel_checked_at")) >= gaps[min(int(m.get("cancel_attempts") or 0), len(gaps) - 1)]
+
+
+def _sip_close(db, sip, title: str, message: str):
+    """The mandate is confirmed gone: only now does the SIP become "cancelled" (and leave the customer's SIP list)."""
+    sip.status, sip.last_status, sip.last_error = "cancelled", "cancelled", ""
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title=title, message=message))
+
+
 async def _mandate_cancel(jid: str, kind: str, oid: str) -> dict:
-    """Revoke UPI AutoPay mandate at Razorpay/NPCI (POST .../cancel) and re-verify token status via GET.
+    """Revoke a UPI AutoPay mandate at Razorpay/NPCI and report whether it is REALLY gone.
+    Razorpay: PUT /customers/:id/tokens/:id/cancel answers "cancellation_initiated" (DELETE only hides the token and does
+    not cancel the mandate). It is revoked once the token status is "cancelled" (GET here, or the token.cancelled webhook).
+    Until then 'revoked' is False and the caller keeps the SIP in "cancelling" with every debit blocked.
+    Safe to call again and again: it only re-sends the cancel when Razorpay allows it.
     Returns {'ok': bool, 'revoked': bool, 'status': str, 'message': str}."""
     m = await _mandate_get(kind, oid)
     if not m:
         return {"ok": True, "revoked": True, "status": "none", "message": "No active mandate found."}
-    if m.get("status") == "cancelled" and m.get("rzp_status") in ("cancelled", "cancellation_initiated", "rejected", "test"):
-        return {"ok": True, "revoked": True, "status": m.get("rzp_status"), "message": "Mandate already revoked."}
+    if m.get("status") == "cancelled" and m.get("rzp_status") != "cancellation_initiated":
+        return {"ok": True, "revoked": True, "status": m.get("rzp_status") or "cancelled", "message": "Mandate already revoked."}
     cfg = await _pay_cfg(jid)
     if not cfg or not m.get("customer"):
         m["status"] = "cancelled"
@@ -9121,49 +9866,93 @@ async def _mandate_cancel(jid: str, kind: str, oid: str) -> dict:
         m["rzp_status"] = "no_token"
         await _mandate_put(kind, oid, m)
         return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate was not active; SIP cancelled."}
-    cust_id = m["customer"]
-    err_msg = ""
-    try:
-        # Real Razorpay UPI AutoPay revocation API (sends NPCI revoke to bank/UPI app — unlike DELETE which only hides token!)
-        await _rzp_call(cfg, "POST", f"/customers/{cust_id}/tokens/{token_id}/cancel", {})
-    except HTTPException as e:
-        detail = str(e.detail or "")
-        low = detail.lower()
-        if any(w in low for w in ("already cancelled", "already revoked", "not found", "does not exist", "deleted", "invalid token")):
-            m["status"] = "cancelled"
-            m["rzp_status"] = "cancelled"
-            m["cancelled_at"] = now_iso()
-            await _mandate_put(kind, oid, m)
-            return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate was already cancelled at Razorpay/NPCI."}
-        err_msg = detail
-        logger.warning(f"Mandate POST cancel failed for {kind}:{oid}: {detail}")
-    # Re-verify actual token recurring_status at Razorpay
-    try:
-        tok = await _rzp_call(cfg, "GET", f"/customers/{cust_id}/tokens/{token_id}")
-        rzp_st = str(tok.get("recurring_status") or tok.get("status") or "").lower()
-        if rzp_st in ("cancelled", "cancellation_initiated", "rejected", "expired", "deleted"):
-            m["status"] = "cancelled"
-            m["rzp_status"] = rzp_st
-            m["cancelled_at"] = now_iso()
-            m.pop("cancel_error", None)
-            await _mandate_put(kind, oid, m)
-            return {"ok": True, "revoked": True, "status": rzp_st,
-                    "message": "UPI AutoPay mandate cancellation confirmed with Razorpay/NPCI."}
-        err_msg = err_msg or f"Mandate status is still '{rzp_st or 'confirmed'}' at Razorpay"
-    except HTTPException as e:
-        detail = str(e.detail or "")
-        if "not found" in detail.lower() or e.status_code == 404:
-            m["status"] = "cancelled"
-            m["rzp_status"] = "cancelled"
-            m["cancelled_at"] = now_iso()
-            await _mandate_put(kind, oid, m)
-            return {"ok": True, "revoked": True, "status": "cancelled", "message": "Mandate no longer exists at Razorpay."}
-        err_msg = err_msg or detail
+    path = f"/customers/{m['customer']}/tokens/{token_id}"
+
+    async def live() -> str:
+        """Current mandate state at Razorpay; "" when it could not be asked right now."""
+        try:
+            return _token_status(await _rzp_call(cfg, "GET", path)) or "unknown"
+        except HTTPException as e:
+            low = str(e.detail or "").lower()
+            return "deleted" if ("not found" in low or "does not exist" in low) else ""
+
+    async def revoked(st: str) -> dict:
+        m["status"], m["rzp_status"], m["cancelled_at"] = "cancelled", st, now_iso()
+        m.pop("cancel_error", None)
+        await _mandate_put(kind, oid, m)
+        return {"ok": True, "revoked": True, "status": st, "message": "UPI AutoPay mandate cancellation confirmed with Razorpay/NPCI."}
+
+    st = await live()
+    if st in MANDATE_DEAD:
+        return await revoked(st)
+    err = ""
+    since = _secs_since(m.get("cancel_requested_at"))
+    if since >= MANDATE_CANCEL_GAP and (st != "cancellation_initiated" or since >= MANDATE_CANCEL_RESEND):
+        try:
+            r = await _rzp_call(cfg, "PUT", path + "/cancel")
+            m["cancel_requested_at"] = now_iso()
+            m["cancel_requests"] = int(m.get("cancel_requests") or 0) + 1
+            st = str((r or {}).get("status") or "").lower() or "cancellation_initiated"
+        except HTTPException as e:
+            err = str(e.detail or "")
+            logger.warning(f"Mandate cancel request failed for {kind}:{oid}: {err[:200]}")
+        again = await live()  # some banks answer at once: an instant revoke is shown right away
+        st = again or st
+        if st in MANDATE_DEAD:
+            return await revoked(st)
     m["status"] = "cancelling"
-    m["cancel_error"] = (err_msg or "Could not verify mandate cancellation")[:200]
+    m["rzp_status"] = st or m.get("rzp_status", "")
+    m.setdefault("cancel_started_at", now_iso())
+    m["cancel_checked_at"] = now_iso()
     m["cancel_attempts"] = int(m.get("cancel_attempts") or 0) + 1
+    if st == "cancellation_initiated":
+        m.pop("cancel_error", None)
+    else:
+        m["cancel_error"] = (err or f"Mandate status is still '{st or 'unknown'}' at Razorpay")[:200]
     await _mandate_put(kind, oid, m)
-    return {"ok": False, "revoked": False, "status": "cancelling", "message": m["cancel_error"]}
+    return {"ok": False, "revoked": False, "status": "cancelling", "rzp_status": st,
+            "message": MSG_CANCEL_SENT if st == "cancellation_initiated" else MSG_CANCEL_RETRY}
+
+
+async def _mandate_escalate(db, kind: str, oid: str, customer_id: str, jid: str):
+    """Once, when NPCI has still not confirmed a cancellation after a day: the customer is told how to cancel it in the
+    UPI app (always possible there) and the shop gets a note, so nobody is left waiting on a stuck bank."""
+    m = await _mandate_get(kind, oid)
+    if not m or m.get("escalated") or _secs_since(m.get("cancel_started_at")) < MANDATE_CANCEL_ESCALATE:
+        return
+    m["escalated"] = now_iso()
+    await _mandate_put(kind, oid, m)
+    what = "SIP" if kind == "sip" else "scheme"
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=customer_id, type="sip" if kind == "sip" else "scheme",
+                        title="Please cancel AutoPay in your UPI app",
+                        message=f"Your bank has not yet confirmed the AutoPay cancellation for your {what}. We have stopped all debits "
+                                "from our side. To close it fully, open your UPI app (GPay / PhonePe / Paytm) → AutoPay / Mandates "
+                                "→ select this mandate → Cancel."))
+    await _shop_alert(db, jid, "AutoPay cancellation pending for over 24 hours",
+                      f"A customer's {what} AutoPay cancellation (mandate {m.get('token', '')}) is still not confirmed by the bank. "
+                      "Debits are blocked. You can also cancel this token in Razorpay Dashboard → Customers → Tokens.")
+
+
+async def _sip_mandate_lost(db, sip, m: dict, st: str):
+    """A debit was refused because the mandate is no longer usable (the token webhook was missed): bring the SIP in line."""
+    if st in MANDATE_DEAD:
+        m["status"], m["rzp_status"], m["cancelled_at"] = "cancelled", st, now_iso()
+        await _mandate_put("sip", sip.id, m)
+        _sip_close(db, sip, "SIP stopped: AutoPay is no longer active",
+                   "Your UPI AutoPay mandate was cancelled or has expired, so this SIP has been stopped. Your saved metal "
+                   "remains safe in your vault. You can start a new SIP any time.")
+    elif st == "paused":
+        m["status"], m["rzp_status"] = "paused", st
+        await _mandate_put("sip", sip.id, m)
+        sip.status, sip.last_status, sip.last_error = "paused", "waiting", "AutoPay is paused in your UPI app"
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP paused: AutoPay is paused",
+                            message="Your UPI AutoPay mandate is paused in your UPI app, so your SIP is paused too. "
+                                    "Resume AutoPay in the UPI app, then resume the SIP here."))
+    else:  # cancellation_initiated: a cancel is already on its way to the bank
+        m["status"], m["rzp_status"] = "cancelling", st
+        m.setdefault("cancel_started_at", now_iso())
+        await _mandate_put("sip", sip.id, m)
+        sip.status, sip.last_status, sip.last_error = "cancelling", "cancelling", MSG_CANCEL_SENT
 
 
 async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok_ent: dict):
@@ -9184,20 +9973,23 @@ async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok
             continue
         _, kind, oid = parts
         if event_name in ("token.cancelled", "token.rejected"):
+            asked = m.get("status") == "cancelling"  # the customer cancelled in our app and NPCI has now confirmed it
             m["status"] = "cancelled"
             m["rzp_status"] = event_name.split(".", 1)[1]
             m["cancelled_at"] = now_iso()
+            m.pop("cancel_error", None)
             await _mandate_put(kind, oid, m)
             if kind == "sip":
-                sip = (await db.execute(select(SIP).where(SIP.id == oid))).scalar_one_or_none()
+                sip = (await db.execute(select(SIP).where(SIP.id == oid).with_for_update())).scalar_one_or_none()
                 if sip and sip.status != "cancelled":
-                    sip.status = "cancelled"
-                    sip.last_status = "cancelled"
-                    sip.last_error = ""
-                    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip",
-                                        title="SIP AutoPay Cancelled",
-                                        message="Your UPI AutoPay mandate was cancelled and your SIP has been stopped. Your saved metal remains safe in your vault."))
-                    await db.commit()
+                    if asked or sip.status == "cancelling":
+                        _sip_close(db, sip, "SIP cancelled",
+                                   "Your bank has confirmed that the UPI AutoPay mandate is revoked. Your SIP is cancelled and no "
+                                   "further debits will be made. Your saved metal remains safe in your vault.")
+                    else:
+                        _sip_close(db, sip, "SIP AutoPay Cancelled",
+                                   "Your UPI AutoPay mandate was cancelled and your SIP has been stopped. Your saved metal remains safe in your vault.")
+                await db.commit()
             elif kind == "se":
                 en = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == oid))).scalar_one_or_none()
                 if en and en.status == "active":
@@ -9206,6 +9998,8 @@ async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok
                                         message="Your UPI AutoPay mandate was cancelled. You can still pay future instalments manually in the app."))
                     await db.commit()
         elif event_name == "token.paused":
+            if m.get("status") in ("cancelled", "cancelling"):
+                continue  # a cancel is in progress / done: a late pause event must not undo it
             m["status"] = "paused"
             m["rzp_status"] = "paused"
             await _mandate_put(kind, oid, m)
@@ -9213,32 +10007,60 @@ async def _handle_token_webhook(db: AsyncSession, jid: str, event_name: str, tok
                 sip = (await db.execute(select(SIP).where(SIP.id == oid))).scalar_one_or_none()
                 if sip and sip.status == "active":
                     sip.status = "paused"
+                    sip.last_error = "AutoPay is paused in your UPI app"
+                    db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip", title="SIP paused: AutoPay is paused",
+                                        message="You paused the UPI AutoPay mandate in your UPI app, so your SIP is paused too. "
+                                                "Resume AutoPay in the UPI app, then resume the SIP here."))
                     await db.commit()
         elif event_name == "token.confirmed":
-            if m.get("status") != "cancelled":
+            if m.get("status") not in ("cancelled", "cancelling"):
                 m["status"] = "active"
                 m["rzp_status"] = "confirmed"
                 await _mandate_put(kind, oid, m)
 
 
 async def _retry_cancelling_sips():
-    """Retry any SIP in 'cancelling' state until Razorpay confirms NPCI mandate revocation."""
+    """Background follow-up of every cancellation the bank has not confirmed yet (SIPs and Gold Scheme mandates), with
+    growing gaps between checks. The token.cancelled webhook normally closes them first; this covers a missed webhook."""
     async with AsyncSessionLocal() as db:
-        sids = (await db.execute(select(SIP.id).where(SIP.status == "cancelling").limit(100))).scalars().all()
+        sids = (await db.execute(select(SIP.id).where(SIP.status == "cancelling").limit(200))).scalars().all()
+        se_rows = (await db.execute(text("SELECT key, value FROM app_settings WHERE key LIKE :k AND value LIKE :v LIMIT 200"),
+                                    {"k": "mandate:se:%", "v": '%"cancelling"%'})).all()
     for sid in sids:
-        async with AsyncSessionLocal() as db:
-            sip = (await db.execute(select(SIP).where(SIP.id == sid, SIP.status == "cancelling"))).scalar_one_or_none()
-            if not sip:
+        try:
+            if not _cancel_retry_due(await _mandate_get("sip", sid)):
                 continue
-            res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
-            if res.get("revoked"):
-                sip.status = "cancelled"
-                sip.last_status = "cancelled"
-                sip.last_error = ""
-                db.add(Notification(id=str(uuid.uuid4()), customer_id=sip.customer_id, type="sip",
-                                    title="SIP Mandate Cancelled",
-                                    message="Your UPI AutoPay mandate cancellation has been confirmed with your bank/UPI app. No future debits will occur."))
+            async with AsyncSessionLocal() as db:
+                sip = (await db.execute(select(SIP).where(SIP.id == sid, SIP.status == "cancelling")
+                                        .with_for_update(skip_locked=True))).scalar_one_or_none()
+                if not sip:
+                    continue
+                res = await _mandate_cancel(sip.jeweller_id, "sip", sip.id)
+                if res.get("revoked"):
+                    _sip_close(db, sip, "SIP cancelled",
+                               "Your bank has confirmed that the UPI AutoPay mandate is revoked. Your SIP is cancelled and no "
+                               "further debits will be made. Your saved metal remains safe in your vault.")
+                else:
+                    sip.last_error = (res.get("message") or "")[:200]
+                    await _mandate_escalate(db, "sip", sip.id, sip.customer_id, sip.jeweller_id)
                 await db.commit()
+        except Exception as e:
+            logger.warning(f"SIP cancel follow-up failed for {sid}: {type(e).__name__}: {str(e)[:200]}")
+    for key, raw in se_rows:
+        try:
+            m = json.loads(raw or "{}")
+            oid = key.split(":", 2)[2]
+            if m.get("status") != "cancelling" or not m.get("jid") or not _cancel_retry_due(m):
+                continue
+            res = await _mandate_cancel(m["jid"], "se", oid)
+            if not res.get("revoked"):
+                async with AsyncSessionLocal() as db:
+                    en = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == oid))).scalar_one_or_none()
+                    if en:
+                        await _mandate_escalate(db, "se", oid, en.customer_id, m["jid"])
+                        await db.commit()
+        except Exception as e:
+            logger.warning(f"Scheme mandate cancel follow-up failed for {key}: {type(e).__name__}: {str(e)[:200]}")
 
 
 # Since UPI Collect was withdrawn (NPCI, 28 Feb 2026) the only UPI flow on a phone is "intent": Checkout hands the
@@ -9332,10 +10154,13 @@ async def _confirm_autopay(db, ref: str, payment_id: str) -> bool:
             return False
         customer = (await db.execute(select(Customer).where(Customer.id == sip.customer_id))).scalar_one()
         await _mandate_put("sip", sip.id, {"customer": rec["customer"], "token": token, "status": "active" if token else "missing", "jid": rec["jid"]})
+        late = sip.status in ("cancelled", "cancelling")  # paid after the customer cancelled the unfinished setup
         if sip.status == "pending":
             sip.status = "active"
         sip.mandate_ref = (token or payment_id)[:40]
         _, metal, grams = await _sip_debit(db, sip, customer, method="upi_autopay", payment_ref=payment_id)
+        if late:  # the money is credited as metal above; the mandate that came with it is revoked by the cancel follow-up
+            sip.status, sip.last_status, sip.last_error = "cancelling", "cancelling", MSG_CANCEL_SENT
         await db.commit()
         mt5_cover(metal, grams)
     rec["done"] = True
@@ -9370,9 +10195,9 @@ async def _recurring_charge(cfg: dict, c: Customer, m: dict, amount: float, rece
     if m.get("customer") and m.get("token"):
         try:
             tok = await _rzp_call(cfg, "GET", f"/customers/{m['customer']}/tokens/{m['token']}")
-            rzp_st = str(tok.get("recurring_status") or tok.get("status") or "").lower()
-            if rzp_st in ("cancelled", "cancellation_initiated", "paused", "rejected", "expired", "deleted"):
-                raise HTTPException(400, f"UPI AutoPay mandate is {rzp_st} — cannot debit")
+            rzp_st = _token_status(tok)
+            if rzp_st in MANDATE_BLOCKED:
+                raise MandateNotUsable(rzp_st)
         except HTTPException as e:
             if e.status_code == 400:
                 raise

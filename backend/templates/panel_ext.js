@@ -686,20 +686,20 @@ async function billEmail(id, current) {
   try { const r = await api(`/jeweller/v3/orders/${id}/invoice/email`, { method: 'POST', body: { to: to.trim() } }); toast(r.message); const el = $('#bill-mail-state'); if (el) el.textContent = `E-mailed to ${r.invoice_email.to} · ${dt(r.invoice_email.at)}`; } catch (e) { toast(e.message, true); }
 }
 
-/* ── Push Notifications (shop): connect the shop's own Firebase project ── */
+/* ── Push Notifications (shop): Android through the shop's own Firebase project, iPhone through the shop's own Apple key ── */
 async function loadPush() { try { S.push = await api('/jeweller/v3/push'); } catch (e) { toast(e.message, true); } if (S.tab === 'push') render(); }
 function vPush() {
-  const head = `<div class="page-head"><div><h2>Push Notifications</h2><p>Messages and alerts pop up on your customers' phones, sent from your own Firebase project under your app's name.</p></div></div>`;
+  const head = `<div class="page-head"><div><h2>Push Notifications</h2><p>Messages and alerts pop up on your customers' phones under your app's name. Android phones use your own Firebase project; iPhones use your own Apple key (set up further down this page).</p></div></div>`;
   const p = S.push; if (!p) return head + loading;
   const step = (n, t, body) => `<div class="card pad section"><div style="display:flex;gap:12px;align-items:flex-start"><div style="min-width:28px;height:28px;border-radius:14px;background:var(--ink,#111);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">${n}</div><div style="flex:1;min-width:0"><h3 style="margin:2px 0 8px">${t}</h3>${body}</div></div></div>`;
   const pkg = `<code style="user-select:all">${esc(p.package_name)}</code> <button class="btn sm" onclick="copyText('${esc(p.package_name)}')">${icon('copy')} Copy</button>`;
   const status = p.connected
     ? `<div class="card pad section" data-testid="push-status"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
         <div><h3 class="card-t" style="margin:0">${p.enabled ? '<span class="badge green">Connected</span>' : '<span class="badge amber">Connected · switched off</span>'} Firebase project <code>${esc(p.project_id)}</code></h3>
-          <div class="sub" style="margin-top:6px">${p.devices} phone${p.devices === 1 ? '' : 's'} ready to receive notifications${p.devices ? '' : ' — phones appear here after customers install an app version built after connecting'}</div>
+          <div class="sub" style="margin-top:6px">${p.devices} Android phone${p.devices === 1 ? '' : 's'} ready to receive notifications${p.devices ? '' : ' — phones appear here after customers install an app version built after connecting'}</div>
           ${p.last_error ? `<div class="sub" style="margin-top:6px;color:#B91C1C">Last problem: ${esc(p.last_error)}</div>` : ''}</div>
         <div style="display:flex;gap:8px"><button class="btn sm" onclick="pushToggle(${p.enabled ? 'false' : 'true'})">${p.enabled ? 'Switch off' : 'Switch on'}</button><button class="btn sm danger" onclick="pushDisconnect()">Disconnect</button></div></div></div>`
-    : `<div class="card pad section" data-testid="push-status"><h3 class="card-t" style="margin:0"><span class="badge red">Not connected</span> Customers see messages only when they open the app</h3>
+    : `<div class="card pad section" data-testid="push-status"><h3 class="card-t" style="margin:0"><span class="badge red">Android not connected</span> Android customers see messages only when they open the app</h3>
         <div class="sub" style="margin-top:6px">Connect your own free Firebase project below (about 10 minutes, one time) to send notifications to their phones.</div></div>`;
   return head + status
     + step(1, 'Create your Firebase project', `<p class="sub" style="margin-top:0">Sign in with your shop's Google account and create a project (it is free). Google Analytics is not needed.</p><a class="btn primary" href="https://console.firebase.google.com/" target="_blank" rel="noopener">Open Firebase Console ↗</a>`)
@@ -711,8 +711,48 @@ function vPush() {
       <button class="btn primary" id="push-save" style="margin-top:12px" onclick="pushSave()">${p.connected ? 'Save changes' : 'Connect Firebase'}</button>
       <div class="sub" style="margin-top:8px">We check the key with Google before saving it.</div>`)
     + step(5, 'Get a new app build', `<p class="sub" style="margin-top:0">Notifications work in app versions built <b>after</b> you connect. Ask the platform team for a new build of your app and publish it. Customers who update the app and allow notifications will then receive them.</p>`)
-    + step(6, 'Send a test', `<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" id="push_test" placeholder="10-digit mobile number logged in on the phone" maxlength="10" data-fmt="phone" style="max-width:320px"><button class="btn" onclick="pushTest()" ${p.connected && p.enabled ? '' : 'disabled'}>Send test notification</button></div>
-      <div class="sub" style="margin-top:6px">Use a number that is logged in to the new app version on a phone with notifications allowed.</div>`);
+    + step(6, 'Send a test', `<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" id="push_test" placeholder="10-digit mobile number logged in on the phone" maxlength="10" data-fmt="phone" style="max-width:320px"><button class="btn" onclick="pushTest()" ${(p.connected && p.enabled) || (p.ios && p.ios.connected && p.ios.enabled) ? '' : 'disabled'}>Send test notification</button></div>
+      <div class="sub" style="margin-top:6px">Use a number that is logged in to the new app version on a phone with notifications allowed. The test goes to that customer's Android phones and iPhones.</div>`)
+    + vPushIos(p, step);
+}
+/* iPhone: the shop's own APNs Auth Key (.p8). No Firebase is needed for iPhones. */
+function vPushIos(p, step) {
+  const i = p.ios || {};
+  const bid = `<code style="user-select:all">${esc(i.bundle_id || p.package_name)}</code>`;
+  const status = i.connected
+    ? `<div class="card pad section" data-testid="push-ios-status"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap">
+        <div><h3 class="card-t" style="margin:0">${i.enabled ? '<span class="badge green">iPhone connected</span>' : '<span class="badge amber">iPhone connected · switched off</span>'} Apple key <code>${esc(i.key_id)}</code> · team <code>${esc(i.team_id)}</code></h3>
+          <div class="sub" style="margin-top:6px">${i.devices} iPhone${i.devices === 1 ? '' : 's'} ready to receive notifications${i.devices ? '' : ' — iPhones appear here after customers install an iOS app version built after connecting'}</div>
+          ${i.last_error ? `<div class="sub" style="margin-top:6px;color:#B91C1C">Last problem: ${esc(i.last_error)}</div>` : ''}</div>
+        <div style="display:flex;gap:8px"><button class="btn sm" onclick="pushIosToggle(${i.enabled ? 'false' : 'true'})">${i.enabled ? 'Switch off' : 'Switch on'}</button><button class="btn sm danger" onclick="pushIosDisconnect()">Disconnect</button></div></div></div>`
+    : `<div class="card pad section" data-testid="push-ios-status"><h3 class="card-t" style="margin:0"><span class="badge red">iPhone not connected</span> iPhone customers see messages only when they open the app</h3>
+        <div class="sub" style="margin-top:6px">Needed only if you publish an iPhone app. Connect your Apple key below (about 5 minutes, one time). Firebase is not used for iPhones.</div></div>`;
+  return `<div class="page-head" style="margin-top:28px"><div><h2>iPhone notifications</h2><p>Sent straight to Apple with your own Apple Developer account's key, for the app <b>${esc(i.bundle_id || p.package_name)}</b>.</p></div></div>` + status
+    + step('A', 'Create an APNs key in your Apple Developer account', `<ol class="sub" style="margin:0;padding-left:18px;line-height:1.8"><li>Open <b>developer.apple.com → Account → Certificates, Identifiers &amp; Profiles → Keys</b> and click <b>+</b></li><li>Give it a name, tick <b>Apple Push Notifications service (APNs)</b> and continue (if Apple asks: environment <b>Sandbox &amp; Production</b>, key restriction <b>Team Scoped</b>)</li><li>Click <b>Register</b>, then <b>Download</b>. You get a file named <code>AuthKey_XXXXXXXXXX.p8</code>. Apple lets you download it <b>only once</b>, so keep it safe and private</li><li>Note the <b>Key ID</b> shown on that page (10 characters)</li></ol>
+        <a class="btn primary" style="margin-top:10px" href="https://developer.apple.com/account/resources/authkeys/list" target="_blank" rel="noopener">Open Apple Developer Keys ↗</a>
+        <div class="sub" style="margin-top:8px">One key works for every app in your Apple Developer account. Your app's Bundle ID is ${bid}.</div>`)
+    + step('B', 'Find your Team ID', `<p class="sub" style="margin:0">In <b>developer.apple.com → Account → Membership details</b> copy the <b>Team ID</b> (10 characters).</p>`)
+    + step('C', 'Upload the key', `<div class="grid g2">
+        <div class="field"><label>APNs key file (.p8) ${i.connected ? '<span class="sub">(saved — choose a file only to replace it)</span>' : ''}</label><input class="input" type="file" id="push_p8" accept=".p8,.txt,text/plain,application/x-pem-file" style="padding-top:8px"></div>
+        <div class="field"><label>Key ID</label><input class="input" id="push_kid" maxlength="10" placeholder="ABC123DEFG" value="${esc(i.key_id || '')}" autocomplete="off" style="text-transform:uppercase"></div>
+        <div class="field"><label>Team ID</label><input class="input" id="push_tid" maxlength="10" placeholder="1A2B3C4D5E" value="${esc(i.team_id || '')}" autocomplete="off" style="text-transform:uppercase"></div></div>
+      <button class="btn primary" id="push-ios-save" style="margin-top:12px" onclick="pushIosSave()">${i.connected ? 'Replace key' : 'Connect Apple key'}</button>
+      <div class="sub" style="margin-top:8px">We check the key with Apple before saving it. It is stored encrypted.</div>`)
+    + step('D', 'Get a new iPhone app build', `<p class="sub" style="margin-top:0">iPhone notifications work in iOS app versions built <b>after</b> you connect. Ask the platform team for a new iOS build and publish it (TestFlight or App Store). Customers who update and tap <b>Allow</b> will then receive notifications. Use <b>Send a test</b> above to try it.</p>`);
+}
+async function pushIosSave() {
+  const p8 = await readFileText('push_p8');
+  const key_id = ($('#push_kid').value || '').trim().toUpperCase(), team_id = ($('#push_tid').value || '').trim().toUpperCase();
+  if (!p8) return toast('Choose the .p8 key file first', true);
+  if (!/^[A-Z0-9]{10}$/.test(key_id) || !/^[A-Z0-9]{10}$/.test(team_id)) return toast('Key ID and Team ID are 10 letters / digits each', true);
+  const b = $('#push-ios-save'); b.disabled = true; b.textContent = 'Checking with Apple…';
+  try { S.push = await api('/jeweller/v3/push/ios', { method: 'PUT', body: { p8, key_id, team_id, enabled: true } }); toast('Apple key connected'); render(); }
+  catch (e) { toast(e.message, true); b.disabled = false; b.textContent = S.push?.ios?.connected ? 'Replace key' : 'Connect Apple key'; }
+}
+async function pushIosToggle(on) { try { S.push = await api('/jeweller/v3/push/ios', { method: 'PUT', body: { enabled: on } }); toast(on ? 'iPhone push switched on' : 'iPhone push switched off'); render(); } catch (e) { toast(e.message, true); } }
+async function pushIosDisconnect() {
+  if (!confirm('Disconnect the Apple key? iPhone customers will stop getting notifications.')) return;
+  try { S.push = await api('/jeweller/v3/push/ios/disconnect', { method: 'POST' }); toast('Apple key disconnected'); render(); } catch (e) { toast(e.message, true); }
 }
 const readFileText = (id) => new Promise((res) => { const f = $('#' + id)?.files?.[0]; if (!f) return res(''); const r = new FileReader(); r.onload = () => res(String(r.result || '')); r.onerror = () => res(''); r.readAsText(f); });
 async function pushSave() {
@@ -747,4 +787,96 @@ async function savePassword(path) {
   if (nw.length < 10) return toast('Use at least 10 characters', true);
   const b = $('#pw_save'); b.disabled = true;
   try { await api(path, { method: 'POST', body: { current: cur, new: nw } }); closeModal(); toast('Password changed'); } catch (e) { toast(e.message, true); b.disabled = false; }
+}
+
+// ─── Redeem pass: the customer shows a one-time QR / code from the app; scan or type it, check, hand over ───
+// Nothing leaves the customer's vault until "Hand over" is pressed here; the pass works once.
+const rpS = () => (S.rp = S.rp || { code: '', found: null, done: null, busy: false, list: null, loading: false });
+const rpCanScan = () => 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
+function rpCard() {
+  const r = rpS();
+  if (!r.list && !r.loading) rpLoad();
+  let body;
+  if (r.done) {
+    const p = r.done;
+    body = `<div style="padding:20px"><div class="note" style="background:var(--greenbg);border-color:#ABEFC6;color:var(--green)" data-testid="rp-done"><span><b>Handed over.</b> ${g4(p.grams)} ${esc(p.metal)} was deducted from ${esc(p.customer.name)}'s vault. The customer has been notified.</span></div>
+      <div class="kv" style="margin-top:12px"><span>Item</span><b>${esc(p.item)}</b></div><div class="kv"><span>Invoice</span><b class="num">${esc(p.invoice_no || '—')}</b></div>
+      <div class="kv"><span>Pass</span><b class="num">${esc(p.ref)}</b></div><div class="kv"><span>${p.metal === 'silver' ? 'Silver' : 'Gold'} left in vault</span><b class="num">${g4(p.balance)}</b></div>
+      ${p.making_charges ? `<div class="kv"><span>Making charges to collect</span><b class="num">${inr(p.making_charges)}</b></div>` : ''}
+      <button class="btn primary" style="width:100%;margin-top:16px;height:44px" onclick="rpReset()">Next customer</button></div>`;
+  } else if (r.found) {
+    const p = r.found, c = p.customer, mins = Math.max(1, Math.ceil(p.code_seconds_left / 60));
+    body = `<div style="padding:20px" data-testid="rp-found"><div style="display:flex;gap:14px;align-items:center">
+        ${c.photo_url ? `<img src="${esc(c.photo_url)}" alt="" style="width:56px;height:56px;border-radius:50%;object-fit:cover;border:1px solid var(--line)">` : `<div class="avatar" style="width:56px;height:56px;font-size:18px">${esc(initials(c.name))}</div>`}
+        <div class="grow"><div style="font-weight:700;font-size:16px">${esc(c.name)}</div><div style="font-size:12px;color:var(--mute)">${phoneFmt(c.phone)} · ${esc(c.wallet_id)} · KYC ${esc(c.kyc_status)}</div></div>
+        <span class="badge amber">Code valid ~${mins} min</span></div>
+      <div class="kv" style="margin-top:14px"><span>Customer wants</span><b>${esc(p.item)}</b></div>
+      <div class="kv"><span>${p.metal === 'silver' ? 'Silver' : 'Gold'} to deduct</span><b class="num" style="font-size:20px">${g4(p.grams)}</b></div>
+      <div class="kv"><span>In vault now</span><b class="num">${g4(p.balance)}</b></div><div class="kv"><span>In vault after</span><b class="num">${g4(p.balance_after)}</b></div>
+      ${p.making_charges ? `<div class="kv"><span>Making charges to collect</span><b class="num">${inr(p.making_charges)}</b></div>` : ''}
+      <div class="kv"><span>Pass</span><b class="num">${esc(p.ref)}</b></div>
+      ${p.enough ? `<div class="note gray" style="margin-top:12px"><span>Check that the person at the counter is this customer (photo / ID). Press the button only when you hand over the item: the vault is debited immediately and this cannot be undone here.</span></div>`
+        : `<div class="note" style="margin-top:12px;background:var(--redbg);border-color:#FECDCA;color:var(--red)"><span>The customer no longer has enough ${esc(p.metal)} in the vault for this pass. Do not hand over.</span></div>`}
+      <div style="display:flex;gap:10px;margin-top:16px"><button class="btn" style="flex:1;height:44px" onclick="rpReset()">Cancel</button>
+        <button class="btn gold" style="flex:2;height:44px" id="rp_ok" ${p.enough && !r.busy ? '' : 'disabled'} onclick="rpConfirm()">Hand over &amp; deduct ${g4(p.grams)}</button></div></div>`;
+  } else {
+    body = `<div style="padding:20px"><div class="field"><label>Scan the customer's QR or type the 10-character code</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" style="flex:1;min-width:180px;font-size:18px;letter-spacing:2px;text-transform:uppercase" id="rp_code" maxlength="40" autocomplete="off" spellcheck="false"
+          placeholder="ABCDE-23456" value="${esc(r.code)}" oninput="S.rp.code=this.value" onkeydown="if(event.key==='Enter')rpCheck()" data-testid="rp-code">
+          <button class="btn primary" id="rp_check" ${r.busy ? 'disabled' : ''} onclick="rpCheck()">Check code</button>
+          ${rpCanScan() ? `<button class="btn" onclick="rpScan()">Scan with camera</button>` : ''}</div></div>
+      <div class="note gray" style="margin-top:12px"><span>In the app the customer chooses what to redeem and enters their MPIN. The app then shows a QR and a code that work once and change every 10 minutes. A USB / Bluetooth QR scanner can scan straight into the box above. Nothing is deducted until you press Hand over.</span></div></div>`;
+  }
+  const L = r.list, row = (x, done) => `<div class="item"><div class="avatar">${esc(initials(x.name))}</div><div class="grow"><div class="t">${esc(x.item)} · ${g4(x.grams)}</div>
+    <div class="s">${esc(x.name)} · ${esc(x.wallet_id)} · ${esc(x.ref)} · ${dt(done ? x.used_at : x.created_at)}${done && x.used_by ? ' · by ' + esc(x.used_by) : ''}</div></div><span class="badge ${done ? 'green' : 'amber'}">${done ? 'Handed over' : 'Pass open'}</span></div>`;
+  const lists = L && (L.open.length || L.done.length) ? `<div class="list" style="border-top:1px solid var(--line)">${L.open.map((x) => row(x, false)).join('')}${L.done.map((x) => row(x, true)).join('')}</div>` : '';
+  return `<div class="card" style="margin-bottom:16px" data-testid="redeem-pass-card"><div class="card-h"><div><h3>Redeem with the customer's QR pass</h3><p>MPIN-protected, one-time code from the customer's app</p></div>
+    ${L ? `<span class="badge amber">${L.open.length} open</span>` : ''}</div>${body}${lists}</div>`;
+}
+async function rpLoad() {
+  S.rp.loading = true;
+  try { S.rp.list = await api('/jeweller/v3/redeem-passes'); } catch { S.rp.list = S.rp.list || { open: [], done: [] }; }
+  S.rp.loading = false;
+  if (S.tab === 'redemptions' && document.activeElement?.id !== 'rp_code') render();
+}
+function rpReset() { S.rp.code = ''; S.rp.found = null; S.rp.done = null; S.rp.busy = false; render(); rpLoad(); setTimeout(() => $('#rp_code')?.focus(), 50); }
+async function rpCheck() {
+  const code = ($('#rp_code')?.value || S.rp.code || '').trim();
+  if (code.replace(/[^a-z0-9]/gi, '').length < 10) return toast('Enter the full 10-character code', true);
+  S.rp.code = code; S.rp.busy = true; const b = $('#rp_check'); if (b) b.disabled = true;
+  try { S.rp.found = await api('/jeweller/v3/redeem-pass/lookup', { method: 'POST', body: { code } }); }
+  catch (e) { toast(e.message, true); }
+  S.rp.busy = false; render();
+}
+async function rpConfirm() {
+  const p = S.rp.found; if (!p || S.rp.busy) return;
+  S.rp.busy = true; const b = $('#rp_ok'); if (b) { b.disabled = true; b.textContent = 'Deducting…'; }
+  try {
+    const res = await api(`/jeweller/v3/redeem-pass/${p.id}/confirm`, { method: 'POST', body: { code: S.rp.code } });
+    S.rp.done = res.pass; S.rp.found = null; S.rp.code = '';
+    toast(res.already ? 'This pass was already handed over' : 'Handed over · vault debited');
+    if (typeof loadDash === 'function') loadDash();
+  } catch (e) { toast(e.message, true); }
+  S.rp.busy = false; render(); rpLoad();
+}
+// Camera scanning where the browser can read QR codes itself (Chrome on Android / ChromeOS / macOS). Elsewhere: scanner or typing.
+async function rpScan() {
+  let stream, timer;
+  const stop = () => { clearInterval(timer); stream?.getTracks().forEach((t) => t.stop()); $('#rp-scan')?.remove(); };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const m = document.createElement('div'); m.id = 'rp-scan'; m.className = 'overlay';
+    m.innerHTML = `<div class="modal" style="max-width:420px"><div class="modal-h"><h3>Scan the customer's QR</h3><button class="btn ghost sm" id="rp-scan-x" aria-label="Close">✕</button></div>
+      <div style="padding:0 20px 20px"><video id="rp-video" autoplay playsinline muted style="width:100%;border-radius:12px;background:#000"></video></div></div>`;
+    document.body.appendChild(m);
+    $('#rp-scan-x').onclick = stop;
+    const v = $('#rp-video'); v.srcObject = stream;
+    const det = new BarcodeDetector({ formats: ['qr_code'] });
+    timer = setInterval(async () => {
+      try {
+        const hit = (await det.detect(v)).find((x) => x.rawValue);
+        if (hit) { stop(); S.rp.code = hit.rawValue; render(); rpCheck(); }
+      } catch {}
+    }, 300);
+  } catch (e) { stop(); toast('Could not open the camera. Type the code instead.', true); }
 }
