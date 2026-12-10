@@ -2648,6 +2648,26 @@ def _mask(v: str) -> str:
     return (v[:4] + "•" * 6 + v[-4:]) if v and len(v) > 8 else ("•" * 6 if v else "")
 
 
+# Events every shop ticks on its Razorpay webhook (Shop panel -> Payments & API, step 4 shows these lists)
+RZP_EVENTS_PAYMENT = ["payment.captured", "order.paid", "payment.failed"]
+RZP_EVENTS_AUTOPAY = ["token.confirmed", "token.rejected", "token.paused", "token.cancelled"]
+
+
+async def _webhook_seen(jid: str, name: str):
+    """Remembers when this shop's webhook last delivered anything, and when it last delivered an AutoPay (token.*) event,
+    so the setup guide can show the shop whether its webhook is really working. Written at most every 10 minutes."""
+    try:
+        rec = await _json_setting(f"rzp_whseen:{jid}")
+        keys = ["any"] + (["token"] if name.startswith("token.") else [])
+        if all(_secs_since(rec.get(k)) < 600 for k in keys):
+            return
+        for k in keys:
+            rec[k] = now_iso()
+        await _setting(f"rzp_whseen:{jid}", json.dumps(rec))
+    except Exception:
+        pass  # only a hint for the panel: never get in the way of a payment event
+
+
 async def _pay_public(jid: str, request: Request) -> dict:
     r = await _pay_raw(jid)
     base = _public_base(request)
@@ -2663,7 +2683,10 @@ async def _pay_public(jid: str, request: Request) -> dict:
         "verified_at": r.get("verified_at"),
         "connected_via": r.get("via", "keys"),
         "webhook_url": f"{base}/api/payments/razorpay/webhook/{jid}",
-        "webhook_events": ["payment.captured", "order.paid", "payment.failed", "token.confirmed", "token.rejected", "token.paused", "token.cancelled"],
+        "webhook_events": RZP_EVENTS_PAYMENT + RZP_EVENTS_AUTOPAY,
+        "webhook_events_payment": RZP_EVENTS_PAYMENT,
+        "webhook_events_autopay": RZP_EVENTS_AUTOPAY,  # without these a cancelled / paused AutoPay is noticed late
+        "webhook_seen": await _json_setting(f"rzp_whseen:{jid}"),  # {"any": iso, "token": iso}: shown in the setup guide
         "referral_link": link,
         "oauth_available": bool(os.environ.get("RAZORPAY_OAUTH_CLIENT_ID")),
     }
@@ -2857,6 +2880,7 @@ async def rzp_webhook(jid: str, request: Request, db: AsyncSession = Depends(get
     except ValueError:
         return {"ok": True}
     name = evt.get("event") or ""
+    await _webhook_seen(jid, name)
     if name.startswith("refund.") or name.startswith("payment.dispute."):
         try:
             await _payment_reversed_event(db, jid, name, evt.get("payload") or {})

@@ -146,3 +146,30 @@ def test_passbook_filters_build_one_combined_query():
     db2 = FakeDB()
     asyncio.run(server.my_transactions(type="all", metal=None, days=None, date_from=None, date_to=None, customer=CUSTOMER, db=db2))
     assert "transactions.metal" not in str(db2.stmts[0]).split("WHERE", 1)[1]
+
+
+def test_webhook_seen_records_token_events_and_is_throttled():
+    store, writes = {}, []
+
+    async def fake_get(key):
+        return dict(store.get(key, {}))
+
+    async def fake_set(key, value=None):
+        store[key] = json.loads(value)
+        writes.append(key)
+
+    with patch.object(server, "_json_setting", new=AsyncMock(side_effect=fake_get)), \
+         patch.object(server, "_setting", new=AsyncMock(side_effect=fake_set)):
+        asyncio.run(server._webhook_seen("j1", "payment.captured"))
+        assert set(store["rzp_whseen:j1"]) == {"any"}
+        asyncio.run(server._webhook_seen("j1", "payment.captured"))  # within 10 minutes: no second write
+        assert len(writes) == 1
+        asyncio.run(server._webhook_seen("j1", "token.cancelled"))  # first AutoPay event is always recorded
+        assert set(store["rzp_whseen:j1"]) == {"any", "token"} and len(writes) == 2
+
+
+def test_shop_guide_lists_the_autopay_webhook_events():
+    assert server.RZP_EVENTS_AUTOPAY == ["token.confirmed", "token.rejected", "token.paused", "token.cancelled"]
+    html = (BACKEND / "templates" / "jeweller_admin.html").read_text(encoding="utf-8")
+    assert "webhook_events_autopay" in html and "webhook_events_payment" in html
+    assert "Do not skip the four" in html and "Already added the webhook earlier?" in html
