@@ -828,6 +828,61 @@ async def get_master_admin(creds: Optional[HTTPAuthorizationCredentials] = Depen
     return admin
 
 
+# ─── Master logins with customer details hidden ──────────────────────────────
+# master_admins.role: "owner" sees everything; "no_customers" works the whole Master Console but can never read a
+# customer's details (name, phone, wallet ID, KYC, invoices). The server enforces it: such a login gets "***" in lists
+# and 403 on customer pages, and cannot enter a shop's panel (where customers are visible).
+HIDE = "***"
+ADMIN_ROLES = ("owner", "no_customers")
+_CUST_FIELDS = frozenset((
+    "customer", "customer_name", "customer_phone", "customer_id", "phone", "wallet_id", "email", "first_name", "last_name",
+    "sender", "sender_phone", "recipient", "recipient_phone", "referrer", "referrer_phone", "referred", "referred_phone",
+    "code", "message", "note", "address", "pan", "pan_number"))
+_EXTRA_SAFE = frozenset(("commission", "making_charges", "metal", "shortfall_grams", "test_mode", "event"))
+# Audit entries whose target/detail never name a customer. Everything else is masked for a "no_customers" login.
+_AUDIT_OPEN = ("shop.", "app.", "pricing.", "rates.", "controls.", "dues.", "mt5.", "password.", "product.", "faq.", "banner.",
+               "push.", "links.", "policies.", "commission.", "payments.", "dip_alerts.", "admin.", "invoice.details_saved", "kyc.settings")
+
+
+def _no_customers(admin) -> bool:
+    """True for a master login that must not see customer details. Any role other than exactly 'owner' is restricted."""
+    return (getattr(admin, "role", None) or "owner") != "owner"
+
+
+async def get_master_owner(admin: MasterAdmin = Depends(get_master_admin)):
+    if _no_customers(admin):
+        raise HTTPException(403, "Customer details are hidden for this login")
+    return admin
+
+
+def _owner_needed(admin, what: str):
+    if _no_customers(admin):
+        raise HTTPException(403, f"Only the main admin can {what}")
+
+
+def _hide(x, more=()):
+    """Copy of a response with every customer field replaced by ***. `more` adds keys for one route."""
+    if isinstance(x, (list, tuple)):
+        return [_hide(v, more) for v in x]
+    if isinstance(x, dict):
+        out = {}
+        for k, v in x.items():
+            if k == "extra":
+                out[k] = {a: b for a, b in v.items() if a in _EXTRA_SAFE} if isinstance(v, dict) else {}
+            elif k == "invoice_url":
+                out[k] = ""
+            elif k in _CUST_FIELDS or k in more:
+                out[k] = HIDE
+            else:
+                out[k] = _hide(v, more)
+        return out
+    return x
+
+
+def _shield(admin, data, more=()):
+    return _hide(data, more) if _no_customers(admin) else data
+
+
 def otp_digest(code: str):
     return hmac.new(JWT_SECRET.encode(), code.encode(), hashlib.sha256).hexdigest()
 
@@ -4014,13 +4069,13 @@ async def jeweller_delete_product(product_id: str, jeweller: Jeweller = Depends(
 async def master_login(body: MasterAdminLogin, request: Request, db: AsyncSession = Depends(get_db)):
     ip = _client_ip(request)
     _login_guard("master", body.username, ip)
-    result = await db.execute(select(MasterAdmin).where(MasterAdmin.username == body.username))
-    admin = result.scalar_one_or_none()
+    result = await db.execute(select(MasterAdmin).where(func.lower(MasterAdmin.username) == body.username.strip().lower()))
+    admin = result.scalars().first()
     if not admin or not bcrypt.checkpw(body.password.encode(), admin.password_hash.encode()):
         _login_failed("master", body.username, ip)
         raise HTTPException(401, "Invalid credentials")
     LOGIN_FAILS.pop(f"master:{body.username}", None)
-    return {"access_token": make_token(admin.id, "master_admin", days=14), "admin": {"id": admin.id, "name": admin.name}}
+    return {"access_token": make_token(admin.id, "master_admin", days=14), "admin": _admin_dict(admin, admin)}
 
 
 class PasswordChange(BaseModel):
@@ -4043,6 +4098,82 @@ async def master_change_password(body: PasswordChange, admin: MasterAdmin = Depe
     _strong_password(body.new, admin.username)
     admin.password_hash = bcrypt.hashpw(body.new.encode(), bcrypt.gensalt()).decode()
     await audit(db, "master", admin, "password.change", admin.username, {})
+    await db.commit()
+    return {"ok": True}
+
+
+def _admin_dict(a, me=None) -> dict:
+    role = "no_customers" if _no_customers(a) else "owner"
+    return {"id": a.id, "username": a.username, "name": a.name or "", "role": role, "hide_customers": role != "owner",
+            "created_at": a.created_at.isoformat() if getattr(a, "created_at", None) else "", "you": bool(me is not None and me.id == a.id)}
+
+
+class AdminUserIn(BaseModel):
+    username: str = Field(min_length=3, max_length=60)
+    name: str = Field(default="", max_length=120)
+    password: str = Field(min_length=10, max_length=200)
+    role: str = "no_customers"
+
+
+class AdminPasswordIn(BaseModel):
+    new_password: str = Field(min_length=10, max_length=200)
+
+
+@api.get("/master/me")
+async def master_me(admin: MasterAdmin = Depends(get_master_admin)):
+    return _admin_dict(admin, admin)
+
+
+@api.get("/master/admins")
+async def master_admins(admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(MasterAdmin).order_by(MasterAdmin.created_at))).scalars().all()
+    return [_admin_dict(a, admin) for a in rows]
+
+
+@api.post("/master/admins")
+async def master_admin_add(body: AdminUserIn, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
+    """A second Master Console login. role 'no_customers' = same console, customer details hidden."""
+    user = body.username.strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,59}", user):
+        raise HTTPException(400, "User ID: 3 to 60 small letters, numbers, dot, dash or underscore")
+    if body.role not in ADMIN_ROLES:
+        raise HTTPException(400, "Choose what this login can see")
+    if (await db.execute(select(MasterAdmin.id).where(func.lower(MasterAdmin.username) == user))).first():
+        raise HTTPException(400, "This user ID is already taken")
+    _strong_password(body.password, user)
+    a = MasterAdmin(id=str(uuid.uuid4()), username=user, name=body.name.strip() or user, role=body.role,
+                    password_hash=bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode())
+    db.add(a)
+    await audit(db, "master", admin, "admin.add", user, {"role": body.role})
+    await db.commit()
+    return _admin_dict(a, admin)
+
+
+@api.post("/master/admins/{aid}/password")
+async def master_admin_password(aid: str, body: AdminPasswordIn, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
+    a = (await db.execute(select(MasterAdmin).where(MasterAdmin.id == aid))).scalar_one_or_none()
+    if not a:
+        raise HTTPException(404, "Login not found")
+    if a.id == admin.id:
+        raise HTTPException(400, "Change your own password with the key button, using your current password")
+    _strong_password(body.new_password, a.username)
+    a.password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    LOGIN_FAILS.pop(f"master:{a.username}", None)
+    await audit(db, "master", admin, "admin.password_reset", a.username, {})
+    await db.commit()
+    return {"ok": True}
+
+
+@api.delete("/master/admins/{aid}")
+async def master_admin_delete(aid: str, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
+    """Removing a login signs it out at once: its token stops working on the next request."""
+    a = (await db.execute(select(MasterAdmin).where(MasterAdmin.id == aid))).scalar_one_or_none()
+    if not a:
+        raise HTTPException(404, "Login not found")
+    if a.id == admin.id:
+        raise HTTPException(400, "You cannot remove the login you are signed in with")
+    await audit(db, "master", admin, "admin.delete", a.username, {"role": "no_customers" if _no_customers(a) else "owner"})
+    await db.delete(a)
     await db.commit()
     return {"ok": True}
 
@@ -4378,6 +4509,7 @@ async def master_edit_jeweller(jeweller_id: str, body: MasterJewellerEdit,
         if dup:
             raise HTTPException(400, "Another shop already uses this phone number")
         if p != j.phone:
+            _owner_needed(admin, "change a shop's phone number")
             j.phone = p
             changes["phone"] = p
     if body.email is not None:
@@ -4386,6 +4518,7 @@ async def master_edit_jeweller(jeweller_id: str, body: MasterJewellerEdit,
         if dup:
             raise HTTPException(400, "Another shop already uses this login email")
         if em != (j.email or "").lower():
+            _owner_needed(admin, "change a shop's login email")
             j.email = em
             changes["email"] = em
     if body.pincode is not None:
@@ -4535,7 +4668,7 @@ async def jeweller_reset_mpin(cid: str, jeweller: Jeweller = Depends(get_current
 
 
 @api.post("/master/customers/{cid}/reset-mpin")
-async def master_reset_mpin(cid: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def master_reset_mpin(cid: str, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     c = (await db.execute(select(Customer).where(Customer.id == cid))).scalar_one_or_none()
     if not c:
         raise HTTPException(404, "Customer not found")
@@ -4543,7 +4676,7 @@ async def master_reset_mpin(cid: str, admin: MasterAdmin = Depends(get_master_ad
 
 
 @api.post("/master/jewellers/{jeweller_id}/impersonate-token")
-async def master_jeweller_impersonate(jeweller_id: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def master_jeweller_impersonate(jeweller_id: str, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))
     j = result.scalar_one_or_none()
     if not j:
@@ -4569,7 +4702,7 @@ class MasterShopPasswordBody(BaseModel):
 
 @api.post("/master/jewellers/{jeweller_id}/password")
 async def master_jeweller_password(jeweller_id: str, body: MasterShopPasswordBody,
-                                   admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+                                   admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     """Master Console emergency reset for any shop owner's password."""
     j = (await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))).scalar_one_or_none()
     if not j:
@@ -4652,7 +4785,7 @@ async def master_invoices(admin: MasterAdmin = Depends(get_master_admin), db: As
             "details": enriched, "status": i.status,
             "created_at": i.created_at.isoformat() if i.created_at else "",
         })
-    return out
+    return _shield(admin, out)
 
 
 @api.get("/master/transactions")
@@ -4686,7 +4819,8 @@ async def master_transactions(jeweller_id: str = "", type: str = "", metal: str 
             pass
     if search and search.strip():
         pat = f"%{search.strip()}%"
-        q = q.where(or_(
+        # a login with customers hidden may search by invoice number only (a name/phone search would reveal who exists)
+        q = q.where(Transaction.invoice_no.ilike(pat) if _no_customers(admin) else or_(
             Transaction.invoice_no.ilike(pat),
             Customer.first_name.ilike(pat),
             Customer.last_name.ilike(pat),
@@ -4700,12 +4834,12 @@ async def master_transactions(jeweller_id: str = "", type: str = "", metal: str 
         d["customer_name"] = f"{fn or ''} {ln or ''}".strip() or "Customer"
         d["customer_phone"] = ph or ""
         out.append(d)
-    return out
+    return _shield(admin, out)
 
 
 @api.get("/master/customers")
 async def master_customers(jeweller_id: str = "", search: str = "",
-                           admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+                           admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     q = select(Customer)
     if jeweller_id:
         q = q.where(Customer.jeweller_id == jeweller_id)
@@ -5598,7 +5732,7 @@ async def jp_sips(status: str = "all", search: str = "", jeweller: Jeweller = De
 
 @api.get("/master/v3/sips")
 async def mp_sips(jeweller_id: str = "", status: str = "all", search: str = "", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    return await _sips(db, jeweller_id or None, status, search)
+    return _shield(admin, await _sips(db, jeweller_id or None, status, "" if _no_customers(admin) else search))
 
 
 async def _goals(db, jid=None):
@@ -5624,7 +5758,7 @@ async def jp_goals(jeweller: Jeweller = Depends(get_current_jeweller), db: Async
 
 @api.get("/master/v3/goals")
 async def mp_goals(jeweller_id: str = "", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    return await _goals(db, jeweller_id or None)
+    return _shield(admin, await _goals(db, jeweller_id or None), ("name",))
 
 
 # ── Master: platform-wide lists ──────────────────────────────────────────────
@@ -5636,12 +5770,12 @@ async def mp_orders(jeweller_id: str = "", side: str = "all", search: str = "", 
     if jeweller_id:
         q = q.where(Transaction.jeweller_id == jeweller_id)
     if search:
-        q = q.where(or_(cust_search(search), Transaction.invoice_no.ilike(f"%{search}%")))
-    return [_order_row(t, c) | {"shop": shop, "jeweller_id": t.jeweller_id} for t, c, shop in (await db.execute(q.order_by(desc(Transaction.created_at)).limit(500))).all()]
+        q = q.where(Transaction.invoice_no.ilike(f"%{search}%") if _no_customers(admin) else or_(cust_search(search), Transaction.invoice_no.ilike(f"%{search}%")))
+    return _shield(admin, [_order_row(t, c) | {"shop": shop, "jeweller_id": t.jeweller_id} for t, c, shop in (await db.execute(q.order_by(desc(Transaction.created_at)).limit(500))).all()])
 
 
 @api.get("/master/v3/orders/{txn_id}/bill")
-async def mp_bill(txn_id: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def mp_bill(txn_id: str, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     t = (await db.execute(select(Transaction).where(Transaction.id == txn_id))).scalar_one_or_none()
     if not t:
         raise HTTPException(404, "Order not found")
@@ -5650,7 +5784,7 @@ async def mp_bill(txn_id: str, admin: MasterAdmin = Depends(get_master_admin), d
 
 
 @api.get("/master/v3/kyc")
-async def mp_kyc(status: str = "pending", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def mp_kyc(status: str = "pending", admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     q = select(Customer, Jeweller.business_name).join(Jeweller, Jeweller.id == Customer.jeweller_id)
     if status != "all":
         q = q.where(Customer.kyc_status == status)
@@ -5658,7 +5792,7 @@ async def mp_kyc(status: str = "pending", admin: MasterAdmin = Depends(get_maste
 
 
 @api.post("/master/v3/kyc/{cid}/decide")
-async def mp_kyc_decide(cid: str, approve: bool, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def mp_kyc_decide(cid: str, approve: bool, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     c = (await db.execute(select(Customer).where(Customer.id == cid))).scalar_one_or_none()
     if not c:
         raise HTTPException(404, "Customer not found")
@@ -5675,7 +5809,7 @@ async def mp_gifts(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSess
     out = []
     for j in (await db.execute(select(Jeweller))).scalars().all():
         out += [g | {"shop": j.business_name} for g in await jp_gifts(j, db)]
-    return sorted(out, key=lambda g: g["created_at"], reverse=True)
+    return _shield(admin, sorted(out, key=lambda g: g["created_at"], reverse=True))
 
 
 @api.get("/master/v3/referrals")
@@ -5683,7 +5817,7 @@ async def mp_refs(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSessi
     out = []
     for j in (await db.execute(select(Jeweller))).scalars().all():
         out += [r | {"shop": j.business_name} for r in (await jp_referrals(j, db))["referrals"]]
-    return sorted(out, key=lambda r: r["joined"], reverse=True)
+    return _shield(admin, sorted(out, key=lambda r: r["joined"], reverse=True))
 
 
 @api.get("/master/v3/redemptions")
@@ -5691,10 +5825,10 @@ async def mp_redemptions(status: str = "all", admin: MasterAdmin = Depends(get_m
     q = select(Pickup, Customer, Jeweller.business_name).join(Customer, Customer.id == Pickup.customer_id).join(Jeweller, Jeweller.id == Pickup.jeweller_id)
     if status != "all":
         q = q.where(Pickup.status == status)
-    return [{"id": p.id, "shop": shop, "customer": _cname(c), "phone": c.phone, "item": p.item, "grams": r4(p.grams),
+    return _shield(admin, [{"id": p.id, "shop": shop, "customer": _cname(c), "phone": c.phone, "item": p.item, "grams": r4(p.grams),
              "making_charges": r2(p.making_charges or 0), "status": p.status, "created_at": p.created_at.isoformat() if p.created_at else "",
              "collected_at": p.collected_at.isoformat() if p.collected_at else None}
-            for p, c, shop in (await db.execute(q.order_by(desc(Pickup.created_at)).limit(300))).all()]
+            for p, c, shop in (await db.execute(q.order_by(desc(Pickup.created_at)).limit(300))).all()])
 
 
 @api.get("/master/v3/settlement")
@@ -6592,12 +6726,12 @@ async def jp_kyc_photo(cid: str, jeweller: Jeweller = Depends(get_current_jewell
 
 
 @api.get("/master/v3/kyc/{cid}/photo")
-async def mp_kyc_photo(cid: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def mp_kyc_photo(cid: str, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     return await _kyc_photo((await db.execute(select(Customer).where(Customer.id == cid))).scalar_one_or_none(), db)
 
 
 @api.get("/master/v3/customers/{cid}")
-async def mp_customer(cid: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def mp_customer(cid: str, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     c = (await db.execute(select(Customer).where(Customer.id == cid))).scalar_one_or_none()
     if not c:
         raise HTTPException(404, "Customer not found")
@@ -6670,7 +6804,10 @@ async def mp_dues(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSessi
 async def mp_dues_shop(jid: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     if not (await db.execute(select(Jeweller.id).where(Jeweller.id == jid))).scalar_one_or_none():
         raise HTTPException(404, "Shop not found")
-    return await _dues_detail(db, jid)
+    d = await _dues_detail(db, jid)
+    if _no_customers(admin):
+        d["transactions"] = _hide(d["transactions"])
+    return d
 
 
 @api.post("/master/v3/dues/{jid}/payments")
@@ -7198,7 +7335,7 @@ async def jp_invoice_pdf(txn_id: str, jeweller: Jeweller = Depends(get_current_j
 
 
 @api.get("/master/v3/orders/{txn_id}/invoice.pdf")
-async def mp_invoice_pdf(txn_id: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def mp_invoice_pdf(txn_id: str, admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     t, c, j = await _invoice_row(db, txn_id)
     return _pdf_response(t, await _invoice_pdf(t, c, j))
 
@@ -8824,6 +8961,18 @@ def _audit_row(a: AuditLog) -> dict:
     }
 
 
+def _audit_row_hidden(a: AuditLog) -> dict:
+    """The same entry for a login with customers hidden: who did what and when stays; anything that can name a customer goes."""
+    row = _audit_row(a)
+    act = a.action or ""
+    open_ = act.startswith(_AUDIT_OPEN) or (a.actor_type == "master" and act.startswith("message."))
+    if a.actor_type == "customer":
+        row.update(actor=HIDE, ip="", device="")
+    if a.actor_type == "customer" or not open_:
+        row.update(target=HIDE, detail={})
+    return row
+
+
 @api.get("/master/v3/audit")
 async def mp_audit(search: str = "", actor_type: str = "", jeweller_id: str = "", action: str = "", limit: int = 500,
                    admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
@@ -8834,16 +8983,17 @@ async def mp_audit(search: str = "", actor_type: str = "", jeweller_id: str = ""
         q = q.where(AuditLog.jeweller_id == jeweller_id)
     if action and action != "all":
         q = q.where(AuditLog.action == action)
+    hide = _no_customers(admin)
     if search and search.strip():
         pat = f"%{search.strip()}%"
-        q = q.where(or_(AuditLog.actor_name.ilike(pat), AuditLog.action.ilike(pat), AuditLog.target.ilike(pat)))
+        q = q.where(AuditLog.action.ilike(pat) if hide else or_(AuditLog.actor_name.ilike(pat), AuditLog.action.ilike(pat), AuditLog.target.ilike(pat)))
     lim = max(1, min(int(limit or 500), 1000))
     rows = (await db.execute(q.order_by(desc(AuditLog.created_at)).limit(lim))).scalars().all()
-    return [_audit_row(a) for a in rows]
+    return [_audit_row_hidden(a) if hide else _audit_row(a) for a in rows]
 
 
 @api.delete("/master/v3/audit")
-async def mp_audit_clear(jeweller_id: str = "", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+async def mp_audit_clear(jeweller_id: str = "", admin: MasterAdmin = Depends(get_master_owner), db: AsyncSession = Depends(get_db)):
     q = delete(AuditLog)
     if jeweller_id:
         q = q.where(AuditLog.jeweller_id == jeweller_id)

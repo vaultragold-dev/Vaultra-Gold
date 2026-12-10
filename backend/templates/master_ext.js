@@ -107,12 +107,12 @@ S.mo = { j: '', side: 'all', q: '' }; let moT;
 const loadMOrders = () => safe(async () => { await needJ(); S.morders = await api(`/master/v3/orders?jeweller_id=${S.mo.j}&side=${S.mo.side}&search=${encodeURIComponent(S.mo.q)}`); }, 'orders');
 function vMOrders() {
   const head = ph('Orders', 'Purchases and redemptions across every shop.', `<div class="toolbar">${shopSel(S.mo.j, "S.mo.j=this.value;loadMOrders()")}<div class="seg">${[['all', 'All'], ['buy', 'Buy'], ['redeem', 'Redeem']].map(([k, l]) => `<button class="${S.mo.side === k ? 'on' : ''}" onclick="S.mo.side='${k}';loadMOrders()">${l}</button>`).join('')}</div>
-    <input class="input search" placeholder="Name, phone, invoice" value="${esc(S.mo.q)}" id="m-orders-search" oninput="S.mo.q=this.value;clearTimeout(moT);moT=setTimeout(loadMOrders,300)"></div>`);
+    <input class="input search" placeholder="${noCust() ? 'Invoice number' : 'Name, phone, invoice'}" value="${esc(S.mo.q)}" id="m-orders-search" oninput="S.mo.q=this.value;clearTimeout(moT);moT=setTimeout(loadMOrders,300)"></div>`);
   const o = S.morders; if (!o) return head + loading;
   return head + `<div class="card"><div class="table-wrap"><table><thead><tr><th>When</th><th>Customer</th><th>Shop</th><th>Type</th><th>Metal</th><th class="r">Qty</th><th class="r">Total</th><th>Status</th><th></th></tr></thead><tbody>
     ${o.length ? o.map((x) => `<tr><td>${dt(x.created_at)}<div class="sub">${esc(x.invoice_no)}</div></td><td><b>${esc(x.customer_name)}</b><div class="sub">${phoneFmt(x.phone)}</div></td><td>${esc(x.shop)}</td>
       <td>${x.side === 'buy' ? '<span class="badge green plain">Buy</span>' : '<span class="badge amber plain">Redeem</span>'}</td><td>${metalTag(x.metal)}</td><td class="r num">${g4(x.grams)}</td><td class="r num"><b>${inr(x.total)}</b></td><td>${statusBadge(x.status)}</td>
-      <td class="r"><button class="btn sm" onclick="mBill('${x.id}')">${icon('invoice')} Bill</button></td></tr>`).join('') : emptyRow(9, 'No orders')}</tbody></table></div></div>`;
+      <td class="r">${noCust() ? '' : `<button class="btn sm" onclick="mBill('${x.id}')">${icon('invoice')} Bill</button>`}</td></tr>`).join('') : emptyRow(9, 'No orders')}</tbody></table></div></div>`;
 }
 async function mBill(id) { try { const b = await api(`/master/v3/orders/${id}/bill`); const o = b.order, c = b.customer, isR = o.side === 'redeem';
   openModal(`<div class="modal-h"><div><h3>${isR ? 'Redemption receipt' : 'Tax invoice'}</h3><p>${esc(o.invoice_no)} · ${dt(o.created_at)}</p></div><button class="x" onclick="closeModal()">×</button></div><div class="modal-b"><div class="bill">
@@ -473,4 +473,64 @@ async function mmailTest() {
   const b = $('#mm-test-btn'); if (b) { b.disabled = true; b.textContent = 'Sending…'; }
   try { const r = await api('/master/mail/test', { method: 'POST', body: { to } }); S.mmail.email = r.email; toast(r.message); render(); }
   catch (e) { toast(e.message, true); if (b) { b.disabled = false; b.textContent = 'Send test'; } }
+}
+
+/* ── Admin Users: extra logins for this console (main admin only) ─────────────────────────────────────────────
+   "Customer details hidden" = the same console, but the server never sends that login a customer's name, phone,
+   wallet ID, KYC or invoice (*** in lists), and it cannot open a shop's panel. */
+const ADMIN_ROLE = { owner: ['Everything', 'green'], no_customers: ['Customer details hidden', 'amber'] };
+const loadAdmins = () => safe(async () => { S.admins = await api('/master/admins'); }, 'admins');
+function vAdmins() {
+  const head = ph('Admin Users', 'Extra logins for this Master Console. A login with customer details hidden can do the same work here, but never sees a customer’s name, phone, wallet ID, KYC or invoice, and cannot open a shop’s panel.',
+    `<button class="btn primary" onclick="adminAdd()" id="admin-add-btn">+ Add user</button>`);
+  const a = S.admins; if (!a) return head + loading;
+  return head + `<div class="card"><div class="table-wrap"><table><thead><tr><th>Name</th><th>User ID</th><th>Can see</th><th>Added</th><th></th></tr></thead><tbody>
+    ${a.length ? a.map((x) => { const r = ADMIN_ROLE[x.role] || ADMIN_ROLE.no_customers; return `<tr><td><b>${esc(x.name)}</b>${x.you ? ' <span class="badge plain">You</span>' : ''}</td><td><code>${esc(x.username)}</code></td>
+      <td><span class="badge ${r[1]} plain">${r[0]}</span></td><td>${dOnly(x.created_at)}</td>
+      <td class="r">${x.you ? '<span class="sub">Use the 🔑 button below to change your password</span>' : `<div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn sm" onclick="adminPw('${x.id}')">Password</button><button class="btn sm danger" onclick="adminDel('${x.id}')">Remove</button></div>`}</td></tr>`; }).join('') : emptyRow(5, 'No logins yet')}
+    </tbody></table></div></div>`;
+}
+function adminGenPw(id) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const rnd = new Uint32Array(14); crypto.getRandomValues(rnd);
+  let out = ''; for (let i = 0; i < 14; i++) out += chars[rnd[i] % chars.length];
+  const el = $('#' + id); if (el) el.value = out.slice(0, 6) + '7' + out.slice(6) + 'k';
+}
+function adminAdd() {
+  openModal(`<div class="modal-h"><div><h3>Add a login</h3><p>You choose the user ID and the password, then give them to that person.</p></div><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="field"><label>Name</label><input class="input" id="au_name" placeholder="e.g. Support desk" maxlength="120"></div>
+      <div class="field"><label>User ID <span class="sub">(small letters and numbers)</span></label><input class="input" id="au_user" placeholder="e.g. support1" maxlength="60" autocomplete="off"></div>
+      <div class="field"><label>Password <span class="sub">(min 10 chars, letters + numbers)</span></label>
+        <div style="display:flex;gap:8px"><input class="input" id="au_pw" type="text" autocomplete="new-password"><button class="btn" type="button" onclick="adminGenPw('au_pw')">Generate</button></div></div>
+      <div class="field"><label>What this login can see</label><select class="select" id="au_role"><option value="no_customers" selected>Everything except customer details (hidden)</option><option value="owner">Everything, like you</option></select></div>
+      <div class="sub">Write the password down now: it is never shown again. You can set a new one any time from this page.</div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="au-save" onclick="adminSave()">Create login</button></div>`);
+}
+async function adminSave() {
+  const body = { name: $('#au_name').value.trim(), username: $('#au_user').value.trim().toLowerCase(), password: $('#au_pw').value, role: $('#au_role').value };
+  if (body.username.length < 3) return toast('Enter a user ID of at least 3 characters', true);
+  if (body.password.length < 10) return toast('Use at least 10 characters with letters and numbers', true);
+  const b = $('#au-save'); b.disabled = true;
+  try { await api('/master/admins', { method: 'POST', body }); closeModal(); toast(`Login "${body.username}" created`); loadAdmins(); }
+  catch (e) { toast(e.message, true); b.disabled = false; }
+}
+function adminPw(id) {
+  const a = (S.admins || []).find((x) => x.id === id); if (!a) return;
+  openModal(`<div class="modal-h"><div><h3>New password</h3><p>${esc(a.name)} · user ID: <code>${esc(a.username)}</code></p></div><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-b"><div class="field"><label>New password <span class="sub">(min 10 chars, letters + numbers)</span></label>
+      <div style="display:flex;gap:8px"><input class="input" id="ap_pw" type="text" autocomplete="new-password"><button class="btn" type="button" onclick="adminGenPw('ap_pw')">Generate</button></div></div></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="ap-save" onclick="adminPwSave('${id}')">Update password</button></div>`);
+}
+async function adminPwSave(id) {
+  const pw = $('#ap_pw').value; if (pw.length < 10) return toast('Use at least 10 characters with letters and numbers', true);
+  const b = $('#ap-save'); b.disabled = true;
+  try { await api(`/master/admins/${id}/password`, { method: 'POST', body: { new_password: pw } }); closeModal(); toast('Password updated'); }
+  catch (e) { toast(e.message, true); b.disabled = false; }
+}
+async function adminDel(id) {
+  const a = (S.admins || []).find((x) => x.id === id); if (!a) return;
+  if (!confirm(`Remove the login "${a.username}"? It is signed out at once and cannot sign in again.`)) return;
+  try { await api(`/master/admins/${id}`, { method: 'DELETE' }); toast('Login removed'); loadAdmins(); } catch (e) { toast(e.message, true); }
 }

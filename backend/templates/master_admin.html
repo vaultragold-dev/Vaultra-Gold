@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vaultra · Master Console</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
-<script src="/api/admin/assets/panel.js?v=20261207a"></script>
+<script src="/api/admin/assets/panel.js?v=20261210c"></script>
 <script src="/api/admin/assets/panel_ext.js?v=20261207a"></script>
 </head>
 <body class="lux">
@@ -18,18 +18,23 @@ const S = { tab: localStorage.getItem('mp_tab') || 'overview', me: JSON.parse(lo
   invf: { shop: '', metal: 'all', status: 'all', q: '', range: 'all' },
   txns: null, tf: { jeweller: '', type: 'all', metal: 'all', status: 'all', q: '', range: 'all', from: '', to: '' },
   audf: { q: '', actor: 'all', shop: '', action: 'all' },
-  customers: null, cs: '', cj: '' };
+  customers: null, cs: '', cj: '', admins: null };
+// A login with customer details hidden (role "no_customers"). The server enforces it; this only tidies the screen.
+const noCust = () => !!(S.me && S.me.hide_customers);
 </script>
-<script src="/api/admin/assets/master_ext.js?v=20261207a"></script>
+<script src="/api/admin/assets/master_ext.js?v=20261210c"></script>
 <script src="/api/admin/assets/app_studio.js?v=20261207a"></script>
 <script>
-const NAV = [
-  ['Platform', [['overview', 'Overview', 'dashboard'], ['jewellers', 'Shops', 'store'], ['studio', 'App Studio', 'image'], ['pricing', 'Pricing', 'commission']]],
+const NAV_ALL = [
+  ['Platform', [['overview', 'Overview', 'dashboard'], ['jewellers', 'Shops', 'store'], ['studio', 'App Studio', 'image'], ['pricing', 'Pricing', 'commission'], ['admins', 'Admin Users', 'shield']]],
   ['Business', [['orders', 'Orders', 'orders'], ['customers', 'Customers', 'customers'], ['kyc', 'KYC', 'kyc'], ['transactions', 'Transactions', 'invoice'], ['settlement', 'Settlement', 'wallet'], ['dues', 'Shop Dues', 'invoice']]],
   ['Engagement', [['sips', 'SIP', 'refresh'], ['referrals', 'Referrals', 'referral'], ['redemptions', 'Redemptions', 'redeem'], ['goals', 'Goals', 'target'], ['messages', 'Messages', 'bell']]],
   ['Treasury', [['mt5', 'Bullion Cover', 'rate'], ['pool', 'Gold Pool', 'pool'], ['invoices', 'Invoices', 'invoice'], ['security', 'Security & Controls', 'shield'], ['otp', 'OTP Service', 'kyc'], ['mail', 'Platform Email', 'mail'], ['audit', 'Audit Log', 'log']]],
 ];
-const TITLES = Object.fromEntries(NAV.flatMap(([, i]) => i.map(([k, l]) => [k, l])));
+const TITLES = Object.fromEntries(NAV_ALL.flatMap(([, i]) => i.map(([k, l]) => [k, l])));
+// Customers and KYC pages do not exist for a login with customers hidden; Admin Users is for the main admin only.
+const tabAllowed = (k) => noCust() ? !['customers', 'kyc', 'admins'].includes(k) : true;
+const navNow = () => NAV_ALL.map(([g, items]) => [g, items.filter(([k]) => tabAllowed(k))]);
 const loading = '<div class="grid g4"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
 const kpi = (label, value, foot, ic, tone = '') => `<div class="card kpi"><div class="icon ${tone}">${icon(ic)}</div><div class="label">${label}</div><div class="value num">${value}</div>${foot ? `<div class="foot">${foot}</div>` : ''}</div>`;
 const emptyRow = (n, t) => `<tr><td colspan="${n}"><div class="empty"><b>${t}</b></div></td></tr>`;
@@ -55,8 +60,8 @@ function logout() { localStorage.removeItem('master_token'); localStorage.remove
 function shell(c) {
   return `<div class="app"><aside class="side" id="side">
     <div class="brand"><div class="logo"><div class="mark">V</div><div><div class="name">Vaultra</div><div class="sub">Master Console</div></div></div></div>
-    <nav class="nav">${NAV.map(([g, items]) => `<div class="group">${g}</div>${items.map(([k, l, ic]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="go('${k}')" data-tab="${k}">${icon(ic)}<span>${l}</span></button>`).join('')}`).join('')}</nav>
-    <div class="side-foot"><div class="avatar">${esc(initials(S.me?.name || 'Admin'))}</div><div class="who"><b>${esc(S.me?.name || 'Admin')}</b><span>Platform admin</span></div><button class="btn ghost sm" title="Change password" onclick="changePassword('/master/password')" id="pw-btn">🔑</button><button class="btn ghost sm" title="Sign out" onclick="logout()" id="logout-btn">${icon('logout')}</button></div></aside>
+    <nav class="nav">${navNow().map(([g, items]) => `<div class="group">${g}</div>${items.map(([k, l, ic]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="go('${k}')" data-tab="${k}">${icon(ic)}<span>${l}</span></button>`).join('')}`).join('')}</nav>
+    <div class="side-foot"><div class="avatar">${esc(initials(S.me?.name || 'Admin'))}</div><div class="who"><b>${esc(S.me?.name || 'Admin')}</b><span>${noCust() ? 'Customer details hidden' : 'Platform admin'}</span></div><button class="btn ghost sm" title="Change password" onclick="changePassword('/master/password')" id="pw-btn">🔑</button><button class="btn ghost sm" title="Sign out" onclick="logout()" id="logout-btn">${icon('logout')}</button></div></aside>
     <main class="main"><div class="top"><button class="btn ghost sm menu-btn" onclick="$('#side').classList.toggle('open')">${icon('menu')}</button><h1>${TITLES[S.tab]}</h1><div class="spacer"></div>${rateChip(S.price)}</div>
     <div id="feedalert">${feedAlert(S.price)}</div>
     <div class="content">${c}</div></main></div>`;
@@ -80,7 +85,7 @@ function render() {
     }
   }
 }
-function go(t) { S.tab = t; localStorage.setItem('mp_tab', t); $('#side')?.classList.remove('open'); render(); LOAD[t]?.(); }
+function go(t) { if (!tabAllowed(t)) t = 'overview'; S.tab = t; localStorage.setItem('mp_tab', t); $('#side')?.classList.remove('open'); render(); LOAD[t]?.(); }
 async function safe(fn, tab) { try { await fn(); } catch (e) { if (e.status === 401) return logout(); toast(e.message, true); } if (!tab || S.tab === tab) render(); }
 
 /* overview */
@@ -184,7 +189,7 @@ function vJewellers() {
       <td>${esc(j.owner_name)}<div class="sub">${esc(j.email)}</div></td><td class="r num">${j.customer_count}</td><td class="r num">${g4(j.total_grams)}</td>
       <td class="num">${inr(j.gold_commission_per_g)}/g gold<div class="sub">${inr(j.silver_commission_per_g)}/g silver</div></td>
       <td style="font-size:13px">${esc(j.domain || '—')}<div class="sub">${esc(j.admin_domain || '')}</div></td><td>${statusBadge(j.status)}</td>
-      <td class="r"><div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;min-width:260px"><button class="btn sm primary" onclick="openShopAdmin('${j.id}')" title="1-Click Login to Shop Admin">🚀 Open Panel ↗</button><button class="btn sm" onclick="editShop('${j.id}')" data-edit-shop="${j.id}">Edit</button><button class="btn sm" onclick="domains('${j.id}')" data-domains="${j.id}">${icon('globe')} Domains</button><button class="btn sm" onclick="resetShopPw('${j.id}')" title="Reset Shop Panel password">Password</button><button class="btn sm ${j.status === 'active' ? 'danger' : ''}" onclick="toggleJ('${j.id}')">${j.status === 'active' ? 'Suspend' : 'Activate'}</button><button class="btn sm danger" onclick="deleteJ('${j.id}')" title="Delete permanently">Delete</button></div></td></tr>`).join('')}
+      <td class="r"><div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;min-width:260px">${noCust() ? '' : `<button class="btn sm primary" onclick="openShopAdmin('${j.id}')" title="1-Click Login to Shop Admin">🚀 Open Panel ↗</button>`}<button class="btn sm" onclick="editShop('${j.id}')" data-edit-shop="${j.id}">Edit</button><button class="btn sm" onclick="domains('${j.id}')" data-domains="${j.id}">${icon('globe')} Domains</button>${noCust() ? '' : `<button class="btn sm" onclick="resetShopPw('${j.id}')" title="Reset Shop Panel password">Password</button>`}<button class="btn sm ${j.status === 'active' ? 'danger' : ''}" onclick="toggleJ('${j.id}')">${j.status === 'active' ? 'Suspend' : 'Activate'}</button><button class="btn sm danger" onclick="deleteJ('${j.id}')" title="Delete permanently">Delete</button></div></td></tr>`).join('')}
     </tbody></table></div></div>`;
 }
 function editShop(id) {
@@ -494,7 +499,7 @@ function vTransactions() {
   const filtActive = !!(f.jeweller || f.type !== 'all' || f.metal !== 'all' || f.status !== 'all' || (f.q || '').trim() || f.range !== 'all');
   const head = `<div class="page-head"><div><h2>Transactions</h2><p>Filter and export transactions across every partner store.</p></div><div class="toolbar"><button class="btn sm" onclick="exportTxCsv()">⬇ Export CSV</button><button class="btn sm" onclick="loadTx()">↻ Refresh</button></div></div>
     <div class="card pad" style="margin-bottom:16px"><div class="toolbar" style="flex-wrap:wrap;gap:8px">
-      <input class="input search" id="tx-q" placeholder="Invoice, customer, phone…" value="${esc(f.q || '')}" oninput="S.tf.q=this.value;clearTimeout(txT);txT=setTimeout(loadTx,300)" style="min-width:200px">
+      <input class="input search" id="tx-q" placeholder="${noCust() ? 'Invoice number' : 'Invoice, customer, phone…'}" value="${esc(f.q || '')}" oninput="S.tf.q=this.value;clearTimeout(txT);txT=setTimeout(loadTx,300)" style="min-width:200px">
       ${jSelect(f.jeweller, "S.tf.jeweller=this.value;loadTx()")}
       <select class="select" onchange="S.tf.type=this.value;loadTx()" style="width:auto"><option value="all" ${f.type === 'all' ? 'selected' : ''}>All types</option>${['buy', 'buy_silver', 'sip', 'redemption', 'referral_bonus', 'gift_sent'].map((t) => `<option value="${t}" ${f.type === t ? 'selected' : ''}>${TL[t]}</option>`).join('')}</select>
       <select class="select" onchange="S.tf.metal=this.value;loadTx()" style="width:auto"><option value="all" ${f.metal === 'all' ? 'selected' : ''}>All metals</option><option value="gold" ${f.metal === 'gold' ? 'selected' : ''}>Gold</option><option value="silver" ${f.metal === 'silver' ? 'selected' : ''}>Silver</option></select>
@@ -580,8 +585,8 @@ function vMotp() {
 
 const VIEWS = { dues: vDues, overview: vOverview, jewellers: vJewellers, studio: vStudio, security: vSecurity, pool: vPool, invoices: vInvoices, transactions: vTransactions, customers: vCustomers, pricing: vPricing, content: vMContent, orders: vMOrders, kyc: vMKyc, settlement: vSettlement, sips: vMSips, referrals: vMRefs, gifts: vMGifts, redemptions: vMRed, goals: vMGoals, audit: vAudit, mt5: vMt5 };
 const LOAD = { dues: loadDues, overview: loadOv, jewellers: loadJ, studio: loadStudio, security: loadCtl, pool: loadPool, invoices: loadInv, transactions: loadTx, customers: loadC, pricing: loadPricing, content: loadMContent, orders: loadMOrders, kyc: loadMKyc, settlement: loadSettle, sips: loadMSips, referrals: loadMRefs, gifts: loadMGifts, redemptions: loadMRed, goals: loadMGoals, audit: loadAudit, mt5: loadMt5 };
-VIEWS.otp = vMotp; LOAD.otp = loadMotp; VIEWS.mail = vMmail; LOAD.mail = loadMmail; VIEWS.messages = vMMsg; LOAD.messages = loadMMsg;
-function boot() { if (!VIEWS[S.tab]) { S.tab = 'overview'; localStorage.setItem('mp_tab', 'overview'); } render(); LOAD[S.tab](); if (S.tab !== 'jewellers') api('/master/jewellers').then((j) => { S.jewellers = j; }).catch(() => {}); }
+VIEWS.admins = vAdmins; LOAD.admins = loadAdmins; VIEWS.otp = vMotp; LOAD.otp = loadMotp; VIEWS.mail = vMmail; LOAD.mail = loadMmail; VIEWS.messages = vMMsg; LOAD.messages = loadMMsg;
+function boot() { if (!VIEWS[S.tab] || !tabAllowed(S.tab)) { S.tab = 'overview'; localStorage.setItem('mp_tab', 'overview'); } render(); LOAD[S.tab](); if (S.tab !== 'jewellers') api('/master/jewellers').then((j) => { S.jewellers = j; }).catch(() => {}); }
 function feedAlert(p) {
   const f = p?.feed || S.feed;
   if (!f || !f.configured || f.source === 'mt5') return '';
@@ -677,7 +682,11 @@ async function pollRate() {
 pollRate();
 setInterval(pollRate, 1000);
 startRatesWebSocket();
-if (localStorage.getItem('master_token')) boot(); else render();
+async function refreshMe() {
+  try { const was = noCust(); const m = await api('/master/me'); S.me = m; localStorage.setItem('master_me', JSON.stringify(m)); if (was !== noCust()) boot(); else render(); }
+  catch (e) { if (e.status === 401) logout(); }
+}
+if (localStorage.getItem('master_token')) { boot(); refreshMe(); } else render();
 </script>
 </body>
 </html>
