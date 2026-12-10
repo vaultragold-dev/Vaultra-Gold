@@ -76,5 +76,10 @@ async def init_db():
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS store_creds_key VARCHAR(40) DEFAULT ''",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS app_build_number INTEGER DEFAULT 0",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pushed_at TIMESTAMP WITH TIME ZONE",
+            "ALTER TABLE customers ADD COLUMN IF NOT EXISTS mpin_hash VARCHAR(100)",
+            "ALTER TABLE customers ADD COLUMN IF NOT EXISTS mpin_set_at TIMESTAMP WITH TIME ZONE",
+            "ALTER TABLE customers ADD COLUMN IF NOT EXISTS mpin_fails INTEGER DEFAULT 0",
+            "ALTER TABLE customers ADD COLUMN IF NOT EXISTS mpin_locked_until TIMESTAMP WITH TIME ZONE",
+            "ALTER TABLE customers ADD COLUMN IF NOT EXISTS redeem_hold_until TIMESTAMP WITH TIME ZONE",
         ):
             await conn.execute(text(stmt))

@@ -1,21 +1,24 @@
+import { useRouter } from "expo-router";
 import React, { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { api } from "@/src/api";
 import { Button, Sheet } from "@/src/components/ui";
 import { useToast } from "@/src/components/Toast";
 import { grams as fmtGrams } from "@/src/format";
+import { createPass, passStore } from "@/src/redeemPass";
 import { useApp } from "@/src/store/AppContext";
+import { useAppLock } from "@/src/store/AppLock";
 import { colors, fonts, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
-/** Customer asks the store to redeem vault grams (min 1g); the shop accepts or declines in the Shop Panel. */
+/** Redeem vault grams as a coin or bar: confirm with the MPIN, get a one-time QR pass, collect at the store (the vault is debited there). */
 export function RedeemGramsSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const { vault, refresh } = useApp();
   const toast = useToast();
+  const router = useRouter();
+  const { withMpin } = useAppLock();
   const [metal, setMetal] = useState<"gold" | "silver">("gold");
   const [val, setVal] = useState("1");
   const [form, setForm] = useState<"coin" | "bar">("coin");
-  const [busy, setBusy] = useState(false);
   const bal = metal === "gold" ? (vault?.user.gold_grams ?? 0) : (vault?.user.silver_grams ?? 0);
   const minG = metal === "gold" ? 1 : 10;
   const g = parseFloat(val) || 0;
@@ -23,16 +26,17 @@ export function RedeemGramsSheet({ visible, onClose }: { visible: boolean; onClo
 
   const submit = async () => {
     if (err) return;
-    setBusy(true);
+    const label = `${fmtGrams(g)} ${metal}`;
+    onClose(); // the MPIN pad cannot draw above this sheet
     try {
-      await api("/redeem-requests", { method: "POST", body: { grams: g, form, metal } });
-      toast("success", "Request sent to the store. You'll be notified once they accept.");
+      const pass = await withMpin((pin) => createPass(pin, { kind: "grams", metal, grams: g, form }), { sub: `Enter your MPIN to redeem ${label}` });
+      if (!pass) return;
+      passStore.put(pass);
       refresh();
-      onClose();
+      router.push({ pathname: "/redeem-pass", params: { id: pass.id } });
     } catch (e: any) {
-      toast("error", e?.message || "Could not send request");
+      toast("error", "Could not start the redemption", e?.message);
     }
-    setBusy(false);
   };
 
   return (
@@ -69,8 +73,8 @@ export function RedeemGramsSheet({ visible, onClose }: { visible: boolean; onClo
         <Text style={styles.unit}>grams</Text>
       </View>
       {err ? <Text style={styles.err} testID="redeem-grams-error">{err}</Text> : null}
-      <Button title="Send redeem request" onPress={submit} loading={busy} disabled={!!err} size="lg" style={{ marginTop: 16 }} testID="redeem-grams-submit" />
-      <Text style={styles.note}>The store will confirm your request. Collect your metal at the store with your Wallet ID.</Text>
+      <Button title="Continue with MPIN" onPress={submit} disabled={!!err} size="lg" style={{ marginTop: 16 }} testID="redeem-grams-submit" />
+      <Text style={styles.note}>You get a one-time QR code to show at the store. Your vault is debited only when the store hands over the metal.</Text>
     </Sheet>
   );
 }

@@ -31,6 +31,10 @@ const en: Dict = {
   forgot_mpin: "Forgot MPIN? Login with OTP", unlock_title: "Unlock your vault", mpin_set_done: "MPIN set successfully",
   secure_vault: "Secure your vault", mpin_hint: "You'll need this MPIN (or biometric) every time you open the app.",
   enable_biometric: "Unlock with fingerprint / Face ID", change_mpin: "Change MPIN", attempts_left: "attempts left",
+  welcome_back: "Welcome back", enter_existing_mpin: "Enter the MPIN you already use", confirm_with_mpin: "Confirm with MPIN",
+  enter_mpin_continue: "Enter your MPIN to continue", enter_current_mpin: "Enter your current MPIN", new_mpin: "Set a new 4-digit MPIN",
+  mpin_weak: "Too easy to guess. Avoid 1234 or 1111.", cancel: "Cancel", checking: "Checking…",
+  mpin_login_again: "Please sign in with OTP again to set a new MPIN.",
   // store
   visit_store: "Visit our store", directions: "Get Directions", call_store: "Call Store", whatsapp: "WhatsApp",
   store_hours: "Store timings", address: "Address",

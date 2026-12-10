@@ -33,7 +33,7 @@ from database import get_db, init_db, AsyncSessionLocal
 from models import (
     Jeweller, Customer, OtpChallenge, Transaction, Order, PoolAccumulator,
     PoolContribution, BifurcationInvoice, Product, Pickup, SIP, Alert, Goal,
-    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck, Announcement, PushDevice
+    Gift, Notification, WalletTransaction, Quote, MasterAdmin, KycCheck, Announcement, PushDevice, RedeemPass
 )
 
 JWT_SECRET = os.environ['JWT_SECRET']
@@ -940,6 +940,7 @@ def customer_dict(c: Customer):
         "wallet_balance": r2(c.wallet_balance or 0),
         "referred_by": c.referred_by,
         "mpin_reset_at": c.mpin_reset_at.isoformat() if getattr(c, "mpin_reset_at", None) else None,
+        **_mpin_state(c),
         "photo_url": ((c.profile or {}) if isinstance(getattr(c, "profile", None), dict) else {}).get("photo_url", ""),
         "created_at": c.created_at.isoformat() if c.created_at else "",
     }
@@ -1718,7 +1719,7 @@ async def otp_verify(body: OtpVerify, db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(customer)
 
-    token = make_token(customer.id, "customer", {"jeweller_id": jeweller_id})
+    token = make_token(customer.id, "customer", {"jeweller_id": jeweller_id, "otp_at": int(now_utc().timestamp())}, days=CUSTOMER_SESSION_DAYS)
     return {"access_token": token, "user": customer_dict(customer), "is_new_user": is_new}
 
 
@@ -1795,6 +1796,8 @@ async def delete_me(
 
     await db.execute(delete(PushDevice).where(PushDevice.customer_id == customer.id))
     await db.execute(text("DELETE FROM app_settings WHERE key = :k"), {"k": f"notifpref:{customer.id}"})
+    await db.execute(update(RedeemPass).where(RedeemPass.customer_id == customer.id, RedeemPass.status == "active").values(status="cancelled"))
+    customer.mpin_hash = None
     sips_result = await db.execute(select(SIP).where(SIP.customer_id == customer.id, SIP.status == "active"))
     for s in sips_result.scalars().all():
         s.status = "cancelled"
@@ -2299,6 +2302,8 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
     pending = [{"id": x.id, "item": x.item, "grams": r4(x.grams), "otp": x.otp, "status": x.status,
                 "tenant": x.jeweller_id, "created_at": x.created_at.isoformat() if x.created_at else ""} for x in pk.scalars().all()]
     cu = customer_dict(customer)
+    ap = (await db.execute(select(RedeemPass).where(RedeemPass.customer_id == customer.id, RedeemPass.status == "active",
+                                                    RedeemPass.expires_at > now_utc()).order_by(desc(RedeemPass.created_at)).limit(1))).scalar_one_or_none()
     value = r2(cu["gold_grams"] * sell)
     pnl = r2(value - cu["invested"])
     pnl_pct = r2(pnl / cu["invested"] * 100) if cu["invested"] > 0 else 0
@@ -2306,6 +2311,7 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
         "user": cu, "buy_rate": buy, "sell_rate": sell,
         "current_value": value, "unrealized_pnl": pnl, "unrealized_pct": pnl_pct,
         "pending_pickups": pending,
+        "active_pass": _pass_out(ap) if ap else None,
     }
 
 
@@ -3044,6 +3050,7 @@ async def sell_disabled(customer: Customer = Depends(get_current_customer)):
 
 @api.post("/redeem")
 async def redeem(body: RedeemRequest, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    _old_redeem_closed(customer)
     require_redeem_kyc(customer)
     customer = (await db.execute(select(Customer).where(Customer.id == customer.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
     # Check minimum redemption for their jeweller
@@ -3826,6 +3833,12 @@ async def jeweller_approve_redemption(body: RedemptionApprove, jeweller: Jewelle
         extra={"item": body.item, "approved_by": jeweller.owner_name, "metal": "silver" if is_silver else "gold"}
     )
     db.add(txn)
+    mname = "silver" if is_silver else "gold"
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=customer.id, type="vault", title=f"{body.grams:g} g {mname} redeemed at the store",
+                        message=f"{jeweller.business_name} recorded a redemption of {body.grams:g} g {mname} ({body.item}) at the counter, invoice {txn.invoice_no}. "
+                                "Not you? Contact the store immediately."))
+    await audit(db, "jeweller", jeweller, "redeem.counter", customer.wallet_id,
+                {"item": body.item, "grams": body.grams, "metal": mname, "invoice": txn.invoice_no}, jeweller.id)
     await db.commit()
     return {"ok": True, "transaction": txn_dict(txn), "customer": customer_dict(customer)}
 
@@ -4452,6 +4465,7 @@ async def _delete_customers(db, where_sql: str, params: dict):
         "DELETE FROM kyc_checks WHERE customer_id = ANY(:ids)",
         "DELETE FROM pool_contributions WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
         "DELETE FROM pickups WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
+        "DELETE FROM redeem_passes WHERE customer_id = ANY(:ids) OR transaction_id IN (SELECT id FROM transactions WHERE customer_id = ANY(:ids))",
         "DELETE FROM notifications WHERE customer_id = ANY(:ids)",
         "DELETE FROM push_devices WHERE customer_id = ANY(:ids)",
         "DELETE FROM wallet_transactions WHERE customer_id = ANY(:ids)",
@@ -4485,7 +4499,7 @@ async def master_delete_jeweller(jeweller_id: str, body: ShopDelete, admin: Mast
     p = {"jid": jeweller_id}
     for stmt in (
         "DELETE FROM kyc_checks WHERE jeweller_id = :jid", "DELETE FROM pool_contributions WHERE jeweller_id = :jid",
-        "DELETE FROM pickups WHERE jeweller_id = :jid", "DELETE FROM gifts WHERE jeweller_id = :jid",
+        "DELETE FROM pickups WHERE jeweller_id = :jid", "DELETE FROM redeem_passes WHERE jeweller_id = :jid", "DELETE FROM gifts WHERE jeweller_id = :jid",
         "DELETE FROM alerts WHERE jeweller_id = :jid", "DELETE FROM sips WHERE jeweller_id = :jid",
         "DELETE FROM orders WHERE jeweller_id = :jid", "DELETE FROM transactions WHERE jeweller_id = :jid",
         "DELETE FROM quotes WHERE jeweller_id = :jid", "DELETE FROM otp_challenges WHERE jeweller_id = :jid",
@@ -4504,6 +4518,8 @@ async def master_delete_jeweller(jeweller_id: str, body: ShopDelete, admin: Mast
 
 async def _reset_mpin(db, c, by: str):
     c.mpin_reset_at = now_utc()
+    c.mpin_hash, c.mpin_set_at, c.mpin_fails, c.mpin_locked_until = None, None, 0, None
+    await db.execute(update(RedeemPass).where(RedeemPass.customer_id == c.id, RedeemPass.status == "active").values(status="cancelled"))
     db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="Set a new MPIN",
                         message=f"{by} has reset your app MPIN. Please set a new 4-digit MPIN the next time you open the app."))
     await db.commit()
@@ -5829,6 +5845,7 @@ class RedeemGrams(BaseModel):
 
 @api.post("/redeem-requests")
 async def rr_create(body: RedeemGrams, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    _old_redeem_closed(customer)
     grams = r4(body.grams)
     j = (await db.execute(select(Jeweller).where(Jeweller.id == customer.jeweller_id))).scalar_one_or_none()
     is_silver = body.metal == "silver"
@@ -5897,6 +5914,468 @@ async def rr_act(rid: str, action: str, jeweller: Jeweller = Depends(get_current
     await db.commit()
     return {"ok": True, "status": "pending"}
 
+
+
+# ─── MPIN on the server ───────────────────────────────────────────────────────
+# The app used to keep the MPIN only on the phone, so every new login asked the customer to create it again and the
+# server could not ask for it before a redemption. Now the server keeps a hash: the same MPIN works after a new login
+# or on a new phone, and money-out actions are checked here, where a modified app cannot skip the check.
+MPIN_MAX_FAILS = 5         # wrong tries before the MPIN locks
+MPIN_LOCK_MIN = 15         # first lock; doubles after every further 5 wrong tries, up to one day
+MPIN_FRESH_OTP_MIN = 10    # an OTP login this recent may replace a forgotten MPIN
+REDEEM_COOLOFF_H = 24      # after a forgotten MPIN is replaced using OTP, nothing can be redeemed for this long
+CUSTOMER_SESSION_DAYS = 90
+
+
+def _mpin_secret(cid: str, pin: str) -> bytes:
+    """What bcrypt hashes: a keyed digest, so a copy of the database alone is not enough to try all 10,000 MPINs."""
+    return _b64.b64encode(hmac.new(JWT_SECRET.encode(), f"mpin:{cid}:{pin}".encode(), hashlib.sha256).digest())
+
+
+def _mpin_weak(pin: str) -> bool:
+    return len(set(pin)) == 1 or pin in "0123456789" or pin in "9876543210"
+
+
+def _aware(dt):
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _wait_text(secs: float) -> str:
+    mins = max(1, math.ceil(secs / 60))
+    if mins < 90:
+        return f"{mins} minute{'' if mins == 1 else 's'}"
+    return f"{math.ceil(mins / 60)} hours"
+
+
+def _ist_text(dt) -> str:
+    return _aware(dt).astimezone(inv.IST).strftime("%d %b, %I:%M %p")
+
+
+def _mpin_state(c) -> dict:
+    hold = _aware(getattr(c, "redeem_hold_until", None))
+    return {"has_mpin": bool(getattr(c, "mpin_hash", None)),
+            "mpin_set_at": _aware(c.mpin_set_at).isoformat() if getattr(c, "mpin_set_at", None) else None,  # always with a time zone
+            "redeem_hold_until": hold.isoformat() if hold and hold > now_utc() else None}
+
+
+def _otp_fresh(creds) -> bool:
+    """True when this session began with an OTP login in the last few minutes (refreshing a session keeps the old time)."""
+    p = decode_token(creds, "customer")
+    at = p.get("otp_at") or p.get("iat")  # sessions older than otp_at were always started by an OTP login
+    try:
+        return bool(at) and 0 <= now_utc().timestamp() - float(at) <= MPIN_FRESH_OTP_MIN * 60
+    except (TypeError, ValueError):
+        return False
+
+
+async def _locked_customer(db, cid: str):
+    return (await db.execute(select(Customer).where(Customer.id == cid).with_for_update().execution_options(populate_existing=True))).scalar_one()
+
+
+async def _mpin_check(db, c, pin: str):
+    """c is a locked customer row. Returns when the MPIN is right. A wrong try is counted and saved before the error
+    goes out, so closing the app or retrying in parallel cannot win extra guesses."""
+    if not c.mpin_hash:
+        raise HTTPException(409, "Set your MPIN first: close the app completely and open it again")
+    until = _aware(c.mpin_locked_until)
+    if until and until > now_utc():
+        raise HTTPException(423, f"MPIN is locked after too many wrong tries. Try again in {_wait_text((until - now_utc()).total_seconds())}, or use Forgot MPIN.")
+    if await asyncio.to_thread(bcrypt.checkpw, _mpin_secret(c.id, pin), c.mpin_hash.encode()):
+        c.mpin_fails, c.mpin_locked_until = 0, None
+        return
+    c.mpin_fails = (c.mpin_fails or 0) + 1
+    if c.mpin_fails % MPIN_MAX_FAILS == 0:
+        mins = min(24 * 60, MPIN_LOCK_MIN * 2 ** (c.mpin_fails // MPIN_MAX_FAILS - 1))
+        c.mpin_locked_until = now_utc() + timedelta(minutes=mins)
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="MPIN locked",
+                            message=f"Your MPIN was entered wrongly {MPIN_MAX_FAILS} times and is locked for {_wait_text(mins * 60)}. If this was not you, contact your store."))
+        await db.commit()
+        raise HTTPException(423, f"MPIN is locked after {MPIN_MAX_FAILS} wrong tries. Try again in {_wait_text(mins * 60)}, or use Forgot MPIN.")
+    left = MPIN_MAX_FAILS - c.mpin_fails % MPIN_MAX_FAILS
+    await db.commit()
+    raise HTTPException(400, f"Incorrect MPIN. {left} {'try' if left == 1 else 'tries'} left")
+
+
+class MpinBody(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+
+
+class MpinSet(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+    current_pin: Optional[str] = Field(None, pattern=r"^\d{4}$")
+    only_if_unset: bool = False  # the app handing over the MPIN an older version kept on the phone: never replaces one
+
+
+@api.post("/auth/refresh")
+async def auth_refresh(customer: Customer = Depends(get_current_customer), creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
+    """The app calls this when it starts: a customer who keeps using the app stays signed in (the app itself is still
+    locked by MPIN / fingerprint). The time of the OTP login is carried over, so a refreshed session is never 'fresh'."""
+    p = decode_token(creds, "customer")
+    return {"access_token": make_token(customer.id, "customer", {"jeweller_id": customer.jeweller_id, "otp_at": int(p.get("otp_at") or p.get("iat") or 0)},
+                                       days=CUSTOMER_SESSION_DAYS)}
+
+
+@api.post("/me/mpin")
+async def set_mpin(body: MpinSet, customer: Customer = Depends(get_current_customer),
+                   creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
+    """Sets the MPIN. Replacing an existing one needs the current MPIN, or an OTP login made in the last few minutes
+    (Forgot MPIN) - and that second way pauses redemption for a day, so a stolen phone or SIM cannot empty the vault."""
+    if _mpin_weak(body.pin):
+        raise HTTPException(400, "This MPIN is too easy to guess. Avoid 1234 or the same digit four times.")
+    c = await _locked_customer(db, customer.id)
+    had, forgot = bool(c.mpin_hash), False
+    if had and body.only_if_unset:
+        return {**_mpin_state(c), "changed": False}
+    if had:
+        if body.current_pin:
+            await _mpin_check(db, c, body.current_pin)
+        elif _otp_fresh(creds):
+            forgot = True
+        else:
+            raise HTTPException(409, "To set a new MPIN, sign in again with OTP (Forgot MPIN)")
+    c.mpin_hash = (await asyncio.to_thread(bcrypt.hashpw, _mpin_secret(c.id, body.pin), bcrypt.gensalt())).decode()
+    c.mpin_set_at, c.mpin_fails, c.mpin_locked_until = now_utc(), 0, None
+    if forgot:
+        c.redeem_hold_until = now_utc() + timedelta(hours=REDEEM_COOLOFF_H)
+        await db.execute(update(RedeemPass).where(RedeemPass.customer_id == c.id, RedeemPass.status == "active").values(status="cancelled"))
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="MPIN changed using OTP",
+                            message=f"A new MPIN was set after an OTP login. For your safety, redemption is paused until {_ist_text(c.redeem_hold_until)}. If this was not you, contact your store now."))
+    elif had:
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="security", title="MPIN changed",
+                            message="Your app MPIN was changed. If this was not you, contact your store now."))
+    await audit(db, "customer", c, "mpin.forgot_reset" if forgot else "mpin.change" if had else "mpin.set", c.wallet_id, None, c.jeweller_id)
+    await db.commit()
+    return {**_mpin_state(c), "changed": True}
+
+
+@api.post("/me/mpin/verify")
+async def verify_mpin(body: MpinBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """Used by the app lock after a new login or on a new phone: the customer types the MPIN they already have."""
+    c = await _locked_customer(db, customer.id)
+    await _mpin_check(db, c, body.pin)
+    await db.commit()
+    return {"ok": True, **_mpin_state(c)}
+
+
+# ─── Redeem pass: MPIN in the app → one-time QR → store confirms → vault is debited ─────────────────────────────────
+# 1. Customer picks what to collect and types the MPIN. The server checks MPIN, KYC and balance and issues a pass.
+#    Nothing is taken from the vault yet.
+# 2. The app shows a QR / 10-character code that lives for 10 minutes. Only its hash is stored. A new code needs the
+#    MPIN again, and replaces the old one.
+# 3. The store scans or types the code in the Shop Panel, sees who and what, and confirms. Only then, in one database
+#    transaction with both rows locked, is the pass marked used and the metal taken out. A pass works once.
+PASS_TTL_H = 24            # a pass that is not collected simply lapses; nothing was taken
+PASS_CODE_TTL_MIN = 10     # life of one QR / code
+PASS_CODE_LEN = 10
+PASS_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # no 0/O/1/I: easy to read out and type
+PASS_QR_PREFIX = "VRP1:"
+PASS_MAX_ATTEMPTS = 5      # wrong codes against one pass before it is cancelled
+PASS_SHOP_FAILS = 8        # wrong codes from one shop login ...
+PASS_SHOP_WINDOW = 600     # ... within this many seconds pause code entry for that shop
+_PASS_FAILS: dict = {}     # jeweller id -> times of recent wrong codes (the API runs as one process)
+PASS_COINS = (1, 2, 5, 10)
+
+
+def _pass_new_code() -> str:
+    return "".join(secrets.choice(PASS_ALPHABET) for _ in range(PASS_CODE_LEN))
+
+
+def _pass_norm(raw: str) -> str:
+    """Accepts what a scanner or a person types: the QR text, or the code with or without the dash / spaces."""
+    s = (raw or "").strip().upper()
+    if s.startswith(PASS_QR_PREFIX):
+        s = s[len(PASS_QR_PREFIX):]
+    return "".join(ch for ch in s if ch in PASS_ALPHABET)
+
+
+def _pass_hash(code: str) -> str:
+    return hmac.new(JWT_SECRET.encode(), f"redeem-pass:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _pass_live(p) -> bool:
+    """Marks a lapsed pass as expired. True while the pass can still be used."""
+    if p.status == "active" and _aware(p.expires_at) <= now_utc():
+        p.status = "expired"
+    return p.status == "active"
+
+
+def _pass_out(p, code: str = None) -> dict:
+    d = {"id": p.id, "ref": p.ref, "kind": p.kind, "metal": p.metal, "grams": r4(p.grams or 0), "item": p.item,
+         "making_charges": r2(p.making_charges or 0), "status": p.status, "tenant": p.jeweller_id,
+         "created_at": p.created_at.isoformat() if p.created_at else None,
+         "expires_at": _aware(p.expires_at).isoformat() if p.expires_at else None,
+         "used_at": p.used_at.isoformat() if p.used_at else None}
+    if code:
+        d.update({"code": f"{code[:5]}-{code[5:]}", "qr": PASS_QR_PREFIX + code,
+                  "code_expires_at": _aware(p.code_expires_at).isoformat(), "code_ttl": PASS_CODE_TTL_MIN * 60})
+    return d
+
+
+def _redeem_hold(c):
+    until = _aware(getattr(c, "redeem_hold_until", None))
+    if until and until > now_utc():
+        raise HTTPException(409, f"For your safety, redemption is paused until {_ist_text(until)} because your MPIN was reset with OTP. "
+                                 "Need it sooner? Visit the store with your ID.")
+
+
+def _old_redeem_closed(c):
+    """Apps that know the MPIN + QR pass must use it: the older routes do not ask for the MPIN."""
+    if getattr(c, "mpin_hash", None):
+        raise HTTPException(409, "Please update the app to redeem. Redemption now needs your MPIN and a QR pass.")
+
+
+class PassCreate(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+    kind: str = Field(pattern="^(grams|coin|product)$")
+    metal: str = Field("gold", pattern="^(gold|silver)$")
+    grams: Optional[float] = Field(None, gt=0, le=100000)
+    form: str = Field("coin", pattern="^(coin|bar)$")
+    coin_grams: Optional[float] = None
+    product_id: Optional[str] = None
+
+
+async def _pass_item(db, c, j, body):
+    """What the pass is for -> (metal, grams of fine metal, item name, making charges, product id). Same rules as before."""
+    min_gold = max(1.0, (j.min_redemption_grams if j else 1.0) or 1.0)
+    if body.kind == "grams":
+        if not body.grams:
+            raise HTTPException(400, "Enter how many grams you want to redeem")
+        silver = body.metal == "silver"
+        grams, min_g = r4(body.grams), (10.0 if silver else min_gold)
+        if grams < min_g:
+            raise HTTPException(400, f"Minimum redemption is {min_g:g}g")
+        return body.metal, grams, f"{grams:g}g {'999 Pure Silver' if silver else '24K Gold'} {'Bar' if body.form == 'bar' else 'Coin'}", 0.0, None
+    if body.kind == "coin":
+        if body.coin_grams not in PASS_COINS:
+            raise HTTPException(400, "Invalid coin denomination")
+        if body.coin_grams < min_gold:
+            raise HTTPException(400, f"Minimum redemption is {min_gold:g}g for your jeweller")
+        return "gold", float(body.coin_grams), f"{body.coin_grams:g}g 24K Gold Coin", 250.0, None
+    p = (await db.execute(select(Product).where(Product.id == body.product_id, Product.jeweller_id == c.jeweller_id))).scalar_one_or_none()
+    if not p or p.is_active is False:
+        raise HTTPException(404, "Product not found")
+    if p.purity == "999":
+        raise HTTPException(400, "Silver items can be bought at the store; they cannot be redeemed from your gold vault")
+    grams = r4(p.grams * PURITY_PCT.get(p.purity, PURITY_PCT["22K"]) / 100)  # 24K-equivalent fine gold
+    if grams < min_gold:
+        raise HTTPException(400, f"Minimum redemption is {min_gold:g}g for your jeweller")
+    return "gold", grams, p.name, float(product_making(p, gold_rate(c.jeweller_id)[0])[1] or 0), p.id
+
+
+@api.post("/redeem-passes")
+async def pass_create(body: PassCreate, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    c = await _locked_customer(db, customer.id)
+    require_redeem_kyc(c)
+    _redeem_hold(c)
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == c.jeweller_id))).scalar_one_or_none()
+    metal, grams, item, making, product_id = await _pass_item(db, c, j, body)
+    have = (c.silver_grams if metal == "silver" else c.gold_grams) or 0
+    if grams > have + 1e-9:
+        raise HTTPException(400, f"You have only {r4(have)}g {metal} in your vault")
+    await _mpin_check(db, c, body.pin)  # last: every wrong MPIN is counted, every right one clears the count
+    # one open pass per customer: a new one replaces the old
+    await db.execute(update(RedeemPass).where(RedeemPass.customer_id == c.id, RedeemPass.status == "active").values(status="cancelled"))
+    code, now = _pass_new_code(), now_utc()
+    p = RedeemPass(id=str(uuid.uuid4()), ref="RP-" + "".join(secrets.choice(PASS_ALPHABET) for _ in range(6)), customer_id=c.id,
+                   jeweller_id=c.jeweller_id, kind=body.kind, metal=metal, grams=grams, item=item, product_id=product_id,
+                   making_charges=making, code_hash=_pass_hash(code), code_expires_at=now + timedelta(minutes=PASS_CODE_TTL_MIN),
+                   attempts=0, status="active", expires_at=now + timedelta(hours=PASS_TTL_H), created_at=now)
+    db.add(p)
+    await audit(db, "customer", c, "redeem.pass.create", p.ref, {"item": item, "grams": grams, "metal": metal}, c.jeweller_id)
+    await db.commit()
+    return _pass_out(p, code)
+
+
+@api.get("/redeem-passes")
+async def pass_list(customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(select(RedeemPass).where(RedeemPass.customer_id == customer.id).order_by(desc(RedeemPass.created_at)).limit(20))).scalars().all()
+    changed = [p for p in rows if p.status == "active" and not _pass_live(p)]
+    if changed:
+        await db.commit()
+    return [_pass_out(p) for p in rows]
+
+
+async def _my_pass(db, customer, pid: str, lock: bool = False):
+    q = select(RedeemPass).where(RedeemPass.id == pid, RedeemPass.customer_id == customer.id)
+    p = (await db.execute(q.with_for_update() if lock else q)).scalar_one_or_none()
+    if not p:
+        raise HTTPException(404, "Redeem pass not found")
+    return p
+
+
+@api.get("/redeem-passes/{pid}")
+async def pass_get(pid: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """The app polls this while the QR is on screen, to show 'collected' the moment the store confirms."""
+    p = await _my_pass(db, customer, pid)
+    if p.status == "active" and not _pass_live(p):
+        await db.commit()
+    out = _pass_out(p)
+    out["code_active"] = bool(p.status == "active" and p.code_expires_at and _aware(p.code_expires_at) > now_utc())
+    if p.status == "used" and p.transaction_id:
+        t = (await db.execute(select(Transaction).where(Transaction.id == p.transaction_id))).scalar_one_or_none()
+        out["invoice_no"] = t.invoice_no if t else ""
+    return out
+
+
+@api.post("/redeem-passes/{pid}/code")
+async def pass_new_code(pid: str, body: MpinBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """A fresh QR for an open pass (the old one stops working). Needs the MPIN every time."""
+    c = await _locked_customer(db, customer.id)
+    p = await _my_pass(db, customer, pid, lock=True)
+    if not _pass_live(p):
+        await db.commit()
+        raise HTTPException(409, f"This pass is {p.status}. Start a new redemption.")
+    await _mpin_check(db, c, body.pin)
+    code = _pass_new_code()
+    p.code_hash, p.code_expires_at, p.attempts = _pass_hash(code), now_utc() + timedelta(minutes=PASS_CODE_TTL_MIN), 0
+    await db.commit()
+    return _pass_out(p, code)
+
+
+@api.delete("/redeem-passes/{pid}")
+async def pass_cancel(pid: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    p = await _my_pass(db, customer, pid, lock=True)
+    if p.status == "used":
+        raise HTTPException(409, "This pass was already used at the store")
+    if p.status == "active":
+        p.status, p.code_hash = "cancelled", ""
+    await db.commit()
+    return _pass_out(p)
+
+
+# ── Shop Panel side ──
+class PassCode(BaseModel):
+    code: str = Field(min_length=4, max_length=80)
+
+
+def _pass_shop_guard(jid: str):
+    recent = [t for t in _PASS_FAILS.get(jid, []) if time.time() - t < PASS_SHOP_WINDOW]
+    _PASS_FAILS[jid] = recent
+    if len(recent) >= PASS_SHOP_FAILS:
+        raise HTTPException(429, f"Too many wrong codes. Code entry is paused for {_wait_text(PASS_SHOP_WINDOW - (time.time() - recent[0]))}.")
+
+
+async def _pass_shop_fail(db, jeweller):
+    fails = _PASS_FAILS.setdefault(jeweller.id, [])
+    fails.append(time.time())
+    if len(fails) == PASS_SHOP_FAILS:
+        await _shop_alert(db, jeweller.id, "Many wrong redeem codes were entered",
+                          f"{PASS_SHOP_FAILS} wrong redeem codes were entered in your panel within {PASS_SHOP_WINDOW // 60} minutes, so code entry is paused for a few minutes. "
+                          "If this was not your staff, change your panel password.")
+        await audit(db, "jeweller", jeweller, "redeem.pass.wrong_codes", "", {"count": PASS_SHOP_FAILS}, jeweller.id)
+
+
+def _pass_shop_out(p, c, invoice: str = "") -> dict:
+    have = ((c.silver_grams if p.metal == "silver" else c.gold_grams) or 0) if c else 0
+    left = int((_aware(p.code_expires_at) - now_utc()).total_seconds()) if p.code_expires_at else 0
+    return {**_pass_out(p), "code_seconds_left": max(0, left), "used_by": p.used_by or "", "invoice_no": invoice,
+            "balance": r4(have), "balance_after": r4(max(0.0, have - (p.grams or 0))), "enough": have + 1e-9 >= (p.grams or 0),
+            "customer": {"name": (f"{c.first_name or ''} {c.last_name or ''}".strip() or "Customer") if c else "Customer",
+                         "phone": c.phone if c else "", "wallet_id": c.wallet_id if c else "", "kyc_status": c.kyc_status if c else "",
+                         "photo_url": ((c.profile or {}) if c and isinstance(c.profile, dict) else {}).get("photo_url", "")}}
+
+
+@api.post("/jeweller/v3/redeem-pass/lookup")
+async def pass_lookup(body: PassCode, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Step 1 at the counter: the scanned / typed code shows who the customer is and what they came for. Changes nothing."""
+    _pass_shop_guard(jeweller.id)
+    code = _pass_norm(body.code)
+    p = None
+    if len(code) == PASS_CODE_LEN:
+        p = (await db.execute(select(RedeemPass).where(RedeemPass.jeweller_id == jeweller.id, RedeemPass.code_hash == _pass_hash(code))
+                              .order_by(desc(RedeemPass.created_at)).limit(1))).scalar_one_or_none()
+    if not p:
+        await _pass_shop_fail(db, jeweller)
+        await db.commit()
+        raise HTTPException(404, "No redeem pass matches this code. Ask the customer to open the pass in their app and show the code again.")
+    if not _pass_live(p):
+        await db.commit()
+        raise HTTPException(409, f"This pass is {p.status}. Ask the customer to start a new redemption in the app.")
+    if _aware(p.code_expires_at) <= now_utc():
+        raise HTTPException(410, "This code has expired. Ask the customer to tap 'Show new code' in the app.")
+    c = (await db.execute(select(Customer).where(Customer.id == p.customer_id))).scalar_one_or_none()
+    return _pass_shop_out(p, c)
+
+
+@api.post("/jeweller/v3/redeem-pass/{pid}/confirm")
+async def pass_confirm(pid: str, body: PassCode, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Step 2: hand over and debit the vault, in one transaction. The pass and the customer are locked, so a double
+    click, two counters or a replayed request can never debit twice."""
+    _pass_shop_guard(jeweller.id)
+    p = (await db.execute(select(RedeemPass).where(RedeemPass.id == pid, RedeemPass.jeweller_id == jeweller.id).with_for_update())).scalar_one_or_none()
+    if not p:
+        raise HTTPException(404, "Redeem pass not found")
+    if p.status == "used":  # the same click arriving twice: answer the same, change nothing
+        t = (await db.execute(select(Transaction).where(Transaction.id == p.transaction_id))).scalar_one_or_none()
+        c = (await db.execute(select(Customer).where(Customer.id == p.customer_id))).scalar_one_or_none()
+        return {"ok": True, "already": True, "pass": _pass_shop_out(p, c, t.invoice_no if t else "")}
+    if not _pass_live(p):
+        await db.commit()
+        raise HTTPException(409, f"This pass is {p.status}. Ask the customer to start a new redemption in the app.")
+    code = _pass_norm(body.code)
+    if not p.code_hash or not hmac.compare_digest(p.code_hash, _pass_hash(code)):
+        p.attempts = (p.attempts or 0) + 1
+        if p.attempts >= PASS_MAX_ATTEMPTS:
+            p.status, p.code_hash = "cancelled", ""
+        await _pass_shop_fail(db, jeweller)
+        await db.commit()
+        raise HTTPException(400, "The code does not match this pass. Scan the customer's QR again.")
+    if _aware(p.code_expires_at) <= now_utc():
+        raise HTTPException(410, "This code has expired. Ask the customer to tap 'Show new code' in the app.")
+    c = await _locked_customer(db, p.customer_id)
+    if (c.status or "active") != "active":
+        raise HTTPException(409, "This customer's account is not active")
+    try:
+        require_redeem_kyc(c)
+    except HTTPException:
+        raise HTTPException(409, "This customer's KYC is not approved any more. They must complete KYC in the app first.")
+    silver = p.metal == "silver"
+    have = (c.silver_grams if silver else c.gold_grams) or 0
+    if p.grams > have + 1e-9:
+        raise HTTPException(409, f"The customer now has only {r4(have)}g {p.metal} in the vault. Nothing was deducted.")
+    if silver:
+        c.silver_grams = r4(max(0.0, have - p.grams))
+        rate = silver_rate(jeweller.id)[0]
+    else:
+        avg = (c.invested / have) if have > 0 else 0
+        c.gold_grams = r4(max(0.0, have - p.grams))
+        c.invested = r2(max(0.0, (c.invested or 0) - avg * p.grams))
+        rate = gold_rate(jeweller.id)[0]
+    by = jeweller.owner_name or jeweller.business_name or ""
+    txn = Transaction(id=str(uuid.uuid4()), invoice_no=invoice_no(), customer_id=c.id, jeweller_id=jeweller.id, type="redemption",
+                      metal=p.metal, grams=p.grams, rate=rate, amount=r2(p.grams * rate), gst=0, total=r2(p.making_charges or 0),
+                      method="vault_silver" if silver else "vault_gold", status="completed", note=f"{p.item} · Collected at store",
+                      extra={"item": p.item, "metal": p.metal, "making_charges": r2(p.making_charges or 0), "pass_ref": p.ref, "approved_by": by})
+    db.add(txn)
+    await db.flush()
+    p.status, p.transaction_id, p.used_at, p.used_by, p.code_hash = "used", txn.id, now_utc(), by[:100], ""
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="vault", title=f"{p.grams:g} g {p.metal} collected at the store",
+                        message=f"You collected {p.item} at {jeweller.business_name}. {p.grams:g} g {p.metal} left your vault (pass {p.ref}, invoice {txn.invoice_no}). "
+                                "Not you? Contact the store immediately."))
+    await audit(db, "jeweller", jeweller, "redeem.pass.confirm", p.ref,
+                {"customer": c.wallet_id, "item": p.item, "grams": p.grams, "metal": p.metal, "invoice": txn.invoice_no}, jeweller.id)
+    await db.commit()
+    return {"ok": True, "already": False, "transaction": txn_dict(txn), "pass": _pass_shop_out(p, c, txn.invoice_no)}
+
+
+@api.get("/jeweller/v3/redeem-passes")
+async def pass_shop_list(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Open passes (customers who may walk in) and the latest ones handed over. Never contains a code."""
+    rows = (await db.execute(select(RedeemPass, Customer).join(Customer, Customer.id == RedeemPass.customer_id)
+            .where(RedeemPass.jeweller_id == jeweller.id, RedeemPass.status.in_(("active", "used")),
+                   RedeemPass.created_at >= now_utc() - timedelta(days=7))
+            .order_by(desc(RedeemPass.created_at)).limit(60))).all()
+    out = {"open": [], "done": []}
+    for p, c in rows:
+        if p.status == "active" and _aware(p.expires_at) <= now_utc():
+            continue
+        row = {"id": p.id, "ref": p.ref, "item": p.item, "grams": r4(p.grams or 0), "metal": p.metal, "status": p.status,
+               "name": f"{c.first_name or ''} {c.last_name or ''}".strip() or "Customer", "wallet_id": c.wallet_id,
+               "created_at": p.created_at.isoformat() if p.created_at else None, "used_at": p.used_at.isoformat() if p.used_at else None,
+               "used_by": p.used_by or ""}
+        out["open" if p.status == "active" else "done"].append(row)
+    out["done"] = out["done"][:15]
+    return out
 
 
 # ─── MT5 cover: customer buys are booked as BUY orders on the MT5 account ─────

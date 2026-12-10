@@ -6,7 +6,7 @@
 <title>Shop Panel</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
 <script src="/api/admin/assets/panel.js?v=20261207a"></script>
-<script src="/api/admin/assets/panel_ext.js?v=20261207a"></script>
+<script src="/api/admin/assets/panel_ext.js?v=20261210b"></script>
 <script src="/api/admin/assets/panel_v4.js?v=20261207a"></script>
 </head>
 <body>
@@ -496,11 +496,11 @@ function vRedemptions() {
   const head = `<div class="page-head"><div><h2>Redemptions</h2><p>Hand over physical coins and jewellery against your customers' digital balance.</p></div></div>`;
   if (!S.pickups) return head + loading;
   const L = S.lookup;
-  return head + `<div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)">
-    <div class="card"><div class="card-h"><div><h3>Waiting for pickup</h3><p>Ask the customer for the 6-digit pickup code from their app</p></div><span class="badge amber">${S.pickups.length}</span></div>
+  return head + (typeof rpCard === 'function' ? rpCard() : '') + `<div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)">
+    <div class="card"><div class="card-h"><div><h3>Waiting for pickup</h3><p>Requests from older versions of the app: ask for the 6-digit pickup code</p></div><span class="badge amber">${S.pickups.length}</span></div>
       <div class="list">${S.pickups.length ? S.pickups.map((p) => `<div class="item"><div class="avatar">${esc(initials(p.customer_name))}</div><div class="grow"><div class="t">${esc(p.item)} · ${g4(p.grams)}</div><div class="s">${esc(p.customer_name)} · ${esc(p.wallet_id)} · ${dt(p.created_at)}${p.making_charges ? ' · making ' + inr(p.making_charges) : ''}</div></div>
         <input class="input" style="width:110px" maxlength="6" placeholder="Code" id="otp_${p.id}"><button class="btn sm primary" onclick="collect('${p.id}')">Hand over</button></div>`).join('') : '<div class="empty"><b>No pending pickups</b>New requests from the app appear here.</div>'}</div></div>
-    <div class="card"><div class="card-h"><div><h3>Redeem at counter</h3><p>For walk-in customers without an app request</p></div></div><div style="padding:20px">
+    <div class="card"><div class="card-h"><div><h3>Redeem at counter</h3><p>Only for customers who do not have the app with them. The customer gets a notification and the entry is logged.</p></div></div><div style="padding:20px">
       <div class="field"><label>Customer wallet ID</label><div style="display:flex;gap:8px"><input class="input" style="flex:1" id="rw" placeholder="e.g. VDG123456" value="${esc(L?.customer?.wallet_id || '')}"><button class="btn" onclick="lookupW()">Find</button></div></div>
       ${L ? (L.found ? `<div class="card pad" style="margin-top:14px;background:#FCFBF8"><b>${esc(L.customer.name)}</b><div style="font-size:12px;color:var(--mute)">${phoneFmt(L.customer.phone)} · KYC ${esc(L.customer.kyc_status)}</div>
         <div class="kv" style="margin-top:8px"><span>Gold available</span><b class="num">${g4(L.customer.gold_grams)}</b></div>

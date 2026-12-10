@@ -5,12 +5,13 @@ import { ArrowUpRight, Coins, Heart, ShieldCheck, Store } from "lucide-react-nat
 import React, { useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
-import { api } from "@/src/api";
 import { IMAGES } from "@/src/assets";
 import { useToast } from "@/src/components/Toast";
 import { Button, Row, Sheet } from "@/src/components/ui";
 import { grams, inr, TENANT_NAME } from "@/src/format";
+import { createPass, passStore, type PassRequest } from "@/src/redeemPass";
 import { useApp } from "@/src/store/AppContext";
+import { useAppLock } from "@/src/store/AppLock";
 import { isSilver, purityOf, useShopList } from "@/src/store/ShopList";
 import { tenantConfig } from "@/src/tenantConfig";
 import { colors, fonts, glassLift, lightOr, radius, themed } from "@/src/theme";
@@ -178,54 +179,38 @@ type Target = { kind: "coin"; coin: number } | { kind: "product"; product: Produ
 
 export function RedeemSheet({ target, onClose }: { target: Target | null; onClose: () => void }) {
   const { vault, tenant, token, refresh } = useApp();
+  const { withMpin } = useAppLock();
   const router = useRouter();
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<any>(null);
   const bal = vault?.user.gold_grams ?? 0;
   const kyc = vault?.user.kyc_status;
   const need = target ? (target.kind === "coin" ? target.coin : ((target.product as any).fine_grams ?? target.product.grams)) : 0;
-  const making = target ? (target.kind === "coin" ? 250 * String(target.coin).length : target.product.making_charges) : 0;
+  const making = target ? (target.kind === "coin" ? 250 : target.product.making_charges) : 0;
   const name = target ? (target.kind === "coin" ? `${target.coin}g 24K Gold Coin` : target.product.name) : "";
 
-  const close = () => {
-    setDone(null);
-    onClose();
-  };
-
+  /** MPIN -> the server issues a one-time pass -> its QR is shown at the store. Nothing leaves the vault here. */
   const confirm = async () => {
     if (!target) return;
-    setBusy(true);
+    const req: PassRequest = target.kind === "coin" ? { kind: "coin", coin_grams: target.coin } : { kind: "product", product_id: target.product.id };
+    const what = name;
+    onClose(); // the MPIN pad cannot draw above this sheet
     try {
-      const body = target.kind === "coin" ? { kind: "coin", coin_grams: target.coin, tenant } : { kind: "product", product_id: target.product.id, tenant };
-      const r = await api("/redeem", { method: "POST", body });
-      setDone(r.pickup);
+      const pass = await withMpin((pin) => createPass(pin, req), { sub: `Enter your MPIN to redeem ${what}` });
+      if (!pass) return;
+      passStore.put(pass);
       refresh();
-      toast("success", "Redemption booked", `Pickup OTP ${r.pickup.otp} · ${TENANT_NAME[tenant] || ""}`);
+      router.push({ pathname: "/redeem-pass", params: { id: pass.id } });
     } catch (e: any) {
-      toast("error", "Redemption failed", e.message);
-    } finally {
-      setBusy(false);
+      toast("error", "Could not start the redemption", e?.message);
     }
   };
 
   return (
-    <Sheet visible={!!target} onClose={close} title={done ? "Pickup confirmed" : "Redeem vault gold"} testID="redeem-sheet">
-      {done ? (
-        <View style={{ paddingBottom: 8 }}>
-          <View style={styles.otpBox}>
-            <Text style={styles.otpLabel}>Show this OTP at the store counter</Text>
-            <Text style={styles.otp} testID="redeem-pickup-otp">{done.otp}</Text>
-            <Text style={styles.otpSub}>
-              {done.item} · {TENANT_NAME[done.tenant]}
-            </Text>
-          </View>
-          <Button title="Done" variant="dark" onPress={close} testID="redeem-done-button" />
-        </View>
-      ) : !token ? (
+    <Sheet visible={!!target} onClose={onClose} title="Redeem vault gold" testID="redeem-sheet">
+      {!token ? (
         <View style={{ paddingBottom: 8, gap: 12 }}>
           <Text style={styles.body}>Sign in to redeem your vault gold for jewellery and coins.</Text>
-          <Button title="Sign In" onPress={() => { close(); router.push("/login"); }} testID="redeem-signin-button" />
+          <Button title="Sign In" onPress={() => { onClose(); router.push("/login"); }} testID="redeem-signin-button" />
         </View>
       ) : (
         <View style={{ paddingBottom: 8 }}>
@@ -241,17 +226,20 @@ export function RedeemSheet({ target, onClose }: { target: Target | null; onClos
           <Row label="24K gold required" value={grams(need)} />
           <Row label="Your vault balance" value={grams(bal)} testID="redeem-balance" />
           <Row label="Making & minting charges" value={inr(making, 0)} />
-          <Row label="Balance after" value={grams(Math.max(0, bal - need))} bold />
+          <Row label="Balance after collecting" value={grams(Math.max(0, bal - need))} bold />
           <View style={styles.note}>
             <ShieldCheck size={16} color={colors.success} />
-            <Text style={styles.noteText}>Hallmarked & insured. Collect in store with your 6-digit OTP.</Text>
+            <Text style={styles.noteText}>
+              Hallmarked & insured. You confirm with your MPIN and get a one-time QR code to show at the store. Gold leaves your vault only when the
+              store hands over the item.
+            </Text>
           </View>
           {kyc !== "approved" ? (
-            <Button title="Complete KYC to redeem" variant="dark" onPress={() => { close(); router.push("/profile"); }} testID="redeem-kyc-button" />
+            <Button title="Complete KYC to redeem" variant="dark" onPress={() => { onClose(); router.push("/profile"); }} testID="redeem-kyc-button" />
           ) : bal < need ? (
-            <Button title={`Add ${grams(need - bal)} more gold`} variant="outline" onPress={() => { close(); router.push("/"); }} testID="redeem-buy-more-button" />
+            <Button title={`Add ${grams(need - bal)} more gold`} variant="outline" onPress={() => { onClose(); router.push("/"); }} testID="redeem-buy-more-button" />
           ) : (
-            <Button title="Confirm Redemption" loading={busy} onPress={confirm} icon={<Store size={18} color={colors.onGold} />} testID="redeem-confirm-button" />
+            <Button title="Continue with MPIN" onPress={confirm} icon={<Store size={18} color={colors.onGold} />} testID="redeem-confirm-button" />
           )}
         </View>
       )}
@@ -305,10 +293,6 @@ const styles = themed(() => ({
   itemIcon: { width: 48, height: 48, borderRadius: 14, backgroundColor: colors.brandTertiary, alignItems: "center", justifyContent: "center" },
   itemName: { fontFamily: fonts.bold, fontSize: 16, color: colors.onSurface },
   body: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted },
-  note: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: colors.successTint, padding: 12, borderRadius: radius.md, marginVertical: 12 },
+  note: { flexDirection: "row", gap: 8, alignItems: "flex-start", backgroundColor: colors.successTint, padding: 12, borderRadius: radius.md, marginVertical: 12 },
   noteText: { flex: 1, fontFamily: fonts.medium, fontSize: 12, color: colors.success },
-  otpBox: { backgroundColor: colors.surfaceInverse, borderRadius: radius.md, padding: 20, alignItems: "center", marginBottom: 16 },
-  otpLabel: { fontFamily: fonts.medium, fontSize: 12, color: colors.mutedLight },
-  otp: { fontFamily: fonts.black, fontSize: 40, letterSpacing: 8, color: colors.brandPrimary, marginVertical: 8 },
-  otpSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.mutedLight },
 }));

@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { Coins, Download, Lock, SlidersHorizontal, Store, TrendingUp, Vault as VaultIcon, Wallet, X } from "lucide-react-native";
+import { ChevronRight, Coins, Download, Lock, QrCode, SlidersHorizontal, Store, TrendingUp, Vault as VaultIcon, Wallet, X } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -216,6 +216,21 @@ export default function VaultScreen() {
               <Text style={styles.pickupOtp} testID={`pickup-otp-${p.id}`}>{p.otp}</Text>
             </View>
           ))}
+          {vault?.active_pass ? (
+            <Pressable
+              style={styles.pickup}
+              onPress={() => router.push({ pathname: "/redeem-pass", params: { id: vault.active_pass!.id } })}
+              accessibilityRole="button"
+              testID="active-redeem-pass"
+            >
+              <QrCode size={20} color={colors.brandSecondary} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.pickupTitle}>{vault.active_pass.item} · redeem pass ready</Text>
+                <Text style={styles.pickupSub}>Tap to show the QR code at {TENANT_NAME[tenant] || "the store"}</Text>
+              </View>
+              <ChevronRight size={18} color={colors.muted} />
+            </Pressable>
+          ) : null}
           <View style={styles.passHead}>
             <Text style={[styles.passTitle, { marginHorizontal: 0, marginTop: 0, marginBottom: 0, flex: 1 }]}>Transaction Passbook</Text>
             <Pressable onPress={() => setFilterOpen(true)} style={[styles.filterBtn, activeFilters > 0 && styles.filterBtnOn]} testID="passbook-filter-open" accessibilityLabel="Filter transactions">

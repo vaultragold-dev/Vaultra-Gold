@@ -788,3 +788,95 @@ async function savePassword(path) {
   const b = $('#pw_save'); b.disabled = true;
   try { await api(path, { method: 'POST', body: { current: cur, new: nw } }); closeModal(); toast('Password changed'); } catch (e) { toast(e.message, true); b.disabled = false; }
 }
+
+// ─── Redeem pass: the customer shows a one-time QR / code from the app; scan or type it, check, hand over ───
+// Nothing leaves the customer's vault until "Hand over" is pressed here; the pass works once.
+const rpS = () => (S.rp = S.rp || { code: '', found: null, done: null, busy: false, list: null, loading: false });
+const rpCanScan = () => 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
+function rpCard() {
+  const r = rpS();
+  if (!r.list && !r.loading) rpLoad();
+  let body;
+  if (r.done) {
+    const p = r.done;
+    body = `<div style="padding:20px"><div class="note" style="background:var(--greenbg);border-color:#ABEFC6;color:var(--green)" data-testid="rp-done"><span><b>Handed over.</b> ${g4(p.grams)} ${esc(p.metal)} was deducted from ${esc(p.customer.name)}'s vault. The customer has been notified.</span></div>
+      <div class="kv" style="margin-top:12px"><span>Item</span><b>${esc(p.item)}</b></div><div class="kv"><span>Invoice</span><b class="num">${esc(p.invoice_no || '—')}</b></div>
+      <div class="kv"><span>Pass</span><b class="num">${esc(p.ref)}</b></div><div class="kv"><span>${p.metal === 'silver' ? 'Silver' : 'Gold'} left in vault</span><b class="num">${g4(p.balance)}</b></div>
+      ${p.making_charges ? `<div class="kv"><span>Making charges to collect</span><b class="num">${inr(p.making_charges)}</b></div>` : ''}
+      <button class="btn primary" style="width:100%;margin-top:16px;height:44px" onclick="rpReset()">Next customer</button></div>`;
+  } else if (r.found) {
+    const p = r.found, c = p.customer, mins = Math.max(1, Math.ceil(p.code_seconds_left / 60));
+    body = `<div style="padding:20px" data-testid="rp-found"><div style="display:flex;gap:14px;align-items:center">
+        ${c.photo_url ? `<img src="${esc(c.photo_url)}" alt="" style="width:56px;height:56px;border-radius:50%;object-fit:cover;border:1px solid var(--line)">` : `<div class="avatar" style="width:56px;height:56px;font-size:18px">${esc(initials(c.name))}</div>`}
+        <div class="grow"><div style="font-weight:700;font-size:16px">${esc(c.name)}</div><div style="font-size:12px;color:var(--mute)">${phoneFmt(c.phone)} · ${esc(c.wallet_id)} · KYC ${esc(c.kyc_status)}</div></div>
+        <span class="badge amber">Code valid ~${mins} min</span></div>
+      <div class="kv" style="margin-top:14px"><span>Customer wants</span><b>${esc(p.item)}</b></div>
+      <div class="kv"><span>${p.metal === 'silver' ? 'Silver' : 'Gold'} to deduct</span><b class="num" style="font-size:20px">${g4(p.grams)}</b></div>
+      <div class="kv"><span>In vault now</span><b class="num">${g4(p.balance)}</b></div><div class="kv"><span>In vault after</span><b class="num">${g4(p.balance_after)}</b></div>
+      ${p.making_charges ? `<div class="kv"><span>Making charges to collect</span><b class="num">${inr(p.making_charges)}</b></div>` : ''}
+      <div class="kv"><span>Pass</span><b class="num">${esc(p.ref)}</b></div>
+      ${p.enough ? `<div class="note gray" style="margin-top:12px"><span>Check that the person at the counter is this customer (photo / ID). Press the button only when you hand over the item: the vault is debited immediately and this cannot be undone here.</span></div>`
+        : `<div class="note" style="margin-top:12px;background:var(--redbg);border-color:#FECDCA;color:var(--red)"><span>The customer no longer has enough ${esc(p.metal)} in the vault for this pass. Do not hand over.</span></div>`}
+      <div style="display:flex;gap:10px;margin-top:16px"><button class="btn" style="flex:1;height:44px" onclick="rpReset()">Cancel</button>
+        <button class="btn gold" style="flex:2;height:44px" id="rp_ok" ${p.enough && !r.busy ? '' : 'disabled'} onclick="rpConfirm()">Hand over &amp; deduct ${g4(p.grams)}</button></div></div>`;
+  } else {
+    body = `<div style="padding:20px"><div class="field"><label>Scan the customer's QR or type the 10-character code</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" style="flex:1;min-width:180px;font-size:18px;letter-spacing:2px;text-transform:uppercase" id="rp_code" maxlength="40" autocomplete="off" spellcheck="false"
+          placeholder="ABCDE-23456" value="${esc(r.code)}" oninput="S.rp.code=this.value" onkeydown="if(event.key==='Enter')rpCheck()" data-testid="rp-code">
+          <button class="btn primary" id="rp_check" ${r.busy ? 'disabled' : ''} onclick="rpCheck()">Check code</button>
+          ${rpCanScan() ? `<button class="btn" onclick="rpScan()">Scan with camera</button>` : ''}</div></div>
+      <div class="note gray" style="margin-top:12px"><span>In the app the customer chooses what to redeem and enters their MPIN. The app then shows a QR and a code that work once and change every 10 minutes. A USB / Bluetooth QR scanner can scan straight into the box above. Nothing is deducted until you press Hand over.</span></div></div>`;
+  }
+  const L = r.list, row = (x, done) => `<div class="item"><div class="avatar">${esc(initials(x.name))}</div><div class="grow"><div class="t">${esc(x.item)} · ${g4(x.grams)}</div>
+    <div class="s">${esc(x.name)} · ${esc(x.wallet_id)} · ${esc(x.ref)} · ${dt(done ? x.used_at : x.created_at)}${done && x.used_by ? ' · by ' + esc(x.used_by) : ''}</div></div><span class="badge ${done ? 'green' : 'amber'}">${done ? 'Handed over' : 'Pass open'}</span></div>`;
+  const lists = L && (L.open.length || L.done.length) ? `<div class="list" style="border-top:1px solid var(--line)">${L.open.map((x) => row(x, false)).join('')}${L.done.map((x) => row(x, true)).join('')}</div>` : '';
+  return `<div class="card" style="margin-bottom:16px" data-testid="redeem-pass-card"><div class="card-h"><div><h3>Redeem with the customer's QR pass</h3><p>MPIN-protected, one-time code from the customer's app</p></div>
+    ${L ? `<span class="badge amber">${L.open.length} open</span>` : ''}</div>${body}${lists}</div>`;
+}
+async function rpLoad() {
+  S.rp.loading = true;
+  try { S.rp.list = await api('/jeweller/v3/redeem-passes'); } catch { S.rp.list = S.rp.list || { open: [], done: [] }; }
+  S.rp.loading = false;
+  if (S.tab === 'redemptions' && document.activeElement?.id !== 'rp_code') render();
+}
+function rpReset() { S.rp.code = ''; S.rp.found = null; S.rp.done = null; S.rp.busy = false; render(); rpLoad(); setTimeout(() => $('#rp_code')?.focus(), 50); }
+async function rpCheck() {
+  const code = ($('#rp_code')?.value || S.rp.code || '').trim();
+  if (code.replace(/[^a-z0-9]/gi, '').length < 10) return toast('Enter the full 10-character code', true);
+  S.rp.code = code; S.rp.busy = true; const b = $('#rp_check'); if (b) b.disabled = true;
+  try { S.rp.found = await api('/jeweller/v3/redeem-pass/lookup', { method: 'POST', body: { code } }); }
+  catch (e) { toast(e.message, true); }
+  S.rp.busy = false; render();
+}
+async function rpConfirm() {
+  const p = S.rp.found; if (!p || S.rp.busy) return;
+  S.rp.busy = true; const b = $('#rp_ok'); if (b) { b.disabled = true; b.textContent = 'Deducting…'; }
+  try {
+    const res = await api(`/jeweller/v3/redeem-pass/${p.id}/confirm`, { method: 'POST', body: { code: S.rp.code } });
+    S.rp.done = res.pass; S.rp.found = null; S.rp.code = '';
+    toast(res.already ? 'This pass was already handed over' : 'Handed over · vault debited');
+    if (typeof loadDash === 'function') loadDash();
+  } catch (e) { toast(e.message, true); }
+  S.rp.busy = false; render(); rpLoad();
+}
+// Camera scanning where the browser can read QR codes itself (Chrome on Android / ChromeOS / macOS). Elsewhere: scanner or typing.
+async function rpScan() {
+  let stream, timer;
+  const stop = () => { clearInterval(timer); stream?.getTracks().forEach((t) => t.stop()); $('#rp-scan')?.remove(); };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const m = document.createElement('div'); m.id = 'rp-scan'; m.className = 'overlay';
+    m.innerHTML = `<div class="modal" style="max-width:420px"><div class="modal-h"><h3>Scan the customer's QR</h3><button class="btn ghost sm" id="rp-scan-x" aria-label="Close">✕</button></div>
+      <div style="padding:0 20px 20px"><video id="rp-video" autoplay playsinline muted style="width:100%;border-radius:12px;background:#000"></video></div></div>`;
+    document.body.appendChild(m);
+    $('#rp-scan-x').onclick = stop;
+    const v = $('#rp-video'); v.srcObject = stream;
+    const det = new BarcodeDetector({ formats: ['qr_code'] });
+    timer = setInterval(async () => {
+      try {
+        const hit = (await det.detect(v)).find((x) => x.rawValue);
+        if (hit) { stop(); S.rp.code = hit.rawValue; render(); rpCheck(); }
+      } catch {}
+    }, 300);
+  } catch (e) { stop(); toast('Could not open the camera. Type the code instead.', true); }
+}
