@@ -482,6 +482,8 @@ class MasterAdmin(Base):
     username = Column(String(100), unique=True, nullable=False)
     password_hash = Column(String(200), nullable=False)
     name = Column(String(200), default="")
+    # "owner" = everything; "no_customers" = same console with customer details hidden (enforced in server.py)
+    role = Column(String(20), default="owner")
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
