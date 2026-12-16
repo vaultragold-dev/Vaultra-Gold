@@ -20,6 +20,8 @@ export type User = {
   first_name?: string;
   last_name?: string;
   email?: string;
+  /** True only while `email` is the address the customer confirmed with an e-mailed code. */
+  email_verified?: boolean;
   dob?: string;
   gender?: string;
   tenant: string;
