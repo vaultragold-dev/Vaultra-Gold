@@ -13,6 +13,7 @@ import { useToast } from "@/src/components/Toast";
 import { Button } from "@/src/components/ui";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
+import { useNoScreenshot } from "@/src/noScreenshot";
 
 type Steps = {
   kyc_status: string;
@@ -53,6 +54,7 @@ function Row({ icon, title, sub, ok, children }: { icon: React.ReactNode; title:
 }
 
 export function InstantKyc({ steps, setSteps }: { steps: Steps; setSteps: (s: Steps) => void }) {
+  useNoScreenshot("instant-kyc");
   const toast = useToast();
   const { refresh } = useApp();
   const [pan, setPan] = useState("");

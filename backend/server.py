@@ -56,7 +56,10 @@ if not os.environ.get("PAYMENT_ENC_KEY") or not os.environ.get("STORE_SECRETS_KE
 CASHFREE_KYC_CLIENT_ID = os.environ.get('CASHFREE_KYC_CLIENT_ID', '')
 CASHFREE_KYC_CLIENT_SECRET = os.environ.get('CASHFREE_KYC_CLIENT_SECRET', '')
 
-app = FastAPI(title="Vaultra DigiGold API")
+# SECURITY: the interactive API docs list every route; off in production unless ENABLE_API_DOCS=1
+_DOCS = os.environ.get("ENABLE_API_DOCS", "").strip() == "1"
+app = FastAPI(title="Vaultra DigiGold API", docs_url="/docs" if _DOCS else None, redoc_url="/redoc" if _DOCS else None,
+              openapi_url="/openapi.json" if _DOCS else None)
 api = APIRouter(prefix="/api")
 bearer = HTTPBearer(auto_error=False)
 _REQ_META: ContextVar[dict] = ContextVar("_REQ_META", default={})
@@ -110,9 +113,18 @@ async def _capture_req_meta(request: Request, call_next):
         "device": _parse_device(request.headers.get("user-agent") or ""),
     })
     try:
-        return await call_next(request)
+        resp = await call_next(request)
     finally:
         _REQ_META.reset(tok)
+    # SECURITY headers: no MIME sniffing, no referrer leaks, HTTPS only; panels can't be framed by other sites
+    h = resp.headers
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if request.url.path.startswith("/api/admin"):
+        h.setdefault("X-Frame-Options", "SAMEORIGIN")
+        h.setdefault("Content-Security-Policy", "frame-ancestors 'self'; object-src 'none'; base-uri 'self'")
+    return resp
 logger = logging.getLogger("vaultra")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # request URLs carry the feed API key
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -824,12 +836,19 @@ async def get_current_customer(request: Request, creds: Optional[HTTPAuthorizati
     return customer
 
 
+def _pw_stamp(password_hash: str) -> str:
+    """Short fingerprint of the current password hash, put in panel tokens: changing the password ends every old session."""
+    return hashlib.sha256(f"{JWT_SECRET}:{password_hash or ''}".encode()).hexdigest()[:16]
+
+
 async def get_current_jeweller(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
     p = decode_token(creds, "jeweller")
     result = await db.execute(select(Jeweller).where(Jeweller.id == p["sub"]))
     jeweller = result.scalar_one_or_none()
     if not jeweller:
         raise HTTPException(401, "Jeweller not found")
+    if "imp" not in p and p.get("pv") != _pw_stamp(jeweller.password_hash):
+        raise HTTPException(401, "Session expired. Please sign in again.")
     if jeweller.status != "active":
         raise HTTPException(401, "This shop account is suspended")
     return jeweller
@@ -841,6 +860,8 @@ async def get_master_admin(creds: Optional[HTTPAuthorizationCredentials] = Depen
     admin = result.scalar_one_or_none()
     if not admin:
         raise HTTPException(401, "Admin not found")
+    if p.get("pv") != _pw_stamp(admin.password_hash):
+        raise HTTPException(401, "Session expired. Please sign in again.")
     return admin
 
 
@@ -1629,10 +1650,15 @@ class MasterReviewLoginBody(BaseModel):
 @api.put("/master/otp")
 async def ms_otp_put(body: MasterReviewLoginBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     """Master keeps only the store review login. Login OTPs are each shop's own (Shop Panel -> OTP & SMS)."""
+    _owner_needed(admin, "change the OTP / review login")
     await _drop_platform_otp_account()
     ph, code = norm_phone(body.review_phone), body.review_otp.strip()
     if body.review_enabled and not (re.fullmatch(r"[6-9]\d{9}", ph) and re.fullmatch(r"\d{6}", code)):
         raise HTTPException(400, "Review login needs a 10-digit mobile number and a 6-digit code")
+    # SECURITY: the review code signs in to ANY store, so it must never be a real customer's number
+    old = ((await _json_setting("otp:master")).get("review") or {}).get("phone")
+    if body.review_enabled and ph != old and (await db.execute(select(Customer.id).where(Customer.phone == ph).limit(1))).first():
+        raise HTTPException(400, "This number already belongs to a customer. Use a separate number only for the store reviewers.")
     await _setting("otp:master", json.dumps({"review": {"enabled": bool(body.review_enabled), "phone": ph, "otp": code}}))
     await audit(db, "master", admin, "otp.config_saved", "review login", {"enabled": bool(body.review_enabled)}, None)
     await db.commit()
@@ -1719,8 +1745,11 @@ async def otp_request(body: OtpRequest, request: Request, db: AsyncSession = Dep
 
 
 @api.post("/auth/otp/verify")
-async def otp_verify(body: OtpVerify, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(OtpChallenge).where(OtpChallenge.id == body.challenge_id))
+async def otp_verify(body: OtpVerify, request: Request, db: AsyncSession = Depends(get_db)):
+    if not _rate_ok("otp-verify", _client_ip(request), 30, 600):
+        raise HTTPException(429, "Too many attempts. Please wait a few minutes and try again.")
+    # SECURITY: lock the challenge row, so guesses sent in parallel are counted one by one (max 5 per code).
+    result = await db.execute(select(OtpChallenge).where(OtpChallenge.id == body.challenge_id).with_for_update().execution_options(populate_existing=True))
     c = result.scalar_one_or_none()
     if not c or c.used or c.expires_at <= now_utc() or c.attempts >= 5:
         raise HTTPException(401, "Invalid or expired code")
@@ -1907,6 +1936,30 @@ async def delete_me(
     return {"success": True, "message": "Account successfully deleted"}
 
 
+def _mask_aadhaar(v: str) -> str:
+    """UIDAI rules: never keep a full Aadhaar number. Only the last 4 digits are stored (XXXXXXXX1234)."""
+    d = re.sub(r"\D", "", str(v or ""))
+    return ("X" * 8 + d[-4:]) if len(d) == 12 else ""
+
+
+async def _mask_stored_aadhaar():
+    """One-time clean-up at start: mask any full Aadhaar number saved before masking existed."""
+    async with AsyncSessionLocal() as db:
+        n = 0
+        for c in (await db.execute(select(Customer).where(Customer.kyc_data.isnot(None)))).scalars().all():
+            k = c.kyc_data if isinstance(c.kyc_data, dict) else None
+            if k and re.fullmatch(r"\d{12}", str(k.get("aadhaar") or "")):
+                c.kyc_data = {**k, "aadhaar": _mask_aadhaar(k["aadhaar"])}
+                n += 1
+        for j in (await db.execute(select(Jeweller).where(Jeweller.aadhaar.isnot(None)))).scalars().all():
+            if re.fullmatch(r"\d{12}", j.aadhaar or ""):
+                j.aadhaar = _mask_aadhaar(j.aadhaar)
+                n += 1
+        await db.commit()
+        if n:
+            logger.info("Masked %d stored Aadhaar numbers", n)
+
+
 # ─── KYC ──────────────────────────────────────────────────────────────────────
 @api.post("/kyc/submit")
 async def kyc_submit(body: KycSubmit, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
@@ -1916,7 +1969,7 @@ async def kyc_submit(body: KycSubmit, customer: Customer = Depends(get_current_c
         raise HTTPException(400, "Enter your PAN or Aadhaar number")
     customer.kyc_status = "pending"
     customer.kyc_data = {
-        "full_name": body.full_name, "aadhaar": body.aadhaar,
+        "full_name": body.full_name, "aadhaar": _mask_aadhaar(body.aadhaar),
         "pan": body.pan, "dob": clean_dob(body.dob), "submitted_at": now_iso(), "photo_id": body.photo_id,
     }
     if body.photo_id:  # the photo must be one this customer uploaded
@@ -2054,7 +2107,8 @@ def _kyc_evaluate(customer):
     else:
         customer.kyc_status = "pending"
         data["submitted_at"] = data.get("submitted_at") or now_iso()
-        data["note"] = f"Name on PAN ({pan.get('name')}) does not match the profile name — please review"
+        data["note"] = (f"Name on PAN ({pan.get('name')}) does not match the profile name — please review" if names
+                        else f"PAN verified ({pan.get('name')}). No other name to compare with — please check the customer's ID")
     customer.kyc_data = data
 
 
@@ -2066,12 +2120,21 @@ def _kyc_set(customer, key, value):
     customer.kyc_data = data
 
 
+def _mask_name(n: str) -> str:
+    return " ".join(w[0] + "*" * (len(w) - 1) for w in str(n or "").split())
+
+
 def _kyc_steps(customer):
     auto = _kyc_auto(customer)
+    pan, note = dict(auto.get("pan") or {}), (customer.kyc_data or {}).get("note", "")
+    if customer.kyc_status != "approved" and pan.get("name"):
+        # SECURITY: until the store approves, don't show the PAN holder's full name (stops PAN -> name lookups)
+        note = note.replace(pan["name"], _mask_name(pan["name"]))
+        pan["name"] = _mask_name(pan["name"])
     return {"kyc_status": customer.kyc_status, "enabled": KYC_CFG["enabled"] and _kyc_public_cfg()["configured"], "mode": KYC_CFG["mode"],
-            "pan": auto.get("pan") or {}, "aadhaar": auto.get("aadhaar") or {}, "bank": auto.get("bank") or {},
+            "pan": pan, "aadhaar": auto.get("aadhaar") or {}, "bank": auto.get("bank") or {},
             "require_aadhaar_redeem": KYC_CFG["require_aadhaar_redeem"], "require_bank_redeem": KYC_CFG["require_bank_redeem"],
-            "note": (customer.kyc_data or {}).get("note", "")}
+            "note": note}
 
 
 def _kyc_guard():
@@ -2093,6 +2156,9 @@ async def kyc_status(customer: Customer = Depends(get_current_customer)):
 @api.post("/kyc/pan")
 async def kyc_pan(body: KycPanBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     _kyc_guard()
+    # SECURITY: each check costs money and reveals the PAN holder's name, so a customer gets a few tries a day
+    if not _rate_ok("kyc-pan", customer.id, 5, 86400):
+        raise HTTPException(429, "Too many PAN checks today. Please try again tomorrow or contact your store.")
     pan = body.pan.strip().upper()
     if not re.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]", pan):
         raise HTTPException(400, "Enter a valid PAN (e.g. ABCDE1234F)")
@@ -3054,6 +3120,7 @@ async def ms_payments_get(jid: str, request: Request, admin: MasterAdmin = Depen
 
 @api.put("/master/jewellers/{jid}/payments")
 async def ms_payments_put(jid: str, body: PaymentKeysBody, request: Request, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    _owner_needed(admin, "change a shop's payment keys")
     if not (await db.execute(select(Jeweller.id).where(Jeweller.id == jid))).first():
         raise HTTPException(404, "Shop not found")
     await _save_pay_keys(jid, body, "master", admin, db)
@@ -4042,7 +4109,9 @@ def _login_guard(kind: str, ident: str, ip: str):
     if len(LOGIN_FAILS) > 5000:  # drop expired keys so random usernames cannot grow memory forever
         for k in [k for k, v in LOGIN_FAILS.items() if not v or now - v[-1] >= LOGIN_WINDOW]:
             LOGIN_FAILS.pop(k, None)
-    for key, limit in ((f"{kind}:{ident}", LOGIN_MAX_FAILS), (f"{kind}-ip:{ip}", LOGIN_MAX_FAILS * 4)):
+    # SECURITY: 5 tries per account from one device; an account is only blocked for everyone after 30 wrong tries
+    # from many devices, so a stranger can't lock the real owner out with 5 wrong passwords.
+    for key, limit in ((f"{kind}:{ident}|{ip}", LOGIN_MAX_FAILS), (f"{kind}:{ident}", LOGIN_MAX_FAILS * 6), (f"{kind}-ip:{ip}", LOGIN_MAX_FAILS * 4)):
         fails = [t for t in LOGIN_FAILS.get(key, []) if now - t < LOGIN_WINDOW]
         if fails:
             LOGIN_FAILS[key] = fails
@@ -4055,7 +4124,7 @@ def _login_guard(kind: str, ident: str, ip: str):
 
 def _login_failed(kind: str, ident: str, ip: str):
     now = time.time()
-    for key in (f"{kind}:{ident}", f"{kind}-ip:{ip}"):
+    for key in (f"{kind}:{ident}|{ip}", f"{kind}:{ident}", f"{kind}-ip:{ip}"):
         LOGIN_FAILS.setdefault(key, []).append(now)
 
 
@@ -4068,11 +4137,11 @@ async def jeweller_login(body: JewellerLogin, request: Request, db: AsyncSession
     if not j or not bcrypt.checkpw(body.password.encode(), j.password_hash.encode()):
         _login_failed("jeweller", email, ip)
         raise HTTPException(401, "Invalid email or password")
-    LOGIN_FAILS.pop(f"jeweller:{email}", None)
+    LOGIN_FAILS.pop(f"jeweller:{email}", None); LOGIN_FAILS.pop(f"jeweller:{email}|{ip}", None)
     if j.status != "active":
         raise HTTPException(403, "Account suspended")
     # gstin too: the panel shows a "GSTIN is mandatory" warning when it is missing from this answer
-    return {"access_token": make_token(j.id, "jeweller", days=14),
+    return {"access_token": make_token(j.id, "jeweller", {"pv": _pw_stamp(j.password_hash)}, days=14),
             "jeweller": jeweller_dict(j) | {"gstin": (await _json_setting(f"inv:{j.id}")).get("gstin", "")}}
 
 
@@ -4367,8 +4436,8 @@ async def master_login(body: MasterAdminLogin, request: Request, db: AsyncSessio
     if not admin or not bcrypt.checkpw(body.password.encode(), admin.password_hash.encode()):
         _login_failed("master", body.username, ip)
         raise HTTPException(401, "Invalid credentials")
-    LOGIN_FAILS.pop(f"master:{body.username}", None)
-    return {"access_token": make_token(admin.id, "master_admin", days=14), "admin": _admin_dict(admin, admin)}
+    LOGIN_FAILS.pop(f"master:{body.username}", None); LOGIN_FAILS.pop(f"master:{body.username}|{ip}", None)
+    return {"access_token": make_token(admin.id, "master_admin", {"pv": _pw_stamp(admin.password_hash)}, days=14), "admin": _admin_dict(admin, admin)}
 
 
 class PasswordChange(BaseModel):
@@ -4392,7 +4461,8 @@ async def master_change_password(body: PasswordChange, admin: MasterAdmin = Depe
     admin.password_hash = bcrypt.hashpw(body.new.encode(), bcrypt.gensalt()).decode()
     await audit(db, "master", admin, "password.change", admin.username, {})
     await db.commit()
-    return {"ok": True}
+    # old sessions (other browsers) stop working; this one continues with a fresh token
+    return {"ok": True, "access_token": make_token(admin.id, "master_admin", {"pv": _pw_stamp(admin.password_hash)}, days=14)}
 
 
 def _admin_dict(a, me=None) -> dict:
@@ -4482,7 +4552,7 @@ async def jeweller_change_password(body: PasswordChange, jeweller: Jeweller = De
     jeweller.password_hash = bcrypt.hashpw(body.new.encode(), bcrypt.gensalt()).decode()
     await audit(db, "jeweller", jeweller, "password.change", jeweller.email, {}, jeweller.id)
     await db.commit()
-    return {"ok": True}
+    return {"ok": True, "access_token": make_token(jeweller.id, "jeweller", {"pv": _pw_stamp(jeweller.password_hash)}, days=14)}
 
 
 class JewellerForgotBody(BaseModel):
@@ -4624,20 +4694,23 @@ async def jeweller_forgot_password(body: JewellerForgotBody, request: Request, d
 
 
 @api.post("/jeweller/reset-password")
-async def jeweller_reset_password(body: JewellerResetBody, db: AsyncSession = Depends(get_db)):
+async def jeweller_reset_password(body: JewellerResetBody, request: Request, db: AsyncSession = Depends(get_db)):
     """Verify a Shop Panel password reset OTP and set a new password."""
+    if not _rate_ok("jreset-verify", _client_ip(request), 20, 900):
+        raise HTTPException(429, "Too many attempts. Please wait a few minutes and try again.")
     jid, sep, nonce = body.reset_id.partition(".")
     if not jid or not sep or not nonce:
         raise HTTPException(400, "Invalid reset session. Request a new code.")
     key = f"jreset:{jid}"
-    rec = await _json_setting(key)
+    rec = await _locked_json(db, key)  # SECURITY: row lock, so parallel guesses can't share one attempt count
     if (not rec or rec.get("used") or not hmac.compare_digest(str(rec.get("nonce", "")), nonce)
             or int(rec.get("expires_at") or 0) <= int(time.time()) or int(rec.get("attempts") or 0) >= 5):
         raise HTTPException(401, "Invalid or expired reset code. Request a new code.")
 
     if not hmac.compare_digest(str(rec.get("digest", "")), otp_digest(body.code)):
         rec["attempts"] = int(rec.get("attempts") or 0) + 1
-        await _setting(key, json.dumps(rec))
+        await _put_json(db, key, rec)
+        await db.commit()
         left = max(0, 5 - rec["attempts"])
         raise HTTPException(401, f"Incorrect code. {left} attempts left")
 
@@ -4650,7 +4723,7 @@ async def jeweller_reset_password(body: JewellerResetBody, db: AsyncSession = De
     _strong_password(body.new_password, j.email.split("@")[0])
     j.password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
     rec["used"] = True
-    await _setting(key, json.dumps(rec))
+    await _put_json(db, key, rec)
     LOGIN_FAILS.pop(f"jeweller:{j.email}", None)
     await audit(db, "jeweller", j, "password.reset", j.email, {"channel": rec.get("channel")}, j.id)
     await db.commit()
@@ -4725,7 +4798,7 @@ async def master_onboard_jeweller(body: JewellerOnboard, admin: MasterAdmin = De
         owner_name=body.owner_name.strip(), phone=norm_phone(body.phone),
         email=body.email.strip().lower(),
         password_hash=bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode(),
-        pan=body.pan, aadhaar=body.aadhaar, address=body.address,
+        pan=body.pan, aadhaar=_mask_aadhaar(body.aadhaar), address=body.address,
         city=body.city, state=body.state, pincode=body.pincode,
         logo_url=body.logo_url, primary_color=body.primary_color,
         secondary_color=body.secondary_color, domain=normalize_domain(body.domain),
@@ -4917,6 +4990,7 @@ class ShopDelete(BaseModel):
 @api.post("/master/jewellers/{jeweller_id}/delete")
 async def master_delete_jeweller(jeweller_id: str, body: ShopDelete, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     """Permanently deletes a shop with its customers, orders, products, banners and settings."""
+    _owner_needed(admin, "delete a shop")
     j = (await db.execute(select(Jeweller).where(Jeweller.id == jeweller_id))).scalar_one_or_none()
     if not j:
         raise HTTPException(404, "Shop not found")
@@ -7542,6 +7616,21 @@ def _spawn(coro):
     t.add_done_callback(_BG_TASKS.discard)
 
 
+async def _locked_json(db, key: str) -> dict:
+    """Read a JSON app setting inside the caller's transaction, locking the row (PostgreSQL) until it commits."""
+    lock = " FOR UPDATE" if db.get_bind().dialect.name == "postgresql" else ""
+    raw = (await db.execute(text("SELECT value FROM app_settings WHERE key = :k" + lock), {"k": key})).scalar_one_or_none()
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+async def _put_json(db, key: str, value: dict):
+    await db.execute(text("INSERT INTO app_settings(key, value) VALUES (:k, :v) ON CONFLICT (key) DO UPDATE SET value = :v"), {"k": key, "v": json.dumps(value)})
+
+
 async def _json_setting(key: str) -> dict:
     raw = await _setting(key)
     try:
@@ -8071,6 +8160,7 @@ async def ms_mail_get(admin: MasterAdmin = Depends(get_master_admin)):
 
 @api.put("/master/mail")
 async def ms_mail_put(body: MailSettingsBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    _owner_needed(admin, "change the mail settings")
     email = await _save_mail_cfg("master", body, "master", admin, db, "Vaultra Gold")
     return {"email": email, "presets": inv.SMTP_PRESETS}
 
@@ -8672,6 +8762,7 @@ class AndroidSigningIn(BaseModel):
 
 @api.post("/master/app-studio/{jid}/signing/android")
 async def ms_signing_android(jid: str, body: AndroidSigningIn, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    _owner_needed(admin, "change signing keys")
     j = await _shop(db, jid)
     if body.replace and body.confirm.strip().upper() != "REPLACE":
         raise HTTPException(400, "Type REPLACE to confirm - an app already on Play Store can only be updated with its original keystore")
@@ -8683,6 +8774,7 @@ async def ms_signing_android(jid: str, body: AndroidSigningIn, admin: MasterAdmi
 
 @api.get("/master/app-studio/{jid}/signing/android/backup")
 async def ms_signing_backup(jid: str, request: Request, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    _owner_needed(admin, "download a signing key")
     # SECURITY: a keystore + its password together is total signing compromise for a tenant. Throttle so a
     # phished/stolen master token can't bulk-exfiltrate every jeweller's keystore.
     if not _rate_ok("ks-backup", admin.id, 10, 3600):
@@ -9682,6 +9774,7 @@ async def startup():
             cache_margins(j)
     await load_kyc_cfg()
     await load_kyc_pricing()
+    await _mask_stored_aadhaar()
     saved_ctl = await _setting("platform_controls")
     if saved_ctl:
         CONTROLS.update(json.loads(saved_ctl))
@@ -10095,9 +10188,13 @@ async def scheme_pay(eid: str, request: Request, customer: Customer = Depends(ge
 
 
 async def _mark_scheme_paid(db, sp: SchemePayment, method: str, reference: str, note: str = ""):
+    # SECURITY: lock and re-read the instalment, so the same payment replayed many times at once
+    # (callback + webhook + replays) is counted exactly once.
+    fresh = {"populate_existing": True}
+    sp = (await db.execute(select(SchemePayment).where(SchemePayment.id == sp.id).with_for_update().execution_options(**fresh))).scalar_one()
     if sp.status == "paid":
         return
-    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == sp.enrollment_id))).scalar_one()
+    e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == sp.enrollment_id).with_for_update().execution_options(**fresh))).scalar_one()
     sp.status, sp.method, sp.reference, sp.note, sp.paid_at = "paid", method, (reference or "")[:120], (note or "")[:200], now_utc()
     e.paid_count = (e.paid_count or 0) + 1
     e.paid_total = r2((e.paid_total or 0) + sp.amount)

@@ -39,7 +39,7 @@ def fresh_state():
 class Web:
     def __init__(self, client, S):
         self.c, self.S = client, S
-        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", days=1)}
+        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
         self.cust = {"Authorization": "Bearer " + server.make_token("c1", "customer", days=1)}
 
     async def notes(self, cid=None, ntype=None):

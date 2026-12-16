@@ -23,6 +23,7 @@ import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, lightOr, radius, themed } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
+import { useNoScreenshot } from "@/src/noScreenshot";
 
 const PIN_KEY = "vdg_mpin";
 const BIO_KEY = "vdg_mpin_bio";
@@ -445,6 +446,7 @@ function LockScreen({ mode, title, sub, hint, notice, lockIcon, countAttempts, b
   onCancel?: () => void;
   onTooManyTries: () => void;
 }) {
+  useNoScreenshot("mpin-lock");
   const insets = useSafeAreaInsets();
   const { tenantName } = useApp();
   const [value, setValue] = useState("");

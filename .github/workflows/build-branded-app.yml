@@ -257,6 +257,7 @@ jobs:
       - name: Upload Branded App Kit & Store Graphics (.zip)
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 3  # signed builds and store kits don't stay downloadable for months
           name: ${{ inputs.bundle_id }}-store-kit
           path: |
             app-kit.zip
@@ -418,6 +419,7 @@ jobs:
       - name: Upload Ready-to-Install Android APK & Play Store AAB
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 3  # signed builds and store kits don't stay downloadable for months
           name: ${{ inputs.bundle_id }}-android-builds
           path: |
             frontend/android/app/build/outputs/apk/**/*.apk
@@ -610,6 +612,7 @@ jobs:
       - name: Upload iOS Build Artifact
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 3  # signed builds and store kits don't stay downloadable for months
           name: ${{ inputs.bundle_id }}-ios-build
           path: |
             frontend/*.ipa
