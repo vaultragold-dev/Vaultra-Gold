@@ -59,7 +59,7 @@ async function sendToken(token: string) {
 function openFor(data: Record<string, unknown> | undefined | null) {
   const type = String(data?.type || "");
   try {
-    if (type === "price_dip") router.navigate("/");
+    if (type === "price_dip" || type === "price_rise") router.navigate("/");
     else if (type === "sip" || type === "scheme") router.navigate("/sip");
     else router.navigate("/notifications");
   } catch {

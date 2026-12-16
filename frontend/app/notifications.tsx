@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { ArrowLeft, Bell, Gift, Trash2, TrendingUp, Users, X } from "lucide-react-native";
+import { ArrowLeft, Bell, Gift, Megaphone, Trash2, TrendingDown, TrendingUp, Users, X } from "lucide-react-native";
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -22,6 +22,10 @@ const TYPE_ICON: Record<string, React.ReactNode> = {
   referral: <Users size={18} color={colors.brandSecondary} />,
   gift: <Gift size={18} color={colors.giftDiwaliAccent} />,
   price: <TrendingUp size={18} color={colors.success} />,
+  price_dip: <TrendingDown size={18} color={colors.success} />,
+  price_rise: <TrendingUp size={18} color={colors.brandSecondary} />,
+  offer: <Megaphone size={18} color={colors.brandSecondary} />,
+  message: <Megaphone size={18} color={colors.brandSecondary} />,
 };
 
 function timeAgo(iso: string) {

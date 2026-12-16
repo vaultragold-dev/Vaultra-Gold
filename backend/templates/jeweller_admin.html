@@ -6,7 +6,7 @@
 <title>Shop Panel</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
 <script src="/api/admin/assets/panel.js?v=20261210d"></script>
-<script src="/api/admin/assets/panel_ext.js?v=20261210b"></script>
+<script src="/api/admin/assets/panel_ext.js?v=20261216c"></script>
 <script src="/api/admin/assets/panel_v4.js?v=20261207a"></script>
 </head>
 <body>
@@ -470,11 +470,24 @@ function vCustomers() {
 }
 
 /* ── KYC ──────────────────────────────── */
-async function loadKyc() { try { S.kyc = await api('/jeweller/kyc-queue'); } catch (e) { toast(e.message, true); } if (S.tab === 'kyc') render(); }
+S.kbMonth = '';
+async function loadKyc() {
+  try { const [q, b] = await Promise.all([api('/jeweller/kyc-queue'), api('/jeweller/v3/kyc-billing?month=' + encodeURIComponent(S.kbMonth)).catch(() => null)]); S.kyc = q; S.mykb = b; } catch (e) { toast(e.message, true); }
+  if (S.tab === 'kyc') render();
+}
+function kycChargesCard() {
+  const b = S.mykb; if (!b) return '';
+  const K = { pan: 'PAN check', digilocker: 'Aadhaar (DigiLocker)', bank: 'Bank account check' };
+  return `<div class="card section" data-testid="shop-kyc-charges"><div class="card-h"><h3>KYC charges</h3><div style="display:flex;gap:8px;align-items:center"><span class="sub">Month</span><input class="input" type="month" value="${esc(b.month)}" onchange="S.kbMonth=this.value;loadKyc()" style="max-width:170px"></div></div>
+    <div style="padding:0 20px 14px"><div class="sub" style="margin-bottom:10px">Instant KYC in your app is done by Vaultra. Each <b>successful</b> check is charged at the price below and added to <b>Payments to Master</b>. Failed checks are free.</div>
+    <div class="grid g4">${['pan', 'digilocker', 'bank'].map((k) => kpi(K[k], inr(b.prices[k]) + ' <span class="sub">per check</span>', `${b.counts[k]} done in ${esc(b.month)}`, 'shield')).join('')}${kpi('This month', inr(b.amount), `${b.checks} checks · all time ${inr(b.all_time.amount)}`, 'invoice', 'blue')}</div></div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Customer</th><th>Check</th><th class="r">Charge</th></tr></thead><tbody>
+    ${b.list.length ? b.list.map((x) => `<tr><td>${dt(x.created_at)}</td><td><b>${esc(x.customer)}</b><div class="sub">${phoneFmt(x.phone)}</div></td><td>${K[x.kind] || esc(x.kind)}</td><td class="r num"><b>${inr(x.charge)}</b></td></tr>`).join('') : `<tr><td colspan="4"><div class="empty">No charged KYC checks in ${esc(b.month)}</div></td></tr>`}</tbody></table></div></div>`;
+}
 function vKyc() {
   const head = `<div class="page-head"><div><h2>KYC</h2><p>Customers verify PAN instantly in the app — matching names are approved automatically. Only mismatches and manual submissions wait here.</p></div></div>`;
   if (!S.kyc) return head + loading;
-  return head + `<div class="card"><div class="card-h"><h3>Pending review</h3><span class="badge amber">${S.kyc.length} waiting</span></div>
+  return head + kycChargesCard() + `<div class="card"><div class="card-h"><h3>Pending review</h3><span class="badge amber">${S.kyc.length} waiting</span></div>
     <div class="table-wrap"><table><thead><tr><th>Customer</th><th>PAN</th><th>Aadhaar</th><th>Submitted details</th><th>Instant checks</th><th>Photo</th><th></th></tr></thead><tbody>
     ${S.kyc.length ? S.kyc.map((c) => { const k = c.kyc || {}; return `<tr><td><b>${esc(c.name)}</b><div class="sub">${phoneFmt(c.phone)}</div></td>
       <td><code>${esc(k.pan || '—')}</code></td><td><code>${esc(k.aadhaar ? 'XXXX XXXX ' + String(k.aadhaar).slice(-4) : '—')}</code></td>
@@ -746,7 +759,7 @@ function vOtp() {
   const head = `<div class="page-head"><div><h2>OTP & SMS</h2><p>Your customers get their login OTP from your own Hanu OTP account, under your brand.</p></div></div>`;
   const p = S.otp; if (!p) return head + loading;
   const step = (n, t, body) => `<div class="card pad section"><div style="display:flex;gap:12px;align-items:flex-start"><div style="min-width:28px;height:28px;border-radius:14px;background:var(--ink,#111);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">${n}</div><div style="flex:1"><h3 style="margin:2px 0 8px">${t}</h3>${body}</div></div></div>`;
-  return head + otpStatus(p, p.platform_fallback_active ? 'Right now your customers get OTPs from the Vaultra platform account. Connect your own below to send OTPs under your name.' : 'Customers cannot log in until an OTP service is connected.')
+  return head + otpStatus(p, 'Your customers cannot log in to your app until you connect your own Hanu OTP account below. Vaultra does not send OTPs for shops.')
     + step(1, 'Create your Hanu OTP account', `<p class="sub" style="margin-top:0">Sign up, add balance, and finish DLT setup for SMS (WhatsApp OTP works without DLT).</p><a class="btn primary" href="${esc(p.referral_link)}" target="_blank" rel="noopener">Create Hanu OTP Account ↗</a>`)
     + step(2, 'Paste your API key', otpForm(p, 'otp') + `<button class="btn primary" id="otp-save" onclick="otpSave()">Save</button>`)
     + step(3, 'Send a test OTP', `<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="input" id="otp_test" placeholder="Your 10-digit mobile number" maxlength="10" style="max-width:260px"><button class="btn" onclick="otpTest()">Send test OTP</button></div><div class="sub" style="margin-top:6px">If it arrives on your phone, your customers' login OTPs will work too.</div>`);
@@ -816,7 +829,7 @@ function vShopAudit() {
   </tbody></table></div></div>`;
 }
 
-const VIEWS = { dues: () => `<div class="page-head"><div><h2>Payments to Master</h2><p>You pay Master the metal value + GST of every customer purchase and keep your commission. Master enters each payment when received.</p></div></div>` + (S.mydues ? duesDetail(S.mydues, false) : loading), dashboard: vDashboard, commission: () => { syncComm(); return vCommission(); }, orders: vOrders, holdings: vHoldings, customers: vCustomers, kyc: vKyc, redemptions: vRedemptions, catalogue: vCatalogue2, content: vContent, sips: vSips, goals: vGoals, gifts: vGifts, referral: vReferral, store: vStore, settings: vSettings };
+const VIEWS = { dues: () => `<div class="page-head"><div><h2>Payments to Master</h2><p>You pay Master the metal value + GST of every customer purchase (you keep your commission), plus KYC charges. Master enters each payment when received; money paid in advance shows as your advance balance.</p></div></div>` + (S.mydues ? duesDetail(S.mydues, false) : loading), dashboard: vDashboard, commission: () => { syncComm(); return vCommission(); }, orders: vOrders, holdings: vHoldings, customers: vCustomers, kyc: vKyc, redemptions: vRedemptions, catalogue: vCatalogue2, content: vContent, sips: vSips, goals: vGoals, gifts: vGifts, referral: vReferral, store: vStore, settings: vSettings };
 const LOAD = { dues: async () => { try { S.mydues = await api('/jeweller/v3/dues'); } catch (e) { toast(e.message, true); } if (S.tab === 'dues') render(); }, dashboard: () => { loadDash(); api('/jeweller/v3/dues').then((d) => { S.mydues = d; if (S.tab === 'dashboard') render(); }).catch(() => {}); }, commission: loadDash, orders: loadOrders, holdings: loadHold, customers: loadCustomers, kyc: loadKyc, redemptions: loadPickups, catalogue: loadCat, content: loadContent, sips: loadSips, goals: loadGoals, gifts: loadGifts, referral: loadRefs, store: loadSettings, settings: loadSettings };
 VIEWS.payments = vPayments; LOAD.payments = loadPayments; VIEWS.otp = vOtp; LOAD.otp = loadOtp;
 VIEWS.schemes = vSchemes; LOAD.schemes = loadSchemes; VIEWS.coins = vCoins; LOAD.coins = loadCat; VIEWS.links = vLinks; LOAD.links = loadLinks; VIEWS.policies = vPolicies; LOAD.policies = loadPolicies;

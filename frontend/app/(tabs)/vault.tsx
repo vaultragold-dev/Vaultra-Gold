@@ -377,7 +377,7 @@ export default function VaultScreen() {
       </Sheet>
 
       <Sheet visible={coinOpen} onClose={() => setCoinOpen(false)} title="Redeem physical coins" testID="coin-sheet">
-        <Text style={styles.emptySub}>Choose a 24K 999.9 minted coin. Collect in store or get BRINK&apos;S insured delivery.</Text>
+        <Text style={styles.emptySub}>Choose a 24K coin and collect it at the store.</Text>
         <View style={styles.coinGrid}>
           {[1, 2, 5, 10].map((c) => (
             <Pressable
