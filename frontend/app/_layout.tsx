@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { AppOpenPopup } from "@/src/components/AppOpenPopup";
 import { BrandSplash } from "@/src/components/BrandSplash";
 import { ErrorBoundary } from "@/src/components/error-boundary";
 import { ToastProvider } from "@/src/components/Toast";
@@ -79,6 +80,7 @@ export default function RootLayout() {
                     <View style={{ flex: 1 }}>
                       <AppLockProvider>
                         <ThemedStack />
+                        <AppOpenPopup />
                       </AppLockProvider>
                       <SplashGate />
                     </View>

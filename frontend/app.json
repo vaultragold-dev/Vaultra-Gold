@@ -8,7 +8,7 @@
     "scheme": "vaultra",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "in.vaultra.digigold",
       "buildNumber": "1",
       "infoPlist": {
@@ -23,7 +23,11 @@
         "backgroundColor": "#000000"
       },
       "package": "in.vaultra.digigold",
-      "versionCode": 1
+      "versionCode": 1,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -49,8 +53,9 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Add your photo to complete KYC verification",
-          "cameraPermission": "Take a photo to complete KYC verification"
+          "photosPermission": "Choose a photo for your profile picture or for your KYC documents (PAN card, cancelled cheque)",
+          "cameraPermission": "Take a photo for your profile picture or of your KYC documents (PAN card, cancelled cheque, selfie)",
+          "microphonePermission": false
         }
       ],
       [

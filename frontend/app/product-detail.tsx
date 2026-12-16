@@ -231,11 +231,11 @@ export default function ProductDetailScreen() {
             </View>
             <View style={styles.trustItem}>
               <Star size={20} color={colors.brandSecondary} />
-              <Text style={styles.trustText}>LBMA{"\n"}Certified</Text>
+              <Text style={styles.trustText}>Live Rate{"\n"}Pricing</Text>
             </View>
             <View style={styles.trustItem}>
               <Truck size={20} color={colors.brandSecondary} />
-              <Text style={styles.trustText}>Insured{"\n"}Delivery</Text>
+              <Text style={styles.trustText}>Collect at{"\n"}Store</Text>
             </View>
           </View>
         </View>

@@ -4,7 +4,7 @@ const AUDIT_LABEL = {
   'faq.add': 'FAQ added', 'faq.delete': 'FAQ removed', 'kyc.approved': 'KYC approved', 'kyc.rejected': 'KYC rejected',
   'shop.onboard': 'Shop onboarded', 'shop.edit': 'Shop edited', 'shop.status': 'Shop status changed', 'shop.delete': 'Shop deleted',
   'shop.open_panel': 'Opened shop panel', 'shop.password_reset': 'Shop password reset', 'controls.update': 'Controls updated',
-  'dip_alerts.update': 'Dip alerts updated', 'dip_alerts.send': 'Dip alert sent', 'mt5.config': 'Bullion cover settings',
+  'dip_alerts.update': 'Rate alerts updated', 'dip_alerts.send': 'Rate alert sent', 'mt5.config': 'Bullion cover settings',
   'rates.price_side': 'Rate source changed', 'policies.update': 'Policies updated', 'scheme.status': 'Scheme status changed',
 };
 /* Master console: extra tabs */

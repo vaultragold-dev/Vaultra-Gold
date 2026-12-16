@@ -76,6 +76,8 @@ export type Vault = {
   active_pass?: { id: string; ref: string; item: string; grams: number; metal: string; expires_at: string } | null;
 };
 
+export type PopupNotif = { id: string; title: string; message: string; type: string; created_at: string };
+
 export type PriceAlert = {
   id: string;
   target: number;
@@ -100,6 +102,8 @@ type Ctx = {
   vault: Vault | null;
   alerts: PriceAlert[];
   unreadNotifs: number;
+  /** Unread rate alerts / messages the server wants shown as a pop-up when the app opens (newest first). */
+  popups: PopupNotif[];
   reloadAlerts: () => Promise<void>;
   reloadNotifs: () => Promise<void>;
   setTenant: (t: string) => void;
@@ -138,6 +142,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [vault, setVault] = useState<Vault | null>(null);
   const [alerts, setAlerts] = useState<PriceAlert[]>([]);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [popups, setPopups] = useState<PopupNotif[]>([]);
   const inFlight = useRef<Set<string>>(new Set());
   const tenantRef = useRef(tenant);
   tenantRef.current = tenant;
@@ -150,15 +155,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const reloadNotifs = useCallback(async () => {
     try {
-      const r = await api<{ unread_count: number }>("/notifications");
+      const r = await api<{ unread_count: number; popup?: PopupNotif[] }>("/notifications");
       setUnreadNotifs(r.unread_count);
+      setPopups(Array.isArray(r.popup) ? r.popup : []);
     } catch {}
   }, []);
 
   useEffect(() => {
     if (token) { reloadAlerts(); reloadNotifs(); }
-    else { setAlerts([]); setUnreadNotifs(0); }
+    else { setAlerts([]); setUnreadNotifs(0); setPopups([]); }
   }, [token, reloadAlerts, reloadNotifs]);
+  const hasToken = useRef(false);
+  hasToken.current = !!token;
 
   // When the live price crosses below an active target, ask the server to verify & mark it triggered.
   useEffect(() => {
@@ -183,10 +191,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Back from the phone's Settings (where notifications may just have been allowed): register without a restart
   useEffect(() => {
     const sub = AppState.addEventListener("change", (st) => {
-      if (st === "active") registerPush();
+      if (st !== "active") return;
+      registerPush();
+      if (hasToken.current) reloadNotifs(); // a rate alert that arrived while the app was in the background pops up now
     });
     return () => sub.remove();
-  }, []);
+  }, [reloadNotifs]);
 
   const refresh = useCallback(async () => {
     try {
@@ -392,7 +402,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AppCtx.Provider value={{ booting, token, user, tenant, tenantName, tenantPhone: TENANT_PHONE[tenant] || "", tenantLogo, tenantLocked, price, priceError, vault, alerts, unreadNotifs, reloadAlerts, reloadNotifs, setTenant, signIn, signOut, refresh, patchUser }}>
+    <AppCtx.Provider value={{ booting, token, user, tenant, tenantName, tenantPhone: TENANT_PHONE[tenant] || "", tenantLogo, tenantLocked, price, priceError, vault, alerts, unreadNotifs, popups, reloadAlerts, reloadNotifs, setTenant, signIn, signOut, refresh, patchUser }}>
       {children}
     </AppCtx.Provider>
   );

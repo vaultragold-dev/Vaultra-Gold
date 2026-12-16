@@ -1741,40 +1741,27 @@ function vStudio() {
       
       <div class="grid g2">
         <div class="field">
-          <label>24K Gold Buy Markup (+₹/gram)</label>
-          <input class="input num" type="number" step="1" value="${esc(a.gold_buy_markup_pct || 0)}" id="st_m_gold_markup" placeholder="0">
-          <div class="hint">Added to live base gold rate when customer buys</div>
+          <label>24K Gold margin (+₹ per gram)</label>
+          <input class="input num" type="number" min="0" max="1000" step="1" value="${esc(Math.max(0, a.gold_commission_per_g || 0))}" id="st_m_gold_markup" placeholder="0">
+          <div class="hint">Added to the live 24K rate the customer buys at. Same as Master → Pricing.</div>
         </div>
         <div class="field">
-          <label>24K Gold Sell Spread Discount (%)</label>
-          <input class="input num" type="number" step="0.5" value="${esc(a.gold_sell_discount_pct || 3.0)}" id="st_m_gold_spread" placeholder="3.0">
-          <div class="hint">Spread deducted when customer sells back to vault (standard 3%)</div>
-        </div>
-      </div>
-
-      <div class="grid g2" style="margin-top:8px">
-        <div class="field">
-          <label>22K Jewellery Rate Margin (+/- ₹/gram)</label>
-          <input class="input num" type="number" min="0" step="1" value="${esc(Math.max(0, a.gold22_commission_per_g || 0))}" id="st_m_gold22" placeholder="0">
-          <div class="hint">Adjusts live 22K (916 Hallmarked) rate for showroom shopping</div>
-        </div>
-        <div class="field">
-          <label>18K Jewellery Rate Margin (+/- ₹/gram)</label>
-          <input class="input num" type="number" min="0" step="1" value="${esc(Math.max(0, a.gold18_commission_per_g || 0))}" id="st_m_gold18" placeholder="0">
-          <div class="hint">Adjusts live 18K (750 Diamond Jewellery) rate for showroom shopping</div>
+          <label>999 Silver margin (+₹ per gram)</label>
+          <input class="input num" type="number" min="0" max="100" step="0.5" value="${esc(Math.max(0, a.silver_commission_per_g || 0))}" id="st_m_silver" placeholder="0">
+          <div class="hint">Added to the live silver rate the customer buys at</div>
         </div>
       </div>
 
       <div class="grid g2" style="margin-top:8px">
         <div class="field">
-          <label>999 Silver Buy Markup (+₹/gram)</label>
-          <input class="input num" type="number" step="0.5" value="${esc(a.silver_buy_markup_pct || 0)}" id="st_m_silver" placeholder="0">
-          <div class="hint">Added to live silver base rate</div>
+          <label>22K Jewellery rate margin (+₹ per gram)</label>
+          <input class="input num" type="number" min="0" max="1000" step="1" value="${esc(Math.max(0, a.gold22_commission_per_g || 0))}" id="st_m_gold22" placeholder="0">
+          <div class="hint">Adjusts the live 22K (916 Hallmarked) rate for showroom shopping</div>
         </div>
         <div class="field">
-          <label>Default Making Charge % (Catalogue)</label>
-          <input class="input num" type="number" step="1" value="12" placeholder="12" readonly>
-          <div class="hint">Applied when customers convert digital gold to physical ornaments</div>
+          <label>18K Jewellery rate margin (+₹ per gram)</label>
+          <input class="input num" type="number" min="0" max="1000" step="1" value="${esc(Math.max(0, a.gold18_commission_per_g || 0))}" id="st_m_gold18" placeholder="0">
+          <div class="hint">Adjusts the live 18K (750) rate for showroom shopping</div>
         </div>
       </div>
 
@@ -1911,24 +1898,16 @@ function vStudio() {
 }
 
 async function saveMarginsAndNext(nextStep) {
-  const mMarkup = Number(document.getElementById('st_m_gold_markup')?.value || 0);
-  const mSpread = Number(document.getElementById('st_m_gold_spread')?.value || 3);
-  const m22 = Number(document.getElementById('st_m_gold22')?.value || 0);
-  const m18 = Number(document.getElementById('st_m_gold18')?.value || 0);
-  const mSilver = Number(document.getElementById('st_m_silver')?.value || 0);
+  const n = (id) => Number(document.getElementById(id)?.value || 0);
+  const body = { gold_per_g: n('st_m_gold_markup'), silver_per_g: n('st_m_silver'), gold22_per_g: n('st_m_gold22'), gold18_per_g: n('st_m_gold18') };
+  if (Object.values(body).some((v) => !(v >= 0))) return toast('Margins cannot be negative', true);
+  const b = document.getElementById('studio-save'); if (b) b.disabled = true;
   try {
-    await api('/jeweller/settings/margins', {
-      method: 'PUT',
-      body: {
-        gold_buy_markup_pct: mMarkup,
-        gold_sell_discount_pct: mSpread,
-        gold22_commission_per_g: m22,
-        gold18_commission_per_g: m18,
-        silver_buy_markup_pct: mSilver
-      }
-    });
-    toast('Margins updated successfully');
-  } catch (_) {}
+    await api('/master/v3/pricing/' + S.studioSel, { method: 'PUT', body });
+    const a = (S.studio?.apps || []).find((x) => x.id === S.studioSel);
+    if (a) Object.assign(a, { gold_commission_per_g: body.gold_per_g, silver_commission_per_g: body.silver_per_g, gold22_commission_per_g: body.gold22_per_g, gold18_commission_per_g: body.gold18_per_g });
+    toast('Margins saved');
+  } catch (e) { toast(e.message, true); if (b) b.disabled = false; return; }
   studioSaveAndNext(nextStep);
 }
 
@@ -2193,22 +2172,24 @@ function vSecurity() {
   const ds = dip?.status || {};
   const dipSection = dip ? `<div class="card pad section" data-testid="dip-alerts-card">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px">
-      <div><h3 class="card-t" style="margin:0">Automatic Gold &amp; Silver Dip Alerts <span class="badge ${dc.enabled ? 'green' : 'plain'}">${dc.enabled ? 'Active' : 'Paused'}</span></h3>
-        <div class="sub" style="margin-top:2px">When Gold or Silver drops by a configured % from its rolling 24-hour high, all active customers automatically receive BOTH a <b>Push Notification</b> and an <b>in-app Bell notice</b> encouraging them to buy the dip or start a SIP.</div></div>
+      <div><h3 class="card-t" style="margin:0">Automatic Gold &amp; Silver Rate Alerts <span class="badge ${dc.enabled ? 'green' : 'plain'}">Dip ${dc.enabled ? 'on' : 'off'}</span> <span class="badge ${dc.rise_enabled !== false ? 'green' : 'plain'}">Rise ${dc.rise_enabled !== false ? 'on' : 'off'}</span></h3>
+        <div class="sub" style="margin-top:2px">When Gold or Silver suddenly <b>drops</b> from its 24-hour high or <b>jumps</b> from its 24-hour low by a configured %, all active customers automatically receive a <b>Push Notification</b>, an <b>in-app Bell notice</b> and (when switched on below) a <b>pop-up when they open the app</b>.</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn sm" onclick="dipTest('gold')">⚡ Send Gold Dip Alert</button>
         <button class="btn sm" onclick="dipTest('silver')">⚡ Send Silver Dip Alert</button>
-        <button class="btn sm primary" id="dip-save" onclick="dipSave()">Save Dip Alerts</button>
+        <button class="btn sm" onclick="dipTest('gold', 'up')">⚡ Send Gold Rise Alert</button>
+        <button class="btn sm" onclick="dipTest('silver', 'up')">⚡ Send Silver Rise Alert</button>
+        <button class="btn sm primary" id="dip-save" onclick="dipSave()">Save Rate Alerts</button>
       </div>
     </div>
     <div class="grid g2" style="margin-bottom:12px">
       <div class="card pad" style="background:var(--goldbg,#fdfaf3);border-color:var(--goldline,#eadfc8)">
         <div style="display:flex;justify-content:space-between;align-items:center"><b>Gold 24K · 24h Tracker</b><span class="badge ${ds.gold?.drop_pct > 0 ? 'amber' : 'green'}">${ds.gold?.drop_pct ? '-' + ds.gold.drop_pct + '% from high' : 'At 24h high'}</span></div>
-        <div class="sub" style="margin-top:6px">Current: <b>${inr(ds.gold?.current)}/g</b> · 24h High: <b>${inr(ds.gold?.peak)}/g</b></div>
+        <div class="sub" style="margin-top:6px">Current: <b>${inr(ds.gold?.current)}/g</b> · 24h High: <b>${inr(ds.gold?.peak)}/g</b> · 24h Low: <b>${inr(ds.gold?.low)}/g</b>${ds.gold?.rise_pct ? ` · <b>+${ds.gold.rise_pct}%</b> from low` : ''}</div>
       </div>
       <div class="card pad" style="background:#f8fafc;border-color:#e2e8f0">
         <div style="display:flex;justify-content:space-between;align-items:center"><b>Silver 999 · 24h Tracker</b><span class="badge ${ds.silver?.drop_pct > 0 ? 'amber' : 'green'}">${ds.silver?.drop_pct ? '-' + ds.silver.drop_pct + '% from high' : 'At 24h high'}</span></div>
-        <div class="sub" style="margin-top:6px">Current: <b>${inr(ds.silver?.current)}/g</b> · 24h High: <b>${inr(ds.silver?.peak)}/g</b></div>
+        <div class="sub" style="margin-top:6px">Current: <b>${inr(ds.silver?.current)}/g</b> · 24h High: <b>${inr(ds.silver?.peak)}/g</b> · 24h Low: <b>${inr(ds.silver?.low)}/g</b>${ds.silver?.rise_pct ? ` · <b>+${ds.silver.rise_pct}%</b> from low` : ''}</div>
       </div>
     </div>
     <div class="ctl-row"><div><b>Enable automatic price-dip notifications</b><div class="sub">Monitors live rates 24/7 and pushes alerts automatically when a dip threshold is crossed</div></div>${sw('dip_on', dc.enabled !== false, '')}</div>
@@ -2225,8 +2206,18 @@ function vSecurity() {
       <div class="field"><label>Gold notification message</label><textarea class="input" id="dip_gm" rows="2" maxlength="500" style="height:auto;padding:8px 10px">${esc(dc.gold_message || '')}</textarea></div>
       <div class="field"><label>Silver notification message</label><textarea class="input" id="dip_sm" rows="2" maxlength="500" style="height:auto;padding:8px 10px">${esc(dc.silver_message || '')}</textarea></div>
     </div>
-    ${(dip.history || []).length ? `<div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>When</th><th>Metal</th><th>Trigger</th><th class="r">Rate</th><th class="r">24h High</th><th class="r">Customers Notified</th></tr></thead><tbody>
-      ${dip.history.slice(0, 8).map((h) => `<tr><td>${dt(h.at)}</td><td>${metalTag(h.metal)}</td><td><span class="badge ${h.manual ? 'blue' : 'amber'}">${h.pct}% dip${h.manual ? ' (manual)' : ''}</span></td><td class="r num">${inr(h.rate)}/g</td><td class="r num">${inr(h.peak)}/g</td><td class="r num"><b>${h.recipients}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
+    <div class="ctl-row" style="margin-top:14px"><div><b>Enable automatic sudden-rise notifications</b><div class="sub">Alerts every customer when the rate jumps by a trigger % from its 24-hour low. Uses the same cooldown and quiet hours as dip alerts</div></div>${sw('rise_on', dc.rise_enabled !== false, '')}</div>
+    <div class="grid g2" style="margin-top:12px">
+      <div class="field"><label>Gold rise % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="rise_g_th" value="${esc((dc.gold_rise_thresholds || [1, 2, 3]).join(', '))}" placeholder="1, 2, 3"></div>
+      <div class="field"><label>Silver rise % triggers <span class="sub">(comma-separated)</span></label><input class="input" id="rise_s_th" value="${esc((dc.silver_rise_thresholds || [2, 3, 5]).join(', '))}" placeholder="2, 3, 5"></div>
+      <div class="field"><label>Gold rise title <span class="sub">({pct}, {rate})</span></label><input class="input" id="rise_gt" maxlength="120" value="${esc(dc.gold_rise_title || '')}"></div>
+      <div class="field"><label>Silver rise title <span class="sub">({pct}, {rate})</span></label><input class="input" id="rise_st" maxlength="120" value="${esc(dc.silver_rise_title || '')}"></div>
+      <div class="field"><label>Gold rise message</label><textarea class="input" id="rise_gm" rows="2" maxlength="500" style="height:auto;padding:8px 10px">${esc(dc.gold_rise_message || '')}</textarea></div>
+      <div class="field"><label>Silver rise message</label><textarea class="input" id="rise_sm" rows="2" maxlength="500" style="height:auto;padding:8px 10px">${esc(dc.silver_rise_message || '')}</textarea></div>
+    </div>
+    <div class="ctl-row" style="margin-top:14px"><div><b>Show a pop-up when the customer opens the app</b><div class="sub">The newest unread rate alert (up to 12 hours old) and unread messages from Master or the shop (up to 7 days old) open as a pop-up on top of the app. Each is shown once. Needs an app build that has the pop-up</div></div>${sw('popup_on', dc.popup_enabled !== false, '')}</div>
+    ${(dip.history || []).length ? `<div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>When</th><th>Metal</th><th>Trigger</th><th class="r">Rate</th><th class="r">24h High / Low</th><th class="r">Customers Notified</th></tr></thead><tbody>
+      ${dip.history.slice(0, 8).map((h) => `<tr><td>${dt(h.at)}</td><td>${metalTag(h.metal)}</td><td><span class="badge ${h.manual ? 'blue' : 'amber'}">${h.pct}% ${h.dir === 'up' ? 'rise' : 'dip'}${h.manual ? ' (manual)' : ''}</span></td><td class="r num">${inr(h.rate)}/g</td><td class="r num">${inr(h.peak)}/g</td><td class="r num"><b>${h.recipients}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
   </div>` : '';
   return head + `<div class="card pad"><h3 class="card-t">All shops <span class="sub">switches save &amp; sync to all customer apps immediately</span></h3>
     <div class="ctl-row"><div><b>Show live rates</b><div class="sub">Off hides every price in all customer apps immediately</div></div>${sw('g_rates', g.rates, 'ctlSave(true)')}</div>
@@ -2279,20 +2270,29 @@ async function dipSave() {
       gold_message: ($('#dip_gm')?.value || '').trim(),
       silver_title: ($('#dip_st')?.value || '').trim(),
       silver_message: ($('#dip_sm')?.value || '').trim(),
+      rise_enabled: !!$('#rise_on')?.checked,
+      gold_rise_thresholds: _parsePctList($('#rise_g_th')?.value),
+      silver_rise_thresholds: _parsePctList($('#rise_s_th')?.value),
+      gold_rise_title: ($('#rise_gt')?.value || '').trim(),
+      gold_rise_message: ($('#rise_gm')?.value || '').trim(),
+      silver_rise_title: ($('#rise_st')?.value || '').trim(),
+      silver_rise_message: ($('#rise_sm')?.value || '').trim(),
+      popup_enabled: !!$('#popup_on')?.checked,
     };
     await api('/master/v3/dip-alerts', { method: 'PUT', body });
-    toast('Dip alert settings saved');
+    toast('Rate alert settings saved');
     loadCtl();
   } catch (e) { toast(e.message, true); if (b) b.disabled = false; }
 }
-async function dipTest(metal) {
-  const pctStr = prompt(`Send a live ${metal === 'silver' ? 'Silver 999' : 'Gold 24K'} dip push + bell alert to ALL active customers right now?\n\nEnter dip percentage to show (e.g. 5 or 10):`, '5');
+async function dipTest(metal, direction = 'down') {
+  const up = direction === 'up'; const word = up ? 'rise' : 'dip';
+  const pctStr = prompt(`Send a live ${metal === 'silver' ? 'Silver 999' : 'Gold 24K'} ${word} push + bell alert to ALL active customers right now?\n\nEnter ${word} percentage to show (e.g. ${up ? '2 or 3' : '5 or 10'}):`, up ? '2' : '5');
   if (pctStr === null) return;
   const pct = parseFloat(pctStr);
   if (isNaN(pct) || pct <= 0 || pct > 50) return toast('Enter a valid percentage between 0.1 and 50', true);
   try {
-    const r = await api('/master/v3/dip-alerts/test', { method: 'POST', body: { metal, pct } });
-    toast(`Dip alert sent to ${r.recipients} customer${r.recipients === 1 ? '' : 's'} (Bell + Push)`);
+    const r = await api('/master/v3/dip-alerts/test', { method: 'POST', body: { metal, pct, direction } });
+    toast(`${up ? 'Rise' : 'Dip'} alert sent to ${r.recipients} customer${r.recipients === 1 ? '' : 's'} (Bell + Push)`);
     loadCtl();
   } catch (e) { toast(e.message, true); }
 }

@@ -11,11 +11,11 @@ import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
 const DEFAULT_FAQS = [
-  ["What is digital gold?", "A digital way to buy 24K 99.9% pure LBMA-certified gold starting at ₹10. Every gram you buy is backed by physical gold stored in insured, audited vaults."],
-  ["Where is my gold stored?", "Your gold is held in BRINK'S-secured vaults under an independent trustee. It is fully insured and audited periodically."],
+  ["What is digital gold?", "A simple way to buy 24K 99.9% pure gold from your jeweller at the live rate, in small amounts. Every gram you buy is recorded in your vault and can be redeemed at the store."],
+  ["Where is my gold stored?", "Your jeweller holds the gold for your balance. Your vault in the app shows exactly how many grams are yours, with a tax invoice for every purchase."],
   ["How is the price calculated?", "We stream a live 24K rate. When you buy, the rate is locked for 5 minutes. 3% GST is added on top of the gold value as per Indian tax law."],
   ["Can I take my gold as jewellery or coins?", "Yes. Once your KYC is approved you can redeem your balance for coins or jewellery at your store. Making charges, if any, are shown before you confirm."],
-  ["How do I redeem physical gold?", "Choose coins or jewellery, confirm redemption and collect at your selected partner store using the 6-digit OTP shown in your vault."],
+  ["How do I redeem physical gold?", "Choose coins or jewellery and confirm with your MPIN. Show the one-time QR code from your vault at the store; your balance is reduced only when the store confirms the pickup."],
   ["What is Auto SIP?", "A daily, weekly or monthly UPI AutoPay mandate that automatically buys gold for you. Pause, resume or cancel anytime."],
   ["Why is KYC required?", "Regulations require Aadhaar & PAN verification before redeeming gold. Store officers review submissions, usually within a few hours."],
 ];

@@ -22,8 +22,8 @@ const S = { tab: localStorage.getItem('mp_tab') || 'overview', me: JSON.parse(lo
 // A login with customer details hidden (role "no_customers"). The server enforces it; this only tidies the screen.
 const noCust = () => !!(S.me && S.me.hide_customers);
 </script>
-<script src="/api/admin/assets/master_ext.js?v=20261210d"></script>
-<script src="/api/admin/assets/app_studio.js?v=20261207a"></script>
+<script src="/api/admin/assets/master_ext.js?v=20261216a"></script>
+<script src="/api/admin/assets/app_studio.js?v=20261216b"></script>
 <script>
 const NAV_ALL = [
   ['Platform', [['overview', 'Overview', 'dashboard'], ['jewellers', 'Shops', 'store'], ['studio', 'App Studio', 'image'], ['pricing', 'Pricing', 'commission'], ['admins', 'Admin Users', 'shield']]],
@@ -556,31 +556,24 @@ S.motp = null;
 const loadMotp = () => safe(async () => { S.motp = await api('/master/otp'); }, 'otp');
 async function motpSave() {
   const b = $('#motp-save'); if (b) b.disabled = true;
-  const body = otpBody('motp');
-  body.enabled = !!(body.api_key || S.motp.api_key_masked);
-  body.fallback_for_shops = $('#motp_fb').checked;
-  body.review_enabled = $('#motp_rv').checked;
-  body.review_phone = $('#motp_rvp').value.trim();
-  body.review_otp = $('#motp_rvo').value.trim();
-  try { S.motp = await api('/master/otp', { method: 'PUT', body }); toast('OTP settings saved'); render(); } catch (e) { toast(e.message, true); if (b) b.disabled = false; }
+  const body = { review_enabled: $('#motp_rv').checked, review_phone: $('#motp_rvp').value.trim(), review_otp: $('#motp_rvo').value.trim() };
+  try { S.motp = await api('/master/otp', { method: 'PUT', body }); toast('Review login saved'); render(); } catch (e) { toast(e.message, true); if (b) b.disabled = false; }
 }
-async function motpTest() { try { const r = await api('/master/otp/test', { method: 'POST', body: { phone: $('#motp_test').value.trim() } }); toast(r.message); loadMotp(); } catch (e) { toast(e.message, true); } }
 async function motpLink() { const url = prompt('Hanu OTP referral link for shops', S.motp.referral_link); if (!url) return; try { await api('/master/otp/referral-link', { method: 'PUT', body: { url } }); toast('Link updated'); loadMotp(); } catch (e) { toast(e.message, true); } }
 function vMotp() {
-  const head = ph('OTP Service', 'Platform Hanu OTP account, fallback for shops, and the App Store / Play Store review login.');
+  const head = ph('OTP Service', 'Every shop sends its customers\' login OTP from its <b>own</b> Hanu OTP account (Shop Panel → OTP &amp; SMS). Vaultra has no OTP account of its own.');
   const p = S.motp; if (!p) return head + loading;
-  const st = { own: '<span class="badge green">Own account</span>', platform: '<span class="badge amber">Using platform</span>', none: '<span class="badge red">Not set, customers cannot log in</span>' };
-  return head + otpStatus(p, 'Shops without their own account will use this platform account if fallback is on.')
-    + (p.demo_otp_allowed ? '<div class="card pad section" style="border-color:#FECDCA;background:#FEF3F2"><b>Testing mode is ON</b><div class="sub">If no OTP service is set for a shop, the code is shown on the login screen. Set ALLOW_DEMO_OTP=0 on the server before launch.</div></div>' : '')
-    + `<div class="card pad section"><h3 class="card-t">Platform account (Vaultra)</h3>${otpForm(p, 'motp')}
-      <label style="display:flex;gap:8px;align-items:center;margin:6px 0 12px"><input type="checkbox" id="motp_fb" ${p.fallback_for_shops ? 'checked' : ''}> Use this account for shops that have not connected their own</label>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="motp-save" onclick="motpSave()">Save</button><input class="input" id="motp_test" placeholder="10-digit mobile" maxlength="10" style="max-width:200px"><button class="btn" onclick="motpTest()">Send test OTP</button></div></div>
-    <div class="card pad section"><h3 class="card-t">App Store / Play Store review login</h3><div class="sub" style="margin-bottom:10px">Apple and Google reviewers cannot receive your SMS. Give them this number and fixed code in the store submission notes. It works only for this one number.</div>
+  const st = { own: '<span class="badge green">Own account connected</span>', none: '<span class="badge red">Not set: customers cannot log in</span>' };
+  const missing = p.shops.filter((x) => x.status === 'none' && x.shop_status === 'active');
+  return head
+    + (missing.length ? `<div class="card pad section" style="border-color:#FECDCA;background:#FEF3F2"><b>${missing.length} active shop${missing.length === 1 ? ' has' : 's have'} no OTP account</b><div class="sub">Their customers cannot log in until the shop owner connects Hanu OTP in their Shop Panel → OTP &amp; SMS: ${missing.map((x) => esc(x.name)).join(', ')}</div></div>` : '')
+    + (p.demo_otp_allowed ? '<div class="card pad section" style="border-color:#FECDCA;background:#FEF3F2"><b>Testing mode is ON</b><div class="sub">If a shop has no OTP service, the code is shown on the login screen. Set ALLOW_DEMO_OTP=0 on the server before launch.</div></div>' : '')
+    + `<div class="card section"><div class="card-h"><h3>Shops</h3><button class="btn sm" onclick="motpLink()">Hanu OTP signup link for shops</button></div><div class="table-wrap"><table><thead><tr><th>Shop</th><th>OTP status</th></tr></thead><tbody>
+      ${p.shops.map((x) => `<tr><td><b>${esc(x.name)}</b>${x.shop_status !== 'active' ? ' <span class="badge plain">' + esc(x.shop_status) + '</span>' : ''}</td><td>${st[x.status] || st.none}</td></tr>`).join('') || '<tr><td colspan="2"><div class="empty">No shops yet</div></td></tr>'}</tbody></table></div></div>
+    <div class="card pad section"><h3 class="card-t">App Store / Play Store review login</h3><div class="sub" style="margin-bottom:10px">Apple and Google reviewers cannot receive your SMS. Give them this number and fixed code in the store submission notes. It works only for this one number, in every shop's app, and no SMS is sent for it.</div>
       <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="motp_rv" ${p.review.enabled ? 'checked' : ''}> Enable review login</label>
       <div class="grid g2"><div class="field"><label>Review mobile number</label><input class="input" id="motp_rvp" maxlength="10" value="${esc(p.review.phone)}" placeholder="e.g. 9000000001"></div><div class="field"><label>Fixed 6-digit code</label><input class="input" id="motp_rvo" maxlength="6" value="${esc(p.review.otp)}" placeholder="e.g. 246810"></div></div>
-      <button class="btn primary" onclick="motpSave()">Save</button></div>
-    <div class="card section"><div class="card-h"><h3>Shops</h3><button class="btn sm" onclick="motpLink()">Shop signup link</button></div><div class="table-wrap"><table><thead><tr><th>Shop</th><th>OTP status</th></tr></thead><tbody>
-      ${p.shops.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td>${st[x.status]}</td></tr>`).join('') || '<tr><td colspan="2"><div class="empty">No shops yet</div></td></tr>'}</tbody></table></div></div>`;
+      <button class="btn primary" id="motp-save" onclick="motpSave()">Save</button></div>`;
 }
 
 const VIEWS = { dues: vDues, overview: vOverview, jewellers: vJewellers, studio: vStudio, security: vSecurity, pool: vPool, invoices: vInvoices, transactions: vTransactions, customers: vCustomers, pricing: vPricing, content: vMContent, orders: vMOrders, kyc: vMKyc, settlement: vSettlement, sips: vMSips, referrals: vMRefs, gifts: vMGifts, redemptions: vMRed, goals: vMGoals, audit: vAudit, mt5: vMt5 };

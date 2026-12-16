@@ -234,12 +234,12 @@ def valid_bundle_id(b):
 def default_store_text(j):
     name = j.app_name or f"{j.business_name} Gold"
     city = f" in {j.city}" if j.city else ""
-    short = f"Buy 24K digital gold & silver from {j.business_name} starting ₹10."[:80]
+    short = f"Buy 24K digital gold & silver from {j.business_name} at live rates."[:80]
     long = (
         f"{name} is the official app of {j.business_name}{city}.\n\n"
         "• Buy 24K 99.9% pure digital gold and 999 silver at live market rates\n"
-        "• Every gram is backed by physical metal held in insured vaults\n"
-        "• Start an Auto SIP from ₹100 and grow your savings in gold\n"
+        "• See every gram you own in your vault, with a tax invoice for each purchase\n"
+        "• Save regularly with Auto SIP and grow your savings in gold\n"
         "• Redeem as coins or jewellery at our store\n"
         "• Live 24K, 22K and 18K rates for jewellery shopping\n"
         "• Secure OTP login, KYC verified and tax invoices for every purchase\n\n"
@@ -603,8 +603,8 @@ def make_screenshot(kind, name, p, rates, logo=None):
     pri, sec, acc = _rgb(p["primaryColor"]), _rgb(p["secondaryColor"]), _rgb(p["accentColor"])
     r = p["cardRadius"] * 3
     # marketing headline band
-    head = {"home": ("Live gold rates", "Buy 24K gold from ₹10"), "rates": ("24K · 22K · 18K", "Today's rates, every second"),
-            "vault": ("Your gold vault", "Insured, 99.9% pure, always yours")}[kind]
+    head = {"home": ("Live gold rates", "Buy 24K gold at the live rate"), "rates": ("24K · 22K · 18K", "Today's rates, every second"),
+            "vault": ("Your gold vault", "24K 99.9% pure, always yours")}[kind]
     band = _gradient(W, 620, p["accentColor"], p["secondaryColor"])
     img.paste(band, (0, 0))
     _center_text(d, W, 200, head[0], _font(96), (255, 255, 255))

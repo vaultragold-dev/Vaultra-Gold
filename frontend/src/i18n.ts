@@ -14,6 +14,7 @@ export const LANGUAGES: { code: Lang; label: string; native: string }[] = [
 type Dict = Record<string, string>;
 
 const en: Dict = {
+  popup_rate_alert: "Rate alert", popup_message: "Message", popup_see_rate: "See live rate", popup_view: "View", popup_view_all: "View all", popup_close: "Close", popup_more: "more",
   home: "Home", vault: "Vault", jewellery: "Jewellery", sip: "SIP",
   my_vault: "My Vault & Redeem", catalogue: "Jewellery Catalogue", auto_sip: "Auto SIP", refer_earn: "Refer & Earn",
   notifications: "Notifications", kyc_status: "KYC Status", help: "Help & FAQs", store_locator: "Store Locator",
@@ -43,6 +44,7 @@ const en: Dict = {
 };
 
 const hi: Dict = {
+  popup_rate_alert: "रेट अलर्ट", popup_message: "संदेश", popup_see_rate: "लाइव रेट देखें", popup_view: "देखें", popup_view_all: "सभी देखें", popup_close: "बंद करें", popup_more: "और",
   home: "होम", vault: "वॉल्ट", jewellery: "ज्वेलरी", sip: "SIP",
   my_vault: "मेरा वॉल्ट और रिडीम", catalogue: "ज्वेलरी कैटलॉग", auto_sip: "ऑटो SIP", refer_earn: "रेफ़र करें और कमाएँ",
   notifications: "सूचनाएँ", kyc_status: "KYC स्थिति", help: "सहायता और FAQs", store_locator: "स्टोर लोकेटर",
@@ -65,6 +67,7 @@ const hi: Dict = {
 };
 
 const gu: Dict = {
+  popup_rate_alert: "રેટ એલર્ટ", popup_message: "સંદેશ", popup_see_rate: "લાઇવ રેટ જુઓ", popup_view: "જુઓ", popup_view_all: "બધું જુઓ", popup_close: "બંધ કરો", popup_more: "વધુ",
   home: "હોમ", vault: "વૉલ્ટ", jewellery: "જ્વેલરી", sip: "SIP",
   my_vault: "મારું વૉલ્ટ અને રિડીમ", catalogue: "જ્વેલરી કેટલોગ", auto_sip: "ઓટો SIP", refer_earn: "રેફર કરો અને કમાઓ",
   notifications: "સૂચનાઓ", kyc_status: "KYC સ્થિતિ", help: "મદદ અને FAQs", store_locator: "સ્ટોર લોકેટર",
@@ -87,6 +90,7 @@ const gu: Dict = {
 };
 
 const mr: Dict = {
+  popup_rate_alert: "दर अलर्ट", popup_message: "संदेश", popup_see_rate: "लाइव्ह दर पहा", popup_view: "पहा", popup_view_all: "सर्व पहा", popup_close: "बंद करा", popup_more: "आणखी",
   home: "होम", vault: "व्हॉल्ट", jewellery: "दागिने", sip: "SIP",
   my_vault: "माझे व्हॉल्ट आणि रिडीम", catalogue: "दागिने कॅटलॉग", auto_sip: "ऑटो SIP", refer_earn: "रेफर करा आणि कमवा",
   notifications: "सूचना", kyc_status: "KYC स्थिती", help: "मदत आणि FAQs", store_locator: "स्टोअर लोकेटर",

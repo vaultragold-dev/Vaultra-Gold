@@ -1407,14 +1407,15 @@ async def get_product(product_id: str, db: AsyncSession = Depends(get_db)):
         "live_rate": buy, "purity": p.purity or "22K",
         "fine_grams": r4((p.grams or 0) * PURITY_PCT.get(p.purity, PURITY_PCT["22K"]) / 100),
         "features": [{"24K": "24K 99.9% Pure Gold", "18K": "18K Gold (75%)", "999": "999 Fine Silver"}.get(p.purity, "22K Gold (91.6%)"), "BIS Hallmarked",
-                      "Insured Delivery", "Lifetime Buyback Guarantee"],
+                      "Priced at the live rate", "Collect at the store"],
     }
 
 
 # ═══════════════════ CUSTOMER AUTH ════════════════════════════════════════════
-# ─── OTP delivery (Hanu OTP): per shop, with platform fallback ─────────────
-# Customers of a shop get OTPs from that shop's own Hanu OTP account ("otp:<jeweller_id>").
-# The platform account ("otp:master") is used for shops without their own, if fallback is on.
+# ─── OTP delivery (Hanu OTP): each shop's own account only ─────────────────
+# Customers of a shop get OTPs ONLY from that shop's own Hanu OTP account ("otp:<jeweller_id>"), set in the Shop Panel.
+# There is no Vaultra/platform OTP account: a shop that has not connected one cannot send login OTPs. "otp:master" keeps
+# only the App Store / Play Store review login (a fixed number + code, no SMS is sent for it).
 HANU_SMS_URL = "https://api.hanuotp.in/sms-otp.php"
 HANU_WA_URL = "https://api.hanuotp.in/whatsapp-otp.php"
 HANU_REFERRAL_DEFAULT = os.environ.get("HANU_REFERRAL_LINK", "https://hanuotp.in/E7242BF7")
@@ -1445,14 +1446,18 @@ def _otp_usable(r: dict) -> Optional[dict]:
 
 async def _otp_provider_for(jid: str) -> Optional[dict]:
     shop = _otp_usable(await _otp_raw(jid))
-    if shop:
-        return shop | {"scope": "shop"}
-    m = await _otp_raw("master")
-    if m.get("fallback_for_shops", True):
-        plat = _otp_usable(m)
-        if plat:
-            return plat | {"scope": "platform"}
-    return None
+    return shop | {"scope": "shop"} if shop else None
+
+
+async def _drop_platform_otp_account():
+    """Remove the old Vaultra-wide OTP account (API key, channel, fallback switch) if one is still saved. Keeps the
+    store review login. Runs when Master saves the OTP page (an old key left in the database is never used for sending:
+    _otp_provider_for reads only the shop's own record)."""
+    r = await _otp_raw("master")
+    if not any(k in r for k in ("api_key_enc", "fallback_for_shops", "channel", "template_id", "enabled", "verified_at", "provider")):
+        return
+    await _setting("otp:master", json.dumps({"review": r["review"]} if r.get("review") else {}))
+    logger.info("Platform OTP account removed: login OTPs now come only from each shop's own account")
 
 
 async def _hanu_get(url: str, params: dict):
@@ -1505,12 +1510,10 @@ async def _otp_public(scope: str) -> dict:
     }
     if scope == "master":
         rv = r.get("review") or {}
-        out |= {"fallback_for_shops": r.get("fallback_for_shops", True),
-                "review": {"enabled": bool(rv.get("enabled")), "phone": rv.get("phone", ""), "otp": rv.get("otp", "")},
-                "demo_otp_allowed": ALLOW_DEMO_OTP}
+        out = {"review": {"enabled": bool(rv.get("enabled")), "phone": rv.get("phone", ""), "otp": rv.get("otp", "")},
+               "demo_otp_allowed": ALLOW_DEMO_OTP, "referral_link": out["referral_link"]}
     else:
-        m = await _otp_raw("master")
-        out["platform_fallback_active"] = bool(not out["connected"] and m.get("fallback_for_shops", True) and _otp_usable(m))
+        out["platform_fallback_active"] = False  # older shop panels read this; there is no platform account any more
     return out
 
 
@@ -1519,7 +1522,6 @@ class OtpConfigBody(BaseModel):
     channel: str = "sms"
     template_id: str = ""
     enabled: bool = True
-    fallback_for_shops: Optional[bool] = None
     review_enabled: Optional[bool] = None
     review_phone: str = ""
     review_otp: str = ""
@@ -1539,8 +1541,6 @@ async def _save_otp(scope: str, body: OtpConfigBody, actor_kind: str, actor, db:
     rec |= {"provider": "hanuotp", "api_key_enc": _enc(key) if key else "", "channel": body.channel,
             "template_id": tpl, "enabled": bool(body.enabled)}
     if scope == "master":
-        if body.fallback_for_shops is not None:
-            rec["fallback_for_shops"] = bool(body.fallback_for_shops)
         if body.review_enabled is not None:
             ph, code = norm_phone(body.review_phone), body.review_otp.strip()
             if body.review_enabled and not (re.fullmatch(r"[6-9]\d{9}", ph) and re.fullmatch(r"\d{6}", code)):
@@ -1582,7 +1582,6 @@ async def jw_otp_get(jeweller: Jeweller = Depends(get_current_jeweller)):
 
 @api.put("/jeweller/otp")
 async def jw_otp_put(body: OtpConfigBody, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    body.fallback_for_shops = None
     body.review_enabled = None
     await _save_otp(jeweller.id, body, "jeweller", jeweller, db)
     return await _otp_public(jeweller.id)
@@ -1600,21 +1599,28 @@ async def ms_otp_get(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSe
     shops = []
     for j in js:
         own = bool(_otp_usable(await _otp_raw(j.id)))
-        shops.append({"id": j.id, "name": j.app_name or j.business_name, "own": own,
-                      "status": "own" if own else ("platform" if out["connected"] and out["fallback_for_shops"] else "none")})
+        shops.append({"id": j.id, "name": j.app_name or j.business_name, "own": own, "shop_status": j.status, "status": "own" if own else "none"})
     out["shops"] = shops
     return out
 
 
+class MasterReviewLoginBody(BaseModel):
+    review_enabled: bool = False
+    review_phone: str = ""
+    review_otp: str = ""
+
+
 @api.put("/master/otp")
-async def ms_otp_put(body: OtpConfigBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
-    await _save_otp("master", body, "master", admin, db)
+async def ms_otp_put(body: MasterReviewLoginBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    """Master keeps only the store review login. Login OTPs are each shop's own (Shop Panel -> OTP & SMS)."""
+    await _drop_platform_otp_account()
+    ph, code = norm_phone(body.review_phone), body.review_otp.strip()
+    if body.review_enabled and not (re.fullmatch(r"[6-9]\d{9}", ph) and re.fullmatch(r"\d{6}", code)):
+        raise HTTPException(400, "Review login needs a 10-digit mobile number and a 6-digit code")
+    await _setting("otp:master", json.dumps({"review": {"enabled": bool(body.review_enabled), "phone": ph, "otp": code}}))
+    await audit(db, "master", admin, "otp.config_saved", "review login", {"enabled": bool(body.review_enabled)}, None)
+    await db.commit()
     return await ms_otp_get(admin, db)
-
-
-@api.post("/master/otp/test")
-async def ms_otp_test(body: OtpTestBody, admin: MasterAdmin = Depends(get_master_admin)):
-    return await _otp_test("master", body.phone)
 
 
 @api.put("/master/otp/referral-link")
@@ -1857,13 +1863,31 @@ async def delete_me(
     for s in sips_result.scalars().all():
         s.status = "cancelled"
 
+    # What the privacy policy promises is deleted (backend/policies.py "What is deleted"): profile, KYC details and
+    # documents, preferences, alerts, goals. Tax invoices and transaction records stay, as the law requires.
+    cid = customer.id
+    files = (await db.execute(select(Upload).where(Upload.owner.in_([f"cust:{cid}", f"kyc:{cid}", f"kyc:doc:{cid}"])))).scalars().all()
+    paths = [u.path for u in files]
+    await db.execute(delete(Upload).where(Upload.owner.in_([f"cust:{cid}", f"kyc:{cid}", f"kyc:doc:{cid}"])))
+    await db.execute(update(KycCheck).where(KycCheck.customer_id == cid).values(result={}, return_url=""))
+    await db.execute(delete(Alert).where(Alert.customer_id == cid))
+    await db.execute(delete(Goal).where(Goal.customer_id == cid))
+    await db.execute(delete(Notification).where(Notification.customer_id == cid))
+    customer.kyc_data = {}
+    customer.profile = {}
+    customer.kyc_status = "not_submitted"
+    customer.dob = ""
+    customer.gender = ""
+    customer.mpin_set_at = customer.mpin_reset_at = customer.redeem_hold_until = None
+
     customer.status = "deleted"
     customer.phone = f"del_{customer.id[:8]}_{customer.phone[-4:]}"
-    if customer.email:
-        customer.email = f"del_{customer.id[:8]}@deleted.local"
+    customer.email = ""
     customer.first_name = "Deleted"
     customer.last_name = "User"
     await db.commit()
+    for path in paths:
+        await run_in_threadpool(_storage_del, path)
     return {"success": True, "message": "Account successfully deleted"}
 
 
@@ -3718,14 +3742,43 @@ async def referral_info(customer: Customer = Depends(get_current_customer), db: 
 
 
 # ─── Notifications ────────────────────────────────────────────────────────────
+# What the app shows as a pop-up when the customer opens it: unread, recent, and of a kind worth interrupting for.
+# The app remembers the newest one it has shown, so each is shown once. Hours a notification stays pop-up-worthy:
+POPUP_MAX_AGE_H = {"price_dip": 12, "price_rise": 12, "offer": 168, "message": 168}
+
+
+def _popup_pick(rows, cfg: dict) -> list:
+    """rows: the customer's notifications, newest first. At most 3; only the newest rate alert (an older one is stale).
+    The rate alert goes first (it is the time-critical one), then messages newest first."""
+    if not cfg.get("popup_enabled", True):
+        return []
+    now, out, rate_seen = now_utc(), [], False
+    for n in rows:
+        max_h = POPUP_MAX_AGE_H.get(n.type or "")
+        if n.read or not max_h or not n.created_at:
+            continue
+        at = n.created_at if n.created_at.tzinfo else n.created_at.replace(tzinfo=timezone.utc)
+        if (now - at).total_seconds() > max_h * 3600:
+            continue
+        if n.type in ("price_dip", "price_rise"):
+            if rate_seen:
+                continue
+            rate_seen = True
+        out.append({"id": n.id, "title": n.title, "message": n.message, "type": n.type, "created_at": at.isoformat()})
+    out.sort(key=lambda x: x["type"] not in ("price_dip", "price_rise"))  # stable: keeps newest-first within each group
+    return out[:3]
+
+
 @api.get("/notifications")
 async def list_notifications(customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(Notification).where(Notification.customer_id == customer.id).order_by(desc(Notification.created_at)).limit(50)
     )
+    rows = result.scalars().all()
     notifs = [{"id": n.id, "title": n.title, "message": n.message, "type": n.type,
-               "read": n.read, "created_at": n.created_at.isoformat()} for n in result.scalars().all()]
-    return {"notifications": notifs, "unread_count": sum(1 for n in notifs if not n.get("read"))}
+               "read": n.read, "created_at": n.created_at.isoformat()} for n in rows]
+    return {"notifications": notifs, "unread_count": sum(1 for n in notifs if not n.get("read")),
+            "popup": _popup_pick(rows, await dip_cfg())}
 
 
 @api.post("/notifications/mark-read")
@@ -3813,7 +3866,9 @@ async def jeweller_login(body: JewellerLogin, request: Request, db: AsyncSession
     LOGIN_FAILS.pop(f"jeweller:{email}", None)
     if j.status != "active":
         raise HTTPException(403, "Account suspended")
-    return {"access_token": make_token(j.id, "jeweller", days=14), "jeweller": jeweller_dict(j)}
+    # gstin too: the panel shows a "GSTIN is mandatory" warning when it is missing from this answer
+    return {"access_token": make_token(j.id, "jeweller", days=14),
+            "jeweller": jeweller_dict(j) | {"gstin": (await _json_setting(f"inv:{j.id}")).get("gstin", "")}}
 
 
 @api.get("/jeweller/me")
@@ -5454,6 +5509,21 @@ def _storage_get(path):
     ext = full_path.suffix.lower().lstrip(".")
     ct = {"png": "image/png", "webp": "image/webp"}.get(ext, "image/jpeg")
     return full_path.read_bytes(), ct
+
+
+def _storage_del(path):
+    """Remove a stored file (local disk or S3). A file that is already gone is not an error."""
+    s3_bucket = (os.environ.get("AWS_S3_BUCKET") or "").strip()
+    try:
+        if s3_bucket:
+            import boto3
+            boto3.client("s3", region_name=os.environ.get("AWS_REGION", "ap-south-1")).delete_object(Bucket=s3_bucket, Key=path)
+            return
+        full_path = (UPLOADS_DIR / path).resolve()
+        if str(full_path).startswith(str(UPLOADS_DIR.resolve())) and full_path.is_file():
+            full_path.unlink()
+    except Exception as e:  # never block an account deletion on storage
+        logging.warning("Could not delete stored file %s: %s", path, e)
 
 
 async def audit(db, actor_type, actor, action, target="", detail=None, jeweller_id=None):
@@ -9071,10 +9141,20 @@ DIP_DEFAULT_CFG = {
     "gold_message": "24K Gold just dipped {pct}% (now ₹{rate}/g). Great time to buy the dip or start a Gold SIP!",
     "silver_title": "Silver Dip Alert — {pct}% Off 24h High!",
     "silver_message": "Silver 999 just dipped {pct}% (now ₹{rate}/g). Great time to buy silver or start a Silver SIP!",
+    # Sudden rise: the same idea the other way, measured from the 24-hour low. Shares the cooldown and the quiet hours.
+    "rise_enabled": True,
+    "gold_rise_thresholds": [1.0, 2.0, 3.0],
+    "silver_rise_thresholds": [2.0, 3.0, 5.0],
+    "gold_rise_title": "Gold Rate Up {pct}% — Now ₹{rate}/g",
+    "gold_rise_message": "24K Gold has jumped {pct}% from its 24h low (now ₹{rate}/g). Open the app to see the live rate.",
+    "silver_rise_title": "Silver Rate Up {pct}% — Now ₹{rate}/g",
+    "silver_rise_message": "Silver 999 has jumped {pct}% from its 24h low (now ₹{rate}/g). Open the app to see the live rate.",
+    # The app shows the newest unread rate alert / shop message as a pop-up when the customer opens it
+    "popup_enabled": True,
 }
 DIP_STATE = {
-    "gold": {"peak": 0.0, "peak_at": 0.0, "fired": {}},
-    "silver": {"peak": 0.0, "peak_at": 0.0, "fired": {}},
+    "gold": {"peak": 0.0, "peak_at": 0.0, "fired": {}, "low": 0.0, "low_at": 0.0, "fired_up": {}},
+    "silver": {"peak": 0.0, "peak_at": 0.0, "fired": {}, "low": 0.0, "low_at": 0.0, "fired_up": {}},
 }
 DIP_LAST_CHECK = {"gold": 0.0, "silver": 0.0}
 DIP_LOCK = asyncio.Lock()
@@ -9098,14 +9178,22 @@ def _dip_quiet_now(cfg: dict) -> bool:
     return qs <= h < qe if qs < qe else (h >= qs or h < qe)
 
 
+def _dip_track(st: dict, current_base: float, now_t: float):
+    """Keep the 24-hour high (dips are measured from it) and the 24-hour low (rises are measured from it)."""
+    if not st["peak"] or now_t - st["peak_at"] > 86400 or current_base > st["peak"]:
+        st["peak"] = float(current_base)
+        st["peak_at"] = now_t
+    if not st.get("low") or now_t - float(st.get("low_at") or 0.0) > 86400 or current_base < st["low"]:
+        st["low"] = float(current_base)
+        st["low_at"] = now_t
+
+
 def _schedule_dip_check(metal: str, current_base: float):
     if not current_base or current_base <= 0:
         return
     now_t = time.time()
     st = DIP_STATE[metal]
-    if not st["peak"] or now_t - st["peak_at"] > 86400 or current_base > st["peak"]:
-        st["peak"] = float(current_base)
-        st["peak_at"] = now_t
+    _dip_track(st, current_base, now_t)
     if now_t - DIP_LAST_CHECK[metal] < 30:
         return
     DIP_LAST_CHECK[metal] = now_t
@@ -9125,8 +9213,9 @@ async def _check_dip_safe(metal: str, current_base: float):
         logger.warning(f"Dip alert check error ({metal}): {type(e).__name__}: {str(e)[:160]}")
 
 
-async def _broadcast_dip_notification(db: AsyncSession, metal: str, pct: float, cfg: dict) -> int:
-    """Create in-app Bell notifications for all active customers of all active shops (push_worker delivers FCM push automatically)."""
+async def _broadcast_dip_notification(db: AsyncSession, metal: str, pct: float, cfg: dict, direction: str = "down") -> int:
+    """Create in-app Bell notifications for all active customers of all active shops (push_worker delivers FCM push automatically).
+    direction "down" = dip alert (type price_dip), "up" = sudden-rise alert (type price_rise)."""
     shops = (await db.execute(select(Jeweller.id).where(Jeweller.status == "active"))).scalars().all()
     if not shops:
         return 0
@@ -9135,8 +9224,10 @@ async def _broadcast_dip_notification(db: AsyncSession, metal: str, pct: float, 
     if not customers:
         return 0
     pct_str = f"{pct:g}"
-    title_tpl = cfg.get(f"{metal}_title") or DIP_DEFAULT_CFG[f"{metal}_title"]
-    msg_tpl = cfg.get(f"{metal}_message") or DIP_DEFAULT_CFG[f"{metal}_message"]
+    key = f"{metal}_rise" if direction == "up" else metal
+    ntype = "price_rise" if direction == "up" else "price_dip"
+    title_tpl = cfg.get(f"{key}_title") or DIP_DEFAULT_CFG[f"{key}_title"]
+    msg_tpl = cfg.get(f"{key}_message") or DIP_DEFAULT_CFG[f"{key}_message"]
     shop_rate_cache = {}
     count = 0
     for cid, jid in customers:
@@ -9152,55 +9243,73 @@ async def _broadcast_dip_notification(db: AsyncSession, metal: str, pct: float, 
             continue
         title = title_tpl.replace("{pct}", pct_str).replace("{rate}", rate_str)[:120]
         body = msg_tpl.replace("{pct}", pct_str).replace("{rate}", rate_str)[:500]
-        db.add(Notification(id=str(uuid.uuid4()), customer_id=cid, type="price_dip", title=title, message=body))
+        db.add(Notification(id=str(uuid.uuid4()), customer_id=cid, type=ntype, title=title, message=body))
         count += 1
     return count
 
 
-async def evaluate_dip_alerts(metal: str, current_base: float, force_pct: Optional[float] = None, db: Optional[AsyncSession] = None) -> dict:
-    """Track 24h peak for gold/silver; when price dips >= configured threshold (outside cooldown), notify all active customers."""
+async def evaluate_dip_alerts(metal: str, current_base: float, force_pct: Optional[float] = None, db: Optional[AsyncSession] = None,
+                              direction: str = "down") -> dict:
+    """Track the 24h high and low for gold/silver. When the price has dropped from the high, or jumped from the low, by a
+    configured threshold (outside cooldown and quiet hours), notify all active customers. force_pct sends one now
+    (Master's "send alert" buttons) in the given direction."""
     metal = "silver" if metal == "silver" else "gold"
     async with DIP_LOCK:
         cfg = await dip_cfg()
         now_t = time.time()
         st = DIP_STATE[metal]
-        if not st["peak"] or now_t - st["peak_at"] > 86400 or current_base > st["peak"]:
-            st["peak"] = float(current_base)
-            st["peak_at"] = now_t
+        _dip_track(st, current_base, now_t)
         peak = st["peak"] or current_base
+        low = st.get("low") or current_base
         drop_pct = round(((peak - current_base) / peak) * 100.0, 2) if peak > 0 and current_base < peak else 0.0
-        triggered_th = None
+        rise_pct = round(((current_base - low) / low) * 100.0, 2) if low > 0 and current_base > low else 0.0
+        books = {"down": st["fired"], "up": st.setdefault("fired_up", {})}
+        th_keys = {"down": f"{metal}_thresholds", "up": f"{metal}_rise_thresholds"}
+        hit = None  # (direction, threshold)
         if force_pct is not None:
-            triggered_th = float(force_pct)
-        elif cfg.get("enabled", True) and not _dip_quiet_now(cfg):
+            hit = ("up" if direction == "up" else "down", float(force_pct))
+        elif not _dip_quiet_now(cfg):
             cooldown = max(1, int(cfg.get("cooldown_hours") or 24)) * 3600
-            ths = sorted([float(x) for x in (cfg.get(f"{metal}_thresholds") or []) if float(x) > 0], reverse=True)
-            for th in ths:
-                last_at = float(st["fired"].get(str(th), 0.0))
-                if drop_pct >= th and (now_t - last_at) >= cooldown:
-                    triggered_th = th
-                    break
+            found = {}
+            for d, on, moved in (("down", cfg.get("enabled", True), drop_pct), ("up", cfg.get("rise_enabled", True), rise_pct)):
+                if not on:
+                    continue
+                for th in sorted([float(x) for x in (cfg.get(th_keys[d]) or []) if float(x) > 0], reverse=True):
+                    if moved >= th and (now_t - float(books[d].get(str(th), 0.0))) >= cooldown:
+                        found[d] = th
+                        break
+            if len(found) == 2:  # both true at once (a swing day, or the first check after the quiet hours): one alert, for the latest move
+                keep = "up" if float(st.get("low_at") or 0.0) > float(st.get("peak_at") or 0.0) else "down"
+                hit = (keep, found[keep])
+                other = "down" if keep == "up" else "up"
+                for th in (cfg.get(th_keys[other]) or []):  # and no opposite alert seconds later
+                    if float(th) <= found[other]:
+                        books[other][str(float(th))] = now_t
+            elif found:
+                hit = next(iter(found.items()))
         sent = 0
-        if triggered_th is not None:
+        if hit is not None:
+            d, triggered_th = hit
             if db is not None:
-                sent = await _broadcast_dip_notification(db, metal, triggered_th, cfg)
+                sent = await _broadcast_dip_notification(db, metal, triggered_th, cfg, d)
             else:
                 async with AsyncSessionLocal() as sdb:
-                    sent = await _broadcast_dip_notification(sdb, metal, triggered_th, cfg)
+                    sent = await _broadcast_dip_notification(sdb, metal, triggered_th, cfg, d)
                     await sdb.commit()
             if force_pct is None:
-                st["fired"][str(triggered_th)] = now_t
-                # Also suppress lower thresholds within same cooldown window so a sudden 10% drop doesn't double-alert 5% too
-                for th in (cfg.get(f"{metal}_thresholds") or []):
+                books[d][str(triggered_th)] = now_t
+                # Also suppress lower thresholds within same cooldown window so a sudden 10% move doesn't double-alert 5% too
+                for th in (cfg.get(th_keys[d]) or []):
                     if float(th) <= triggered_th:
-                        st["fired"][str(float(th))] = now_t
+                        books[d][str(float(th))] = now_t
             hist = await _json_setting("dip_history")
             items = hist.get("items", []) if isinstance(hist, dict) else []
-            items.insert(0, {"metal": metal, "pct": triggered_th, "drop_pct": drop_pct, "rate": r2(current_base),
-                             "peak": r2(peak), "recipients": sent, "manual": force_pct is not None, "at": now_iso()})
+            items.insert(0, {"metal": metal, "dir": d, "pct": triggered_th, "drop_pct": drop_pct if d == "down" else rise_pct, "rate": r2(current_base),
+                             "peak": r2(peak if d == "down" else low), "recipients": sent, "manual": force_pct is not None, "at": now_iso()})
             await _setting("dip_history", json.dumps({"items": items[:30]}))
         await _setting("dip_peaks", json.dumps(DIP_STATE))
-        return {"triggered": triggered_th is not None, "threshold": triggered_th, "drop_pct": drop_pct, "peak": r2(peak), "recipients": sent}
+        return {"triggered": hit is not None, "threshold": hit[1] if hit else None, "direction": hit[0] if hit else None, "drop_pct": drop_pct,
+                "rise_pct": rise_pct, "peak": r2(peak), "low": r2(low), "recipients": sent}
 
 
 class DipAlertCfgBody(BaseModel):
@@ -9214,11 +9323,20 @@ class DipAlertCfgBody(BaseModel):
     gold_message: str = Field(default=DIP_DEFAULT_CFG["gold_message"], max_length=500)
     silver_title: str = Field(default=DIP_DEFAULT_CFG["silver_title"], max_length=120)
     silver_message: str = Field(default=DIP_DEFAULT_CFG["silver_message"], max_length=500)
+    rise_enabled: bool = True
+    gold_rise_thresholds: List[float] = Field(default_factory=lambda: list(DIP_DEFAULT_CFG["gold_rise_thresholds"]))
+    silver_rise_thresholds: List[float] = Field(default_factory=lambda: list(DIP_DEFAULT_CFG["silver_rise_thresholds"]))
+    gold_rise_title: str = Field(default=DIP_DEFAULT_CFG["gold_rise_title"], max_length=120)
+    gold_rise_message: str = Field(default=DIP_DEFAULT_CFG["gold_rise_message"], max_length=500)
+    silver_rise_title: str = Field(default=DIP_DEFAULT_CFG["silver_rise_title"], max_length=120)
+    silver_rise_message: str = Field(default=DIP_DEFAULT_CFG["silver_rise_message"], max_length=500)
+    popup_enabled: bool = True
 
 
 class DipAlertTestBody(BaseModel):
     metal: str = Field("gold", pattern="^(gold|silver)$")
     pct: float = Field(5.0, gt=0, le=50)
+    direction: str = Field("down", pattern="^(down|up)$")
 
 
 @api.get("/master/v3/dip-alerts")
@@ -9230,9 +9348,11 @@ async def mp_dip_get(admin: MasterAdmin = Depends(get_master_admin)):
         st = DIP_STATE[metal]
         peak = st["peak"] or cur
         drop = round(((peak - cur) / peak) * 100.0, 2) if peak > 0 and cur < peak else 0.0
+        low = st.get("low") or cur
         status[metal] = {
             "current": r2(cur), "peak": r2(peak), "drop_pct": drop,
             "peak_at": datetime.fromtimestamp(st["peak_at"], tz=timezone.utc).isoformat() if st["peak_at"] else "",
+            "low": r2(low), "rise_pct": round(((cur - low) / low) * 100.0, 2) if low > 0 and cur > low else 0.0,
         }
     return {"config": cfg, "status": status, "history": (hist.get("items") if isinstance(hist, dict) else []) or []}
 
@@ -9242,11 +9362,17 @@ async def mp_dip_put(body: DipAlertCfgBody, admin: MasterAdmin = Depends(get_mas
     data = body.model_dump()
     data["gold_thresholds"] = sorted({round(float(x), 2) for x in data["gold_thresholds"] if 0.1 <= float(x) <= 50})
     data["silver_thresholds"] = sorted({round(float(x), 2) for x in data["silver_thresholds"] if 0.1 <= float(x) <= 50})
+    for k in ("gold_rise_thresholds", "silver_rise_thresholds"):
+        data[k] = sorted({round(float(x), 2) for x in data[k] if 0.1 <= float(x) <= 50})
+    if data["rise_enabled"] and not data["gold_rise_thresholds"] and not data["silver_rise_thresholds"]:
+        raise HTTPException(400, "Add at least one rise percentage threshold (between 0.1% and 50%), or switch rise alerts off")
     if not data["gold_thresholds"] and not data["silver_thresholds"]:
         raise HTTPException(400, "Add at least one dip percentage threshold (between 0.1% and 50%)")
     await _setting("dip_alerts", json.dumps(data))
     await audit(db, "master", admin, "dip_alerts.update", "Price-dip alerts",
-                {"enabled": data["enabled"], "gold": data["gold_thresholds"], "silver": data["silver_thresholds"], "cooldown_hours": data["cooldown_hours"]})
+                {"enabled": data["enabled"], "gold": data["gold_thresholds"], "silver": data["silver_thresholds"], "cooldown_hours": data["cooldown_hours"],
+                 "rise_enabled": data["rise_enabled"], "gold_rise": data["gold_rise_thresholds"], "silver_rise": data["silver_rise_thresholds"],
+                 "popup_enabled": data["popup_enabled"]})
     await db.commit()
     return {"ok": True, "config": data}
 
@@ -9254,8 +9380,9 @@ async def mp_dip_put(body: DipAlertCfgBody, admin: MasterAdmin = Depends(get_mas
 @api.post("/master/v3/dip-alerts/test")
 async def mp_dip_test(body: DipAlertTestBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     cur = SILVER_PRICE["base"] if body.metal == "silver" else PRICE["base"]
-    res = await evaluate_dip_alerts(body.metal, cur, force_pct=body.pct, db=db)
-    await audit(db, "master", admin, "dip_alerts.send", f"{body.metal.title()} {body.pct:g}% dip", {"recipients": res["recipients"]})
+    res = await evaluate_dip_alerts(body.metal, cur, force_pct=body.pct, db=db, direction=body.direction)
+    await audit(db, "master", admin, "dip_alerts.send", f"{body.metal.title()} {body.pct:g}% {'rise' if body.direction == 'up' else 'dip'}",
+                {"recipients": res["recipients"]})
     await db.commit()
     return {"ok": True, **res}
 

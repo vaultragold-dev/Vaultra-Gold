@@ -24,8 +24,8 @@ async function uploadImage(file, tokenKey, path) {
 }
 
 const DEFAULT_BANNERS = [
-  { id: 'd1', image_url: '/api/admin/assets/img-banner-1.jpg', eyebrow: 'LBMA CERTIFIED', title: '24K 99.9% Pure LBMA Certified Gold', subtitle: 'Start saving with just ₹10' },
-  { id: 'd2', image_url: '/api/admin/assets/img-banner-2.jpg', eyebrow: "INSURED BY BRINK'S", title: 'Doorstep Vault Delivery', subtitle: "Insured delivery of gold coins & bars by BRINK'S" },
+  { id: 'd1', image_url: '/api/admin/assets/img-banner-1.jpg', eyebrow: '24K 99.9% PURE', title: 'Buy 24K Gold at the Live Rate', subtitle: 'Save in gold, a little at a time' },
+  { id: 'd2', image_url: '/api/admin/assets/img-banner-2.jpg', eyebrow: 'COINS & JEWELLERY', title: 'Redeem at Our Store', subtitle: 'Turn your gold balance into coins or jewellery' },
 ];
 const LINKS = [['', 'Nothing (image only)'], ['buy', 'Buy gold'], ['sip', 'Start SIP'], ['jewellery', 'Jewellery catalogue'], ['refer', 'Refer & earn']];
 

@@ -27,15 +27,15 @@ export const BANNERS = [
   {
     id: "b1",
     image: "banner-1",
-    eyebrow: "LBMA CERTIFIED",
-    title: "24K 99.9% Pure LBMA Certified Gold",
-    subtitle: "Start saving with just ₹10",
+    eyebrow: "24K 99.9% PURE",
+    title: "Buy 24K Gold at the Live Rate",
+    subtitle: "Save in gold, a little at a time",
   },
   {
     id: "b2",
     image: "banner-2",
-    eyebrow: "INSURED BY BRINK'S",
-    title: "Doorstep Vault Delivery",
-    subtitle: "Insured delivery of gold coins & bars by BRINK'S",
+    eyebrow: "COINS & JEWELLERY",
+    title: "Redeem at Our Store",
+    subtitle: "Turn your gold balance into coins or jewellery",
   },
 ];
