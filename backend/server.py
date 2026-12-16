@@ -1958,14 +1958,50 @@ def _profile_name(c) -> str:
     return "" if n.lower().startswith("gold ") or n.lower() in ("gold", "gold user", "customer") else n
 
 
+# ─── KYC charges: what each shop pays Master per verification ─────────────
+# Master sets, per kind of check, what the KYC provider charges the platform ("cost") and what a shop is billed ("price"),
+# with optional per-shop prices. A check is billed once, when it succeeds in production mode; the price of that moment
+# is stored on the row, so later price changes never rewrite old bills. Charges are added to the shop's dues to Master.
+KYC_KINDS = ("pan", "digilocker", "bank")
+KYC_PRICING = {"cost": {k: 0.0 for k in KYC_KINDS}, "price": {k: 0.0 for k in KYC_KINDS}, "shops": {}}
+
+
+async def load_kyc_pricing():
+    d = await _json_setting("kyc_pricing")
+    for part in ("cost", "price"):
+        for k in KYC_KINDS:
+            try:
+                KYC_PRICING[part][k] = max(0.0, float((d.get(part) or {}).get(k, 0) or 0))
+            except (TypeError, ValueError):
+                pass
+    KYC_PRICING["shops"] = {j: {k: float(v) for k, v in (p or {}).items() if k in KYC_KINDS} for j, p in (d.get("shops") or {}).items()}
+
+
+def _kyc_price(jid: str, kind: str):
+    """(price billed to the shop, cost to the platform) for one successful check of this kind."""
+    shop = KYC_PRICING["shops"].get(jid) or {}
+    price = shop[kind] if kind in shop else KYC_PRICING["price"].get(kind, 0.0)
+    return r2(price), r2(KYC_PRICING["cost"].get(kind, 0.0))
+
+
+def _kyc_bill(chk):
+    if chk.mode == "production" and not (chk.charge or 0):
+        chk.charge, chk.cost = _kyc_price(chk.jeweller_id, chk.kind)
+
+
 async def _kyc_record(db, customer, kind, ref="", status="created", result=None, return_url=""):
     chk = KycCheck(id=str(uuid.uuid4()), customer_id=customer.id, jeweller_id=customer.jeweller_id, kind=kind,
-                   provider="cashfree", mode=KYC_CFG["mode"], ref=ref or "", status=status, result=result or {}, return_url=return_url or "", charge=0.0)
+                   provider="cashfree", mode=KYC_CFG["mode"], ref=ref or "", status=status, result=result or {}, return_url=return_url or "",
+                   charge=0.0, cost=0.0)
+    if status == "success":
+        _kyc_bill(chk)
     db.add(chk)
     return chk
 
 
 def _kyc_mark(chk, status, result=None):
+    if status == "success" and chk.status != "success":
+        _kyc_bill(chk)
     chk.status = status
     if result is not None:
         chk.result = result
@@ -2371,6 +2407,128 @@ async def mp_kyc_settings_test(admin: MasterAdmin = Depends(get_master_admin)):
         return {"ok": True, "message": f"Connected to Cashfree Secure ID ({KYC_CFG['mode']}) — keys accepted"}
     except ks.KycError as e:
         return {"ok": False, "message": e.admin}
+
+
+# ─── KYC billing (Master sets prices; each successful check is billed to its shop) ─────
+def _month_range(month: str = ""):
+    """'2026-12' -> (start, end) in UTC; empty = this month."""
+    try:
+        y, m = (int(x) for x in month.split("-")) if month else (now_utc().year, now_utc().month)
+        start = datetime(y, m, 1, tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Month must look like 2026-12")
+    end = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=timezone.utc)
+    return start, end
+
+
+async def _kyc_bill_rows(db, jid: Optional[str], start, end):
+    """Per shop: billed checks of each kind, amount billed, provider cost; plus failed attempts (not billed)."""
+    q = select(KycCheck.jeweller_id, KycCheck.kind, KycCheck.status, func.count(), func.coalesce(func.sum(KycCheck.charge), 0),
+               func.coalesce(func.sum(KycCheck.cost), 0)).where(
+        KycCheck.mode == "production", KycCheck.created_at >= start, KycCheck.created_at < end, KycCheck.status.in_(("success", "failed")))
+    if jid:
+        q = q.where(KycCheck.jeweller_id == jid)
+    shops = {}
+    for j, kind, status, n, charge, cost in (await db.execute(q.group_by(KycCheck.jeweller_id, KycCheck.kind, KycCheck.status))).all():
+        s = shops.setdefault(j, {"jeweller_id": j, "counts": {k: 0 for k in KYC_KINDS}, "failed": 0, "amount": 0.0, "cost": 0.0})
+        if status == "success":
+            s["counts"][kind] = s["counts"].get(kind, 0) + int(n)
+            s["amount"] = r2(s["amount"] + float(charge))
+            s["cost"] = r2(s["cost"] + float(cost))
+        else:
+            s["failed"] += int(n)
+    for s in shops.values():
+        s["checks"] = sum(s["counts"].values())
+        s["margin"] = r2(s["amount"] - s["cost"])
+    return shops
+
+
+async def _kyc_bill_list(db, jid: str, start, end):
+    rows = (await db.execute(select(KycCheck, Customer).join(Customer, Customer.id == KycCheck.customer_id).where(
+        KycCheck.jeweller_id == jid, KycCheck.mode == "production", KycCheck.status == "success",
+        KycCheck.created_at >= start, KycCheck.created_at < end).order_by(desc(KycCheck.created_at)).limit(1000))).all()
+    return [{"id": k.id, "kind": k.kind, "customer": _cname(c), "phone": c.phone, "wallet_id": c.wallet_id, "charge": r2(k.charge or 0),
+             "cost": r2(k.cost or 0), "created_at": k.created_at.isoformat() if k.created_at else ""} for k, c in rows]
+
+
+def _kyc_pricing_public():
+    return {"cost": dict(KYC_PRICING["cost"]), "price": dict(KYC_PRICING["price"]), "shops": {j: dict(p) for j, p in KYC_PRICING["shops"].items()}}
+
+
+@api.get("/master/v3/kyc-billing")
+async def mp_kyc_billing(month: str = "", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    start, end = _month_range(month)
+    rows = await _kyc_bill_rows(db, None, start, end)
+    shops = []
+    for j in (await db.execute(select(Jeweller).order_by(Jeweller.business_name))).scalars().all():
+        r = rows.get(j.id) or {"counts": {k: 0 for k in KYC_KINDS}, "failed": 0, "amount": 0.0, "cost": 0.0, "checks": 0, "margin": 0.0}
+        shops.append({**r, "jeweller_id": j.id, "shop": j.business_name, "status": j.status,
+                      "prices": {k: _kyc_price(j.id, k)[0] for k in KYC_KINDS}, "custom_price": j.id in KYC_PRICING["shops"]})
+    tot = {k: r2(sum(s[k] for s in shops)) for k in ("amount", "cost", "margin")}
+    tot |= {"checks": sum(s["checks"] for s in shops), "failed": sum(s["failed"] for s in shops)}
+    return {"month": start.strftime("%Y-%m"), "pricing": _kyc_pricing_public(), "mode": KYC_CFG["mode"], "shops": shops, "totals": tot}
+
+
+@api.get("/master/v3/kyc-billing/{jid}")
+async def mp_kyc_billing_shop(jid: str, month: str = "", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Shop not found")
+    start, end = _month_range(month)
+    return _shield(admin, {"month": start.strftime("%Y-%m"), "shop": j.business_name, "checks": await _kyc_bill_list(db, jid, start, end)})
+
+
+class KycPricingBody(BaseModel):
+    cost: dict = Field(default_factory=dict)    # {"pan": 1.5, ...} what the provider charges the platform
+    price: dict = Field(default_factory=dict)   # default price billed to shops
+    shops: dict = Field(default_factory=dict)   # {jeweller_id: {"pan": 4, ...}}; a missing kind uses the default price
+
+
+def _money_map(d, what: str) -> dict:
+    out = {}
+    for k, v in (d or {}).items():
+        if k not in KYC_KINDS or v in (None, ""):
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{what}: enter a number for {k}")
+        if not 0 <= f <= 10000:
+            raise HTTPException(400, f"{what}: {k} must be between ₹0 and ₹10,000")
+        out[k] = r2(f)
+    return out
+
+
+@api.put("/master/v3/kyc-pricing")
+async def mp_kyc_pricing(body: KycPricingBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    _owner_needed(admin, "change KYC prices")
+    ids = set((await db.execute(select(Jeweller.id))).scalars().all())
+    shops = {}
+    for jid, p in (body.shops or {}).items():
+        if jid not in ids:
+            raise HTTPException(400, "Unknown shop in the price list")
+        m = _money_map(p if isinstance(p, dict) else {}, "Shop price")
+        if m:
+            shops[jid] = m
+    rec = {"cost": {k: 0.0 for k in KYC_KINDS} | _money_map(body.cost, "Provider cost"),
+           "price": {k: 0.0 for k in KYC_KINDS} | _money_map(body.price, "Price to shops"), "shops": shops}
+    await _setting("kyc_pricing", json.dumps(rec))
+    await load_kyc_pricing()
+    await audit(db, "master", admin, "kyc.pricing", "KYC prices", {"price": rec["price"], "cost": rec["cost"], "shop_prices": len(shops)}, None)
+    await db.commit()
+    return _kyc_pricing_public()
+
+
+@api.get("/jeweller/v3/kyc-billing")
+async def jp_kyc_billing(month: str = "", jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    start, end = _month_range(month)
+    r = (await _kyc_bill_rows(db, jeweller.id, start, end)).get(jeweller.id) or {"counts": {k: 0 for k in KYC_KINDS}, "amount": 0.0, "checks": 0}
+    all_time = (await db.execute(select(func.count(), func.coalesce(func.sum(KycCheck.charge), 0)).where(
+        KycCheck.jeweller_id == jeweller.id, KycCheck.mode == "production", KycCheck.status == "success"))).one()
+    return {"month": start.strftime("%Y-%m"), "prices": {k: _kyc_price(jeweller.id, k)[0] for k in KYC_KINDS},
+            "counts": r["counts"], "checks": r["checks"], "amount": r["amount"],
+            "all_time": {"checks": int(all_time[0] or 0), "amount": r2(all_time[1] or 0)},
+            "list": await _kyc_bill_list(db, jeweller.id, start, end)}
 
 
 # ─── Vault ────────────────────────────────────────────────────────────────────
@@ -6859,18 +7017,25 @@ async def _dues(db, jid=None):
     if jid:
         pq = pq.where(ShopPayment.jeweller_id == jid)
     paid = {r[0]: r for r in (await db.execute(pq.group_by(ShopPayment.jeweller_id))).all()}
+    kq = select(KycCheck.jeweller_id, func.count(), func.coalesce(func.sum(KycCheck.charge), 0)).where(
+        KycCheck.status == "success", KycCheck.charge > 0)
+    if jid:
+        kq = kq.where(KycCheck.jeweller_id == jid)
+    kyc = {r[0]: r for r in (await db.execute(kq.group_by(KycCheck.jeweller_id))).all()}
     jq = select(Jeweller) if not jid else select(Jeweller).where(Jeweller.id == jid)
     out = []
     for j in (await db.execute(jq.order_by(Jeweller.business_name))).scalars().all():
         a = agg.get(j.id)
         collected, gst = (a[2], a[3]) if a else (0, 0)
         c = comm.get(j.id, 0)
-        due = r2(collected - c)
+        k = kyc.get(j.id)
+        kyc_amt = r2(k[2]) if k else 0.0
+        due = r2(collected - c + kyc_amt)
         p = paid.get(j.id)
         pd = r2(p[1]) if p else 0.0
         out.append({"id": j.id, "shop": j.business_name, "orders": a[1] if a else 0, "collected": r2(collected), "gst": r2(gst),
-                    "commission": r2(c), "metal_value": r2(collected - gst - c), "payable": due, "paid": pd,
-                    "remaining": r2(due - pd), "last_paid_on": p[2] if p else ""})
+                    "commission": r2(c), "metal_value": r2(collected - gst - c), "kyc_charges": kyc_amt, "kyc_checks": int(k[1]) if k else 0,
+                    "payable": due, "paid": pd, "remaining": r2(due - pd), "last_paid_on": p[2] if p else ""})
     return out
 
 
@@ -6880,7 +7045,11 @@ async def _dues_detail(db, jid):
         .order_by(desc(Transaction.created_at)).limit(500))).all()
     pays = (await db.execute(select(ShopPayment).where(ShopPayment.jeweller_id == jid).order_by(desc(ShopPayment.created_at)))).scalars().all()
     summary = (await _dues(db, jid))[0]
+    krows = (await db.execute(select(KycCheck, Customer).join(Customer, Customer.id == KycCheck.customer_id).where(
+        KycCheck.jeweller_id == jid, KycCheck.status == "success", KycCheck.charge > 0).order_by(desc(KycCheck.created_at)).limit(500))).all()
     return {"summary": summary,
+            "kyc": [{"id": k.id, "kind": k.kind, "customer": _cname(c), "phone": c.phone, "charge": r2(k.charge or 0),
+                     "created_at": k.created_at.isoformat() if k.created_at else ""} for k, c in krows],
             "transactions": [{"id": t.id, "invoice_no": t.invoice_no, "customer": _cname(c), "phone": c.phone, "wallet_id": c.wallet_id,
                               "type": t.type, "metal": _txn_metal(t), "grams": r4(t.grams or 0), "total": r2(t.total or 0), "gst": r2(t.gst or 0),
                               "commission": r2((t.extra or {}).get("commission") or 0),
@@ -6900,7 +7069,11 @@ class ShopPaymentIn(BaseModel):
 @api.get("/master/v3/dues")
 async def mp_dues(admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     out = await _dues(db)
-    return {"shops": out, "totals": {k: r2(sum(x[k] for x in out)) for k in ("collected", "gst", "commission", "payable", "paid", "remaining")}}
+    tot = {k: r2(sum(x[k] for x in out)) for k in ("collected", "gst", "commission", "kyc_charges", "payable", "paid")}
+    # an advance from one shop must not hide what another still owes
+    tot["remaining"] = r2(sum(max(0.0, x["remaining"]) for x in out))
+    tot["advance"] = r2(sum(max(0.0, -x["remaining"]) for x in out))
+    return {"shops": out, "totals": tot}
 
 
 @api.get("/master/v3/dues/{jid}")
@@ -9445,6 +9618,7 @@ async def startup():
         for j in (await db.execute(select(Jeweller))).scalars().all():
             cache_margins(j)
     await load_kyc_cfg()
+    await load_kyc_pricing()
     saved_ctl = await _setting("platform_controls")
     if saved_ctl:
         CONTROLS.update(json.loads(saved_ctl))

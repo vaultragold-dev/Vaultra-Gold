@@ -272,14 +272,23 @@ function customerDrawer(d, showShop) {
 /* ── dues: shop → Master (metal value + GST; shop keeps commission) ── */
 function duesSummary(x, narrow) {
   return `<div class="grid ${narrow ? 'g2' : 'g4'}">
-    ${kpi('Total payable to Master', inr0(x.payable), `${x.orders} orders · metal ${inr0(x.metal_value)} + GST ${inr0(x.gst)}`, 'wallet')}
+    ${kpi('Total payable to Master', inr0(x.payable), `${x.orders} orders · metal ${inr0(x.metal_value)} + GST ${inr0(x.gst)}${x.kyc_charges ? ` + KYC ${inr0(x.kyc_charges)} (${x.kyc_checks} checks)` : ''}`, 'wallet')}
     ${kpi('Paid so far', inr0(x.paid), x.last_paid_on ? 'last payment ' + esc(x.last_paid_on) : 'no payment yet', 'check', 'green')}
-    ${kpi('Remaining', `<span style="color:${x.remaining > 0 ? '#B42318' : 'inherit'}">${inr0(x.remaining)}</span>`, x.remaining > 0 ? 'still to pay' : 'all settled', 'invoice', x.remaining > 0 ? 'red' : 'green')}
+    ${x.remaining < 0 ? kpi('Advance balance', inr0(-x.remaining), 'paid in advance: new charges are taken from this', 'invoice', 'green')
+      : kpi('Remaining', `<span style="color:${x.remaining > 0 ? '#B42318' : 'inherit'}">${inr0(x.remaining)}</span>`, x.remaining > 0 ? 'still to pay' : 'all settled', 'invoice', x.remaining > 0 ? 'red' : 'green')}
     ${kpi('Shop commission (kept)', inr0(x.commission), `from ${inr0(x.collected)} collected`, 'commission', 'blue')}</div>`;
+}
+const KYC_KIND_NAME = { pan: 'PAN check', digilocker: 'Aadhaar (DigiLocker)', bank: 'Bank account check' };
+function duesKyc(k) {
+  if (!k || !k.length) return '';
+  const total = k.reduce((a, x) => a + x.charge, 0);
+  return `<div class="card section" data-testid="dues-kyc"><div class="card-h"><h3>KYC charges</h3><span style="font-size:12px;color:var(--mute)">${k.length} checks · ${inr(total)}</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Customer</th><th>Check</th><th class="r">Charge</th></tr></thead><tbody>
+    ${k.map((x) => `<tr><td>${dt(x.created_at)}</td><td>${esc(x.customer)}<div class="sub">${phoneFmt(x.phone)}</div></td><td>${KYC_KIND_NAME[x.kind] || esc(x.kind)}</td><td class="r num"><b>${inr(x.charge)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 function duesDetail(d, master) {
   const t = d.transactions, p = d.payments;
-  return `${duesSummary(d.summary, master)}
+  return `${duesSummary(d.summary, master)}${duesKyc(d.kyc)}
     <div class="card section"><div class="card-h"><h3>Payments ${master ? 'received from this shop' : 'made to Master'}</h3><span style="font-size:12px;color:var(--mute)">${p.length} ${p.length === 1 ? 'entry' : 'entries'}</span></div>
       <div class="table-wrap"><table><thead><tr><th>Date</th><th class="r">Amount</th><th>Reference / UTR</th><th>Note</th><th>Entered by</th>${master ? '<th></th>' : ''}</tr></thead><tbody>
       ${p.length ? p.map((x) => `<tr><td>${esc(x.paid_on)}</td><td class="r num"><b>${inr(x.amount)}</b></td><td><code>${esc(x.reference || '—')}</code></td><td>${esc(x.note || '')}</td><td>${esc(x.created_by)}</td>${master ? `<td class="r"><button class="btn sm danger" onclick="duesDelPay('${x.id}')">Remove</button></td>` : ''}</tr>`).join('') : emptyRow(master ? 6 : 5, 'No payments yet')}</tbody></table></div></div>

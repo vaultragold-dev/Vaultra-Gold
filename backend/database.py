@@ -31,6 +31,7 @@ async def init_db():
         # Lightweight additive migrations for columns added after first release
         for stmt in (
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS admin_domain VARCHAR(200) DEFAULT ''",
+            "ALTER TABLE kyc_checks ADD COLUMN IF NOT EXISTS cost DOUBLE PRECISION DEFAULT 0",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS gold_buy_markup_pct DOUBLE PRECISION DEFAULT 0",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS gold_sell_discount_pct DOUBLE PRECISION DEFAULT 3",
             "ALTER TABLE jewellers ADD COLUMN IF NOT EXISTS silver_buy_markup_pct DOUBLE PRECISION DEFAULT 0",

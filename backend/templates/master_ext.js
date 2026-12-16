@@ -123,11 +123,12 @@ async function mBill(id) { try { const b = await api(`/master/v3/orders/${id}/bi
 
 /* KYC */
 S.mk = 'pending';
-const loadMKyc = () => safe(async () => { const [k, s] = await Promise.all([api('/master/v3/kyc?status=' + S.mk), api('/master/v3/kyc-settings').catch(() => null)]); S.mkyc = k; S.kycSet = s; }, 'kyc');
+S.kbMonth = '';
+const loadMKyc = () => safe(async () => { const [k, s, b] = await Promise.all([api('/master/v3/kyc?status=' + S.mk), api('/master/v3/kyc-settings').catch(() => null), api('/master/v3/kyc-billing?month=' + encodeURIComponent(S.kbMonth)).catch(() => null)]); S.mkyc = k; S.kycSet = s; S.kbill = b; }, 'kyc');
 function vMKyc() {
   const head = ph('KYC', 'Identity checks across all shops.', `<div class="seg">${[['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All']].map(([k, l]) => `<button class="${S.mk === k ? 'on' : ''}" onclick="S.mk='${k}';loadMKyc()">${l}</button>`).join('')}</div>`);
   const k = S.mkyc; if (!k) return head + loading;
-  return head + kycSettingsCard() + `<div class="card"><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Shop</th><th>PAN</th><th>Instant checks</th><th>Photo</th><th>Status</th><th></th></tr></thead><tbody>
+  return head + kycSettingsCard() + kycBillingCard() + `<div class="card"><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Shop</th><th>PAN</th><th>Instant checks</th><th>Photo</th><th>Status</th><th></th></tr></thead><tbody>
     ${k.length ? k.map((c) => `<tr><td><b>${esc(c.name)}</b><div class="sub">${phoneFmt(c.phone)}</div></td><td>${esc(c.shop)}</td><td><code>${esc((c.kyc || {}).pan || '—')}</code></td><td>${kycAutoBadges(c.kyc || {})}</td><td>${(c.kyc || {}).photo_id ? '<span class="badge green plain">Added</span>' : '<span class="badge plain">None</span>'}</td><td>${statusBadge(c.kyc_status)}</td>
       <td class="r" style="white-space:nowrap"><button class="btn sm" onclick="mKycView('${c.id}')">${icon('eye')} Full details</button> ${c.kyc_status === 'pending' ? `<button class="btn sm danger" onclick="mKyc('${c.id}',false)">Reject</button> <button class="btn sm primary" onclick="mKyc('${c.id}',true)">Approve</button>` : ''}</td></tr>`).join('') : emptyRow(7, 'Nothing here')}</tbody></table></div></div>`;
 }
@@ -152,9 +153,64 @@ function kycSettingsCard() {
     <div class="ctl-row"><div><b>Require Aadhaar (DigiLocker) before redemption</b><div class="sub">Turn on once DigiLocker is live</div></div>${sw2('ks_req_ad', c.require_aadhaar_redeem)}</div>
     <div class="ctl-row"><div><b>Require verified bank account before redemption</b><div class="sub">Turn on once Reverse Penny Drop is live</div></div>${sw2('ks_req_bank', c.require_bank_redeem)}</div>
     <div class="sub" style="margin-top:8px">Webhook URL for Cashfree → Developers → Webhooks: <code>${location.origin}/api/kyc/cashfree/webhook</code></div>
-    ${(s.usage || []).length ? `<div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>Shop (this month)</th><th class="r">PAN</th><th class="r">Aadhaar</th><th class="r">Bank</th></tr></thead><tbody>
-      ${s.usage.map((u) => `<tr><td><b>${esc(u.shop)}</b></td><td class="r num">${u.pan}</td><td class="r num">${u.digilocker}</td><td class="r num">${u.bank}</td></tr>`).join('')}</tbody></table></div>` : '<div class="sub" style="margin-top:10px">No instant KYC checks yet this month.</div>'}
   </div>`;
+}
+const KYC_KIND = { pan: 'PAN check', digilocker: 'Aadhaar (DigiLocker)', bank: 'Bank account check' };
+const KYC_KINDS = ['pan', 'digilocker', 'bank'];
+function kycBillingCard() {
+  const b = S.kbill; if (!b) return '';
+  const pr = b.pricing, t = b.totals;
+  const money = (id, v) => `<input class="input num" id="${id}" type="number" min="0" max="10000" step="0.5" value="${esc(v ?? 0)}" style="max-width:130px">`;
+  return `<div class="card pad section" data-testid="kyc-billing"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <h3 class="card-t" style="margin:0">KYC charges &amp; monthly billing ${b.mode === 'production' ? '' : '<span class="badge amber">Sandbox: nothing is billed</span>'}</h3>
+      <div style="display:flex;gap:8px;align-items:center"><label class="sub">Month</label><input class="input" type="month" id="kb_month" value="${esc(b.month)}" onchange="S.kbMonth=this.value;loadMKyc()" style="max-width:170px"></div></div>
+    <div class="sub" style="margin:6px 0 12px">Every KYC check that <b>succeeds in LIVE mode</b> is billed to the customer's shop at the shop's price and added to that shop's <b>Shop Dues</b> automatically. Failed and test checks are not billed. A new price applies only to checks after it is saved.</div>
+    <div class="table-wrap"><table><thead><tr><th>Check</th><th>Cashfree charges us (₹ per check)</th><th>We charge shops (₹ per check)</th><th class="r">Our profit per check</th></tr></thead><tbody>
+      ${KYC_KINDS.map((k) => `<tr><td><b>${KYC_KIND[k]}</b></td><td>${money('kp_cost_' + k, pr.cost[k])}</td><td>${money('kp_price_' + k, pr.price[k])}</td><td class="r num">${inr((pr.price[k] || 0) - (pr.cost[k] || 0))}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="btn primary" id="kp-save" onclick="kycPriceSave()">Save KYC prices</button></div>
+    <div class="grid g4" style="margin-top:14px">${kpi('Billed to shops', inr(t.amount), `${t.checks} successful checks in ${esc(b.month)}`, 'invoice')}${kpi('Cashfree cost', inr(t.cost), 'as per the cost you entered', 'wallet', 'red')}${kpi('Our KYC profit', inr(t.margin), 'billed − cost', 'check', 'green')}${kpi('Failed attempts', String(t.failed), 'not billed to shops (Cashfree may still charge)', 'shield', 'amber')}</div>
+    <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Shop</th><th class="r">PAN</th><th class="r">Aadhaar</th><th class="r">Bank</th><th class="r">Failed</th><th class="r">Billed</th><th class="r">Cost</th><th class="r">Profit</th><th>Shop's price (PAN / Aadhaar / Bank)</th><th></th></tr></thead><tbody>
+      ${b.shops.map((x) => `<tr><td><b>${esc(x.shop)}</b>${x.status !== 'active' ? ' <span class="badge plain">' + esc(x.status) + '</span>' : ''}</td><td class="r num">${x.counts.pan}</td><td class="r num">${x.counts.digilocker}</td><td class="r num">${x.counts.bank}</td><td class="r num">${x.failed}</td>
+        <td class="r num"><b>${inr(x.amount)}</b></td><td class="r num">${inr(x.cost)}</td><td class="r num">${inr(x.margin)}</td>
+        <td>${KYC_KINDS.map((k) => inr(x.prices[k])).join(' / ')} ${x.custom_price ? '<span class="badge blue plain">Own price</span>' : '<span class="sub">default</span>'}</td>
+        <td class="r" style="white-space:nowrap"><button class="btn sm" onclick="kycShopPrice('${x.jeweller_id}')" data-kyc-price="${x.jeweller_id}">Set price</button> <button class="btn sm" onclick="kycShopBill('${x.jeweller_id}')" data-kyc-bill="${x.jeweller_id}" ${x.checks ? '' : 'disabled'}>${icon('eye')} Customers</button></td></tr>`).join('') || emptyRow(10, 'No shops yet')}
+    </tbody></table></div></div>`;
+}
+function kycPriceBody(shops) {
+  const n = (id) => { const v = $('#' + id); return v ? Number(v.value || 0) : 0; };
+  const pr = S.kbill.pricing;
+  return { cost: Object.fromEntries(KYC_KINDS.map((k) => [k, $('#kp_cost_' + k) ? n('kp_cost_' + k) : pr.cost[k]])),
+    price: Object.fromEntries(KYC_KINDS.map((k) => [k, $('#kp_price_' + k) ? n('kp_price_' + k) : pr.price[k]])), shops: shops || pr.shops };
+}
+async function kycPriceSave() {
+  const body = kycPriceBody();
+  if ([...Object.values(body.cost), ...Object.values(body.price)].some((v) => !(v >= 0))) return toast('Prices cannot be negative', true);
+  const b = $('#kp-save'); if (b) b.disabled = true;
+  try { await api('/master/v3/kyc-pricing', { method: 'PUT', body }); toast('KYC prices saved'); loadMKyc(); } catch (e) { toast(e.message, true); if (b) b.disabled = false; }
+}
+function kycShopPrice(jid) {
+  const x = S.kbill.shops.find((s) => s.jeweller_id === jid); const own = S.kbill.pricing.shops[jid] || {};
+  openModal(`<div class="modal-h"><div><h3>KYC price for ${esc(x.shop)}</h3><p>Leave a box empty to use the default price.</p></div><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-b" data-testid="kyc-shop-price"><div class="grid g3">${KYC_KINDS.map((k) => `<div class="field"><label>${KYC_KIND[k]} (₹)</label><input class="input num" id="ksp_${k}" type="number" min="0" max="10000" step="0.5" value="${own[k] ?? ''}" placeholder="default ${esc(S.kbill.pricing.price[k])}"></div>`).join('')}</div></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="ksp-save" onclick="kycShopPriceSave('${jid}')">Save price</button></div>`);
+}
+async function kycShopPriceSave(jid) {
+  const own = {}; KYC_KINDS.forEach((k) => { const v = $('#ksp_' + k).value.trim(); if (v !== '') own[k] = Number(v); });
+  if (Object.values(own).some((v) => !(v >= 0))) return toast('Prices cannot be negative', true);
+  const shops = { ...S.kbill.pricing.shops }; if (Object.keys(own).length) shops[jid] = own; else delete shops[jid];
+  $('#ksp-save').disabled = true;
+  try { await api('/master/v3/kyc-pricing', { method: 'PUT', body: { cost: S.kbill.pricing.cost, price: S.kbill.pricing.price, shops } }); closeModal(); toast('Shop price saved'); loadMKyc(); } catch (e) { toast(e.message, true); $('#ksp-save').disabled = false; }
+}
+async function kycShopBill(jid) {
+  openDrawer('<div class="drawer-b"><div class="skeleton"></div></div>');
+  try {
+    const d = await api(`/master/v3/kyc-billing/${jid}?month=${encodeURIComponent(S.kbill.month)}`);
+    const total = d.checks.reduce((a, x) => a + x.charge, 0);
+    openDrawer(`<div class="drawer-h"><div style="flex:1"><h3 style="font-size:18px">${esc(d.shop)} · KYC ${esc(d.month)}</h3><div style="font-size:13px;color:var(--mute)">${d.checks.length} checks · billed ${inr(total)}</div></div><button class="btn ghost sm" onclick="closeDrawer()">×</button></div>
+      <div class="drawer-b" data-testid="kyc-bill-drawer"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Customer</th><th>Check</th><th class="r">Billed</th><th class="r">Cost</th></tr></thead><tbody>
+      ${d.checks.map((x) => `<tr><td>${dt(x.created_at)}</td><td>${esc(x.customer)}<div class="sub">${phoneFmt(x.phone)}</div></td><td>${KYC_KIND[x.kind] || esc(x.kind)}</td><td class="r num"><b>${inr(x.charge)}</b></td><td class="r num">${inr(x.cost)}</td></tr>`).join('') || emptyRow(5, 'No billed checks')}</tbody></table></div></div>`);
+  } catch (e) { closeDrawer(); toast(e.message, true); }
 }
 async function kycSave(removeKey) {
   const v = (id) => ($('#' + id)?.value || '').trim(); const on = (id) => !!$('#' + id)?.checked;
@@ -362,12 +418,12 @@ async function mt5Positions() { try { const p = await api('/master/v3/mt5-positi
 /* Shop dues (what each shop owes Master) */
 const loadDues = () => safe(async () => { S.dues = await api('/master/v3/dues'); }, 'dues');
 function vDues() {
-  const head = ph('Shop Dues', 'Each shop pays Master the metal value + GST of every customer purchase and keeps its commission. Record payments here — the balance updates on the shop panel too.');
+  const head = ph('Shop Dues', 'Each shop pays Master the metal value + GST of every customer purchase (keeping its commission), plus its KYC charges. Record payments here, also advance payments: the balance updates on the shop panel too.');
   const d = S.dues; if (!d) return head + loading; const t = d.totals;
-  return head + `<div class="grid g4">${kpi('Total payable by shops', inr0(t.payable), `collected ${inr0(t.collected)} − commission ${inr0(t.commission)}`, 'wallet')}${kpi('Received', inr0(t.paid), 'all payments entered', 'check', 'green')}${kpi('Remaining to receive', inr0(t.remaining), 'across all shops', 'invoice', t.remaining > 0 ? 'red' : 'green')}${kpi('GST inside dues', inr0(t.gst), 'payable by Master', 'commission', 'blue')}</div>
-    <div class="card section"><div class="table-wrap"><table><thead><tr><th>Shop</th><th class="r">Orders</th><th class="r">Collected</th><th class="r">Commission</th><th class="r">Payable</th><th class="r">Paid</th><th class="r">Remaining</th><th>Last paid</th><th></th></tr></thead><tbody>
-    ${d.shops.map((x) => `<tr class="click" onclick="openDues('${x.id}')" data-dues="${x.id}"><td><b>${esc(x.shop)}</b></td><td class="r num">${x.orders}</td><td class="r num">${inr0(x.collected)}</td><td class="r num">${inr0(x.commission)}</td><td class="r num">${inr0(x.payable)}</td><td class="r num">${inr0(x.paid)}</td>
-      <td class="r num"><b style="color:${x.remaining > 0 ? '#B42318' : 'inherit'}">${inr0(x.remaining)}</b></td><td>${esc(x.last_paid_on || '—')}</td><td class="r" onclick="event.stopPropagation()"><button class="btn sm primary" onclick="duesPayForm('${x.id}')" data-dues-pay="${x.id}">+ Record payment</button></td></tr>`).join('')}</tbody></table></div></div>`;
+  return head + `<div class="grid g4">${kpi('Total payable by shops', inr0(t.payable), `collected ${inr0(t.collected)} − commission ${inr0(t.commission)} + KYC ${inr0(t.kyc_charges || 0)}`, 'wallet')}${kpi('Received', inr0(t.paid), 'all payments entered', 'check', 'green')}${kpi('Remaining to receive', inr0(t.remaining), t.advance > 0 ? `shops also hold ${inr0(t.advance)} in advance` : 'across all shops', 'invoice', t.remaining > 0 ? 'red' : 'green')}${kpi('GST inside dues', inr0(t.gst), 'payable by Master', 'commission', 'blue')}</div>
+    <div class="card section"><div class="table-wrap"><table><thead><tr><th>Shop</th><th class="r">Orders</th><th class="r">Collected</th><th class="r">Commission</th><th class="r">KYC charges</th><th class="r">Payable</th><th class="r">Paid</th><th class="r">Remaining</th><th>Last paid</th><th></th></tr></thead><tbody>
+    ${d.shops.map((x) => `<tr class="click" onclick="openDues('${x.id}')" data-dues="${x.id}"><td><b>${esc(x.shop)}</b></td><td class="r num">${x.orders}</td><td class="r num">${inr0(x.collected)}</td><td class="r num">${inr0(x.commission)}</td><td class="r num">${inr0(x.kyc_charges || 0)}</td><td class="r num">${inr0(x.payable)}</td><td class="r num">${inr0(x.paid)}</td>
+      <td class="r num">${x.remaining < 0 ? `<b style="color:#067647">${inr0(-x.remaining)}</b><div class="sub">advance</div>` : `<b style="color:${x.remaining > 0 ? '#B42318' : 'inherit'}">${inr0(x.remaining)}</b>`}</td><td>${esc(x.last_paid_on || '—')}</td><td class="r" onclick="event.stopPropagation()"><button class="btn sm primary" onclick="duesPayForm('${x.id}')" data-dues-pay="${x.id}">+ Record payment</button></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 async function openDues(jid) {
   openDrawer('<div class="drawer-b"><div class="skeleton"></div></div>');
@@ -392,7 +448,7 @@ async function duesPay(jid) {
   $('#dp-save').disabled = true;
   try {
     const r = await api(`/master/v3/dues/${jid}/payments`, { method: 'POST', body: { amount, paid_on: $('#dpd').value, reference: $('#dpr').value, note: $('#dpn').value } });
-    closeModal(); toast(`Saved. Remaining ${inr(r.remaining)}`); await loadDues(); if (S.duesOpen === jid) openDues(jid);
+    closeModal(); toast(r.remaining < 0 ? `Saved. Advance balance ${inr(-r.remaining)}` : `Saved. Remaining ${inr(r.remaining)}`); await loadDues(); if (S.duesOpen === jid) openDues(jid);
   } catch (e) { toast(e.message, true); $('#dp-save').disabled = false; }
 }
 async function duesDelPay(pid) { if (!confirm('Remove this payment entry?')) return; try { await api('/master/v3/dues/payments/' + pid, { method: 'DELETE' }); toast('Payment removed'); await loadDues(); if (S.duesOpen) openDues(S.duesOpen); } catch (e) { toast(e.message, true); } }
