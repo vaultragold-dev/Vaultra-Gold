@@ -1034,8 +1034,15 @@ def customer_dict(c: Customer):
         "mpin_reset_at": c.mpin_reset_at.isoformat() if getattr(c, "mpin_reset_at", None) else None,
         **_mpin_state(c),
         "photo_url": ((c.profile or {}) if isinstance(getattr(c, "profile", None), dict) else {}).get("photo_url", ""),
+        "email_verified": _email_verified(c),
         "created_at": c.created_at.isoformat() if c.created_at else "",
     }
+
+
+def _email_verified(c) -> bool:
+    """The e-mail counts as verified only while it is the exact address the customer confirmed with a code."""
+    p = c.profile if isinstance(getattr(c, "profile", None), dict) else {}
+    return bool(c.email) and (p.get("email_verified") or "").lower() == (c.email or "").lower()
 
 
 def jeweller_dict(j: Jeweller):
@@ -9927,6 +9934,71 @@ class ProfileBody(BaseModel):
     bank_branch: Optional[str] = Field(default=None, max_length=100)
     bank_account: Optional[str] = Field(default=None, max_length=20)
     bank_ifsc: Optional[str] = Field(default=None, max_length=11)
+
+
+# ─── E-mail verification: a 6-digit code to the customer's address, from the shop's mailbox (else the platform's) ───
+class EmailCodeBody(BaseModel):
+    email: str = Field(min_length=5, max_length=200)
+
+
+class EmailVerifyBody(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+@api.post("/me/email/send-code")
+async def me_email_send(body: EmailCodeBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    email = clean_email(body.email, required=True)
+    if _email_verified(customer) and email.lower() == customer.email.lower():
+        return {"ok": True, "already": True, "email": email}
+    if not (_rate_ok("emailv", customer.id, 3, 600) and _rate_ok("emailv-day", customer.id, 10, 86400)):
+        raise HTTPException(429, "Too many codes requested. Please wait a few minutes and try again.")
+    j = await db.get(Jeweller, customer.jeweller_id)
+    cfg, shop = await _mail_cfg(customer.jeweller_id), (j.business_name if j else "Your store")
+    if not cfg:
+        cfg = await _mail_cfg("master")
+    if not cfg:
+        raise HTTPException(503, "E-mail verification is not available right now. Please try again later.")
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    send_cfg = {**cfg, "from_name": cfg.get("from_name") or shop}
+    who = html_escape(customer.first_name or "there")
+    subj = f"{code} is your e-mail verification code · {shop}"
+    txt = (f"Hello {customer.first_name or 'there'},\n\nYour code to verify this e-mail address in the {shop} app is: {code}\n\n"
+           f"It expires in 10 minutes. If you did not ask for this, you can ignore this e-mail.")
+    htm = (f"<div style='font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e6e0d2;border-radius:12px'>"
+           f"<h2 style='margin:0 0 8px;color:#111318'>Verify your e-mail</h2>"
+           f"<p style='color:#4b5563;font-size:14px;line-height:1.5'>Hello {who}, enter this code in the <b>{html_escape(shop)}</b> app:</p>"
+           f"<div style='margin:18px 0;padding:14px 18px;background:#faf7ef;border:1px solid #e2cf98;border-radius:10px;font-size:30px;"
+           f"font-weight:700;letter-spacing:8px;text-align:center;color:#111318'>{code}</div>"
+           f"<p style='color:#6b7280;font-size:12px'>The code expires in 10 minutes. If you didn't ask for it, ignore this e-mail.</p></div>")
+    try:
+        await asyncio.to_thread(inv.send_mail, send_cfg, email, subj, txt, htm, (), ALLOW_LOCAL_SMTP)
+    except inv.MailError as e:
+        logger.warning("E-mail verification send failed for %s: %s", customer.id, e)
+        raise HTTPException(502, "Could not send the code to this e-mail. Check the address and try again.")
+    await _put_json(db, f"emailv:{customer.id}", {"email": email, "digest": otp_digest(code), "expires_at": int(time.time()) + 600, "attempts": 0})
+    await db.commit()
+    return {"ok": True, "email": email, "expires_in": 600}
+
+
+@api.post("/me/email/verify")
+async def me_email_verify(body: EmailVerifyBody, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    key = f"emailv:{customer.id}"
+    rec = await _locked_json(db, key)  # row lock: parallel guesses share one attempt count
+    if not rec or int(rec.get("expires_at") or 0) <= int(time.time()) or int(rec.get("attempts") or 0) >= 5:
+        raise HTTPException(400, "This code has expired. Please ask for a new one.")
+    if not hmac.compare_digest(str(rec.get("digest", "")), otp_digest(body.code)):
+        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+        await _put_json(db, key, rec)
+        await db.commit()
+        left = max(0, 5 - rec["attempts"])
+        raise HTTPException(400, f"Incorrect code. {left} attempt{'s' if left != 1 else ''} left" if left else "Incorrect code. Please ask for a new one.")
+    customer.email = rec["email"]
+    customer.profile = {**(customer.profile if isinstance(customer.profile, dict) else {}), "email_verified": rec["email"]}
+    await db.execute(text("DELETE FROM app_settings WHERE key = :k"), {"k": key})
+    await audit(db, "customer", customer, "email.verified", rec["email"], {}, customer.jeweller_id)
+    await db.commit()
+    await db.refresh(customer)
+    return customer_dict(customer)
 
 
 def profile_public(c: Customer) -> dict:

@@ -8,6 +8,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { AppOpenPopup } from "@/src/components/AppOpenPopup";
+import { EmailPrompt } from "@/src/components/EmailPrompt";
 import { BrandSplash } from "@/src/components/BrandSplash";
 import { ErrorBoundary } from "@/src/components/error-boundary";
 import { ToastProvider } from "@/src/components/Toast";
@@ -38,6 +39,7 @@ function ThemedStack() {
         <Stack.Screen name="cart" />
         <Stack.Screen name="store-locator" />
         <Stack.Screen name="security" />
+        <Stack.Screen name="verify-email" />
         <Stack.Screen name="redeem-pass" />
         <Stack.Screen name="checkout" options={{ presentation: "modal" }} />
         <Stack.Screen name="tools/ring-sizer" options={{ gestureEnabled: false }} />
@@ -81,6 +83,7 @@ export default function RootLayout() {
                       <AppLockProvider>
                         <ThemedStack />
                         <AppOpenPopup />
+                        <EmailPrompt />
                       </AppLockProvider>
                       <SplashGate />
                     </View>

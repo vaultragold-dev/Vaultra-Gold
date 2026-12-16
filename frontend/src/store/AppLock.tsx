@@ -24,6 +24,7 @@ import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, lightOr, radius, themed } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 import { useNoScreenshot } from "@/src/noScreenshot";
+import { BiometricOffer, bioLabel, type BioKind } from "@/src/components/BiometricOffer";
 
 const PIN_KEY = "vdg_mpin";
 const BIO_KEY = "vdg_mpin_bio";
@@ -59,10 +60,20 @@ async function biometricAvailable() {
   }
 }
 
-async function biometricPrompt(): Promise<boolean> {
+async function biometricKind(): Promise<BioKind> {
+  try {
+    const types: number[] = (await LocalAuth?.supportedAuthenticationTypesAsync?.()) || [];
+    const face = types.includes(2), finger = types.includes(1);
+    return face && finger ? "both" : face ? "face" : "fingerprint";
+  } catch {
+    return "fingerprint";
+  }
+}
+
+async function biometricPrompt(message?: string): Promise<boolean> {
   try {
     if (!LocalAuth) return false;
-    const r = await LocalAuth.authenticateAsync({ promptMessage: t("unlock_title"), cancelLabel: "Use MPIN", disableDeviceFallback: true });
+    const r = await LocalAuth.authenticateAsync({ promptMessage: message || t("unlock_title"), cancelLabel: "Use MPIN", disableDeviceFallback: true });
     return !!r?.success;
   } catch {
     return false;
@@ -74,7 +85,9 @@ type LockCtx = {
   hasPin: boolean;
   bioEnabled: boolean;
   bioSupported: boolean;
-  setBioEnabled: (v: boolean) => Promise<void>;
+  setBioEnabled: (v: boolean) => Promise<boolean>;
+  /** False while the MPIN pad or the biometric offer covers the app (pop-ups wait for this). */
+  ready: boolean;
   startChangePin: () => void;
   /**
    * Shows the MPIN pad and calls run(pin) with what the customer typed; the server checks it. A wrong MPIN keeps the
@@ -85,7 +98,7 @@ type LockCtx = {
 };
 
 const Ctx = createContext<LockCtx>({
-  hasPin: false, bioEnabled: false, bioSupported: false, setBioEnabled: async () => {}, startChangePin: () => {}, withMpin: async () => null,
+  hasPin: false, bioEnabled: false, bioSupported: false, setBioEnabled: async () => false, startChangePin: () => {}, withMpin: async () => null, ready: true,
 });
 export const useAppLock = () => useContext(Ctx);
 
@@ -113,6 +126,9 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   const [changing, setChanging] = useState(false);
   const [askText, setAskText] = useState<AskText>({});
   const [notice, setNotice] = useState("");
+  const [offer, setOffer] = useState(false);
+  const [offerBusy, setOfferBusy] = useState(false);
+  const [bioType, setBioType] = useState<BioKind>("fingerprint");
   const unlockedRef = useRef(false);
   const bgAt = useRef<number | null>(null);
   const prevToken = useRef<string | null>(null);
@@ -144,6 +160,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
       setPin(p ? String(p) : null);
       setBio(!!b && sup);
       setBioSupported(sup);
+      if (sup) setBioType(await biometricKind());
       setLoaded(true);
     })();
   }, [booting]);
@@ -250,12 +267,25 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
 
   const setBioEnabled = useCallback(async (v: boolean) => {
     if (v) {
-      const ok = await biometricPrompt();
-      if (!ok) return;
+      const ok = await biometricPrompt(`Confirm to turn on ${bioLabel(bioType)}`);
+      if (!ok) return false;
     }
     await storage.setItem(BIO_KEY, v);
     setBio(v);
-  }, []);
+    return true;
+  }, [bioType]);
+
+  /** After an MPIN is set or entered: offer Face ID / fingerprint once per account on this phone. */
+  const offerKey = `vdg_bio_offered:${user?.id || ""}`;
+  const maybeOfferBio = useCallback(async () => {
+    if (!bioSupported || bioEnabled || !user?.id) return;
+    if (await storage.getItem(offerKey, false)) return;
+    setTimeout(() => setOffer(true), 350);
+  }, [bioSupported, bioEnabled, user?.id, offerKey]);
+  const closeOffer = useCallback(async () => {
+    await storage.setItem(offerKey, true);
+    setOffer(false);
+  }, [offerKey]);
 
   const startChangePin = useCallback(() => {
     oldPin.current = "";
@@ -326,7 +356,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         const r = await api<MpinState>("/me/mpin/verify", { method: "POST", body: { pin: value } });
         await saveLocal(value, r);
         onUnlocked();
-        if (bioSupported) setTimeout(() => { setBioEnabled(true); }, 400);
+        maybeOfferBio();
       } catch (e: any) {
         fail(e?.message || t("wrong_mpin")); // the server counts wrong tries and locks the MPIN
       }
@@ -375,10 +405,8 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
       } else if (wasChanging) {
         toast("success", t("mpin_set_done"));
       }
-      // Offer biometric right after creating the MPIN
-      if (!wasChanging && bioSupported && !bioEnabled) {
-        setTimeout(() => { setBioEnabled(true); }, 400);
-      }
+      // Offer Face ID / fingerprint right after creating the MPIN (a screen with Enable / Skip, not a sudden system prompt)
+      if (!wasChanging) maybeOfferBio();
     } else if (mode === "ask") {
       const a = askRef.current;
       if (!a) return setMode("none");
@@ -404,7 +432,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
     : mode === "old" ? t("enter_current_mpin") : mode === "confirm" ? t("confirm_mpin") : changing || forgotRef.current ? t("new_mpin") : t("set_mpin");
 
   return (
-    <Ctx.Provider value={{ hasPin: !!pin, bioEnabled, bioSupported, setBioEnabled, startChangePin, withMpin }}>
+    <Ctx.Provider value={{ hasPin: !!pin, bioEnabled, bioSupported, setBioEnabled, startChangePin, withMpin, ready: mode === "none" && !offer }}>
       <View style={{ flex: 1 }}>{children}</View>
       {mode !== "none" && token ? (
         <LockScreen
@@ -423,6 +451,23 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
           onForgot={mode === "unlock" || mode === "server" ? onForgot : undefined}
           onCancel={mode === "ask" || changing ? onCancel : undefined}
           onTooManyTries={relogin}
+        />
+      ) : null}
+      {offer && mode === "none" && token ? (
+        <BiometricOffer
+          kind={bioType}
+          busy={offerBusy}
+          onEnable={async () => {
+            setOfferBusy(true);
+            const ok = await setBioEnabled(true);
+            setOfferBusy(false);
+            if (ok) {
+              haptic.success();
+              toast("success", `${bioLabel(bioType)} is on`, "Use it to open the app next time");
+              closeOffer();
+            }
+          }}
+          onSkip={closeOffer}
         />
       ) : null}
     </Ctx.Provider>

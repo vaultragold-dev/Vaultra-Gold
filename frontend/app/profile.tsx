@@ -468,6 +468,13 @@ export default function Profile() {
           <View style={styles.formCard}>
             <Field label="Full name*" value={name} onChangeText={setName} error={errors.name} placeholder="First name Last name" testID="profile-name-input" />
             <Field label="Email*" value={email} onChangeText={(t) => setEmail(t.trim())} keyboardType="email-address" autoCapitalize="none" error={errors.email} placeholder="you@example.com" testID="profile-email-input" />
+            {user?.email_verified && email.trim().toLowerCase() === (user.email || "").toLowerCase() ? (
+              <Text style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.success, marginTop: -6, marginBottom: 10 }} testID="profile-email-verified">✓ E-mail verified</Text>
+            ) : (
+              <Pressable onPress={() => router.push("/verify-email" as any)} hitSlop={8} style={{ marginTop: -6, marginBottom: 10 }} testID="profile-email-verify">
+                <Text style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.warning }}>Not verified · <Text style={{ color: colors.brandDeep, textDecorationLine: "underline" }}>Verify now</Text></Text>
+              </Pressable>
+            )}
             <Field label="Country*" value="India" editable={false} />
             <Field label="Mobile Number*" value={phone} editable={false} prefix="+91" />
             <Field label="Address*" value={address} onChangeText={setAddress} autoCapitalize="sentences" placeholder="House no, street, area" testID="profile-address-input" />
