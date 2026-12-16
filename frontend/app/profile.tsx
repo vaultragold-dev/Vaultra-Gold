@@ -274,10 +274,6 @@ export default function Profile() {
     if (name.trim().length < 2) e.name = "Enter your full name";
     if (email.trim() && !isValidEmail(email.trim())) e.email = "Enter a valid email address";
     if (pincode && !/^\d{6}$/.test(pincode)) e.pincode = "Pincode must be 6 digits";
-    if (panNo && !PAN_RE.test(panNo)) e.pan = "PAN format: ABCDE1234F";
-    if (bankAcc && !/^\d{9,18}$/.test(bankAcc)) e.bankAcc = "Account number must be 9–18 digits";
-    if (bankAcc !== bankAcc2) e.bankAcc2 = "Account numbers do not match";
-    if (ifsc && !IFSC_RE.test(ifsc)) e.ifsc = "IFSC format: ABCD0123456";
     setErrors(e);
     return e;
   };
@@ -301,11 +297,7 @@ export default function Profile() {
           state: stateName,
           pincode,
           country: "India",
-          pan_number: panNo,
-          bank_name: bankName.trim(),
-          bank_branch: bankBranch.trim(),
-          bank_account: bankAcc,
-          bank_ifsc: ifsc,
+          // PAN and bank account are verified in "KYC Verification" below, not typed here
         },
       });
       applyProfile(r);
@@ -488,38 +480,6 @@ export default function Profile() {
               </View>
             </View>
             <StatePicker value={stateName} onChange={setStateName} testID="profile-state-picker" />
-
-            <View style={[styles.twoCol, { alignItems: "flex-end", marginTop: 6 }]}>
-              <View style={{ flex: 1 }}>
-                <Field label="PAN number" value={panNo} onChangeText={(t) => setPanNo(t.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10))} autoCapitalize="characters" maxLength={10} error={errors.pan} placeholder="ABCDE1234F" testID="profile-pan-input" />
-              </View>
-              <UploadTile title="Click to upload PAN card" done={hasPan} busy={uploading === "pan"} onPress={() => chooseSource("pan")} testID="profile-pan-upload" />
-            </View>
-
-            <View style={styles.bankHead}>
-              <Landmark size={18} color={colors.goldBright} />
-              <Text style={styles.sectionTitle}>Bank Details</Text>
-            </View>
-            <Field label="Bank Name" value={bankName} onChangeText={setBankName} placeholder="e.g. State Bank of India" testID="profile-bank-name" />
-            <Field label="Branch Name" value={bankBranch} onChangeText={setBankBranch} placeholder="Branch" testID="profile-bank-branch" />
-            <Field label="Bank Account Number" value={bankAcc} onChangeText={(t) => setBankAcc(t.replace(/\D/g, "").slice(0, 18))} keyboardType="number-pad" maxLength={18} error={errors.bankAcc} testID="profile-bank-account" />
-            <Field
-              label="Re-enter Bank Account Number"
-              value={bankAcc2}
-              onChangeText={(t) => setBankAcc2(t.replace(/\D/g, "").slice(0, 18))}
-              keyboardType="number-pad"
-              maxLength={18}
-              error={errors.bankAcc2 || (bankAcc2.length >= bankAcc.length && bankAcc2 && bankAcc2 !== bankAcc ? "Account numbers do not match" : undefined)}
-              testID="profile-bank-account2"
-            />
-            <Field label="IFSC Code" value={ifsc} onChangeText={(t) => setIfsc(t.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 11))} autoCapitalize="characters" maxLength={11} error={errors.ifsc || (ifsc.length === 11 && !IFSC_RE.test(ifsc) ? "IFSC format: ABCD0123456" : undefined)} placeholder="ABCD0123456" testID="profile-bank-ifsc" />
-            <View style={[styles.twoCol, { alignItems: "center", marginTop: 10 }]}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.chequeLabel}>Cancelled Cheque</Text>
-                <Text style={styles.chequeSub}>Clear photo showing your name, account no. & IFSC</Text>
-              </View>
-              <UploadTile title="Click to upload image" done={hasCheque} busy={uploading === "cheque"} onPress={() => chooseSource("cheque")} testID="profile-cheque-upload" />
-            </View>
 
             <Button title="Update" size="lg" loading={saving} disabled={saving} onPress={save} style={{ marginTop: 22, alignSelf: "center", minWidth: 200, paddingHorizontal: 40 }} testID="profile-update-button" />
           </View>
