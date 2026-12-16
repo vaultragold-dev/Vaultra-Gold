@@ -66,11 +66,11 @@ def run(scenario):
     asyncio.run(go())
 
 
-MASTER = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", days=1)}
+MASTER = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
 
 
 def shop_hdr(jid):
-    return {"Authorization": "Bearer " + server.make_token(jid, "jeweller", days=1)}
+    return {"Authorization": "Bearer " + server.make_token(jid, "jeweller", {"pv": server._pw_stamp("x")}, days=1)}
 
 
 async def save_old_platform_account():

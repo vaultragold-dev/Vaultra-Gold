@@ -220,4 +220,6 @@ def name_match(a: str, b: str) -> float:
     for x in ta - tb:
         if len(x) == 1 and any(y.startswith(x) for y in tb - ta):
             common += 0.5
-    return min(1.0, common / min(len(ta), len(tb)))
+    # SECURITY: divide by the LONGER name, so a one-word profile name ("Kumar") can't fully match
+    # someone else's PAN ("Rajesh Kumar" -> 0.5, below the 0.6 needed for auto-approval).
+    return min(1.0, common / max(len(ta), len(tb)))

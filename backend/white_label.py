@@ -9,7 +9,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 FONT_DIR = Path(__file__).resolve().parent / "fonts"  # GNU FreeSans: has ₹ and → glyphs (Inter does not)
 
@@ -507,6 +507,64 @@ def make_icon(name, p, logo=None, transparent=False):
             out = io.BytesIO()
             img.save(out, "PNG")
             return out.getvalue()
+
+
+NOTIF_ICON = 96  # Android small notification icon (xxxhdpi 24dp); the build scales it for every screen density
+
+
+def make_notification_icon(name, logo=None) -> bytes:
+    """Android notification (status bar) icon: Android paints it in ONE colour, so it must be a white shape on a
+    transparent background. Made from the shop's logo: the logo's own outline when it has a transparent background,
+    otherwise every part of it that differs from its background colour. Falls back to the shop's initials when the
+    logo gives no clear shape (a photo or a solid block), so the icon is never a plain square."""
+    s = NOTIF_ICON
+    mask = None
+    if logo:
+        lg = logo.convert("RGBA")
+        lg.thumbnail((512, 512), Image.Resampling.LANCZOS)
+        if _is_transparent(logo):
+            mask = lg.split()[3].point(lambda a: 255 if a >= 110 else 0)
+        else:
+            rgb = lg.convert("RGB")
+            w, h = rgb.size
+            # background = the colours at the corners and edge middles (handles gradient backgrounds)
+            bgs = {rgb.getpixel(pt) for pt in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2))}
+            px = rgb.load()
+            mask = Image.new("L", (w, h), 0)
+            mp = mask.load()
+            for y in range(h):
+                for x in range(w):
+                    r, g, b = px[x, y]
+                    if min(abs(r - c[0]) + abs(g - c[1]) + abs(b - c[2]) for c in bgs) > 90:
+                        mp[x, y] = 255
+            # drop hairline decorations (thin swirls) that would only add noise at icon size
+            mask = mask.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
+        box = mask.getbbox()
+        if box:
+            mask = mask.crop(box)
+            filled = sum(mask.histogram()[128:]) / float(mask.width * mask.height)
+            # a clear emblem covers part of its box; a photo or a solid block covers almost all of it
+            if not (0.05 <= filled <= 0.85) or min(mask.size) < 8:
+                mask = None
+        else:
+            mask = None
+    if mask is None:
+        first = (re.split(r"\s+", (name or "").strip()) or [""])[0]
+        txt = first.upper() if 2 <= len(first) <= 5 and first.isalnum() else _initials(name)[:2]
+        f = _font(64 if len(txt) <= 2 else 44)
+        mask = Image.new("L", (s * 2, s * 2), 0)
+        d = ImageDraw.Draw(mask)
+        w = d.textlength(txt, font=f)
+        d.text(((s * 2 - w) / 2, s / 2), txt, font=f, fill=255)
+        mask = mask.crop(mask.getbbox() or (0, 0, s, s))
+    inner = int(s * 0.84)  # Android's safe area: a little padding around the shape
+    mask.thumbnail((inner, inner), Image.Resampling.LANCZOS)
+    out_img = Image.new("RGBA", (s, s), (255, 255, 255, 0))
+    white = Image.new("RGBA", mask.size, (255, 255, 255, 255))
+    out_img.paste(white, ((s - mask.width) // 2, (s - mask.height) // 2), mask)
+    out = io.BytesIO()
+    out_img.save(out, "PNG")
+    return out.getvalue()
 
 
 def make_icon_512(name, p, logo=None):
@@ -1137,6 +1195,7 @@ def build_app_kit(j, api_base, rates, logo_bytes=None, splash_bytes=None):
         z.writestr("config.json", json.dumps(cfg, indent=2, ensure_ascii=False))
         z.writestr("assets/icon.png", make_icon(name, p, logo))
         z.writestr("assets/adaptive-icon.png", make_icon(name, p, logo, transparent=True))
+        z.writestr("assets/notification-icon.png", make_notification_icon(name, logo))
         z.writestr("assets/splash.png", splash_data)
         if logo:
             z.writestr("assets/logo-original.png", _img_to_png_bytes(logo))

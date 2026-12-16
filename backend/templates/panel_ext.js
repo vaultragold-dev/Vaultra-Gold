@@ -795,7 +795,7 @@ async function savePassword(path) {
   if (nw !== $('#pw_new2').value) return toast('The two new passwords do not match', true);
   if (nw.length < 10) return toast('Use at least 10 characters', true);
   const b = $('#pw_save'); b.disabled = true;
-  try { await api(path, { method: 'POST', body: { current: cur, new: nw } }); closeModal(); toast('Password changed'); } catch (e) { toast(e.message, true); b.disabled = false; }
+  try { const r = await api(path, { method: 'POST', body: { current: cur, new: nw } }); if (r && r.access_token) tokSet(path.startsWith('/master') ? 'master_token' : 'jeweller_token', r.access_token); closeModal(); toast('Password changed. Other devices are signed out.'); } catch (e) { toast(e.message, true); b.disabled = false; }
 }
 
 // ─── Redeem pass: the customer shows a one-time QR / code from the app; scan or type it, check, hand over ───

@@ -38,6 +38,7 @@ from models import (  # noqa: E402
 NEEDLES = ("Zubeida", "Quartzwala", "9812345678", "zubeida.q@privmail.test", "VDGZQ00001", "ZQREF00001", "ZQXPK1234Z",
            "Yohan", "Xylophonewala", "9823456789", "VDGYX00002", "YXREF00002", "pay_ZQsecret", "locker 44")
 OWNER_PW = "Owner#Pass2026x"
+OWNER_HASH = bcrypt.hashpw(OWNER_PW.encode(), bcrypt.gensalt()).decode()
 NOW = datetime.now(timezone.utc)
 
 
@@ -45,7 +46,7 @@ async def seed(S):
     async with S() as db:
         db.add(Jeweller(id="j1", business_name="Shop One", owner_name="Owner One", phone="9000000010", email="j1@example.com",
                         password_hash=bcrypt.hashpw(b"ShopPass#2026x", bcrypt.gensalt()).decode(), min_redemption_grams=1.0, status="active"))
-        db.add(MasterAdmin(id="a1", username="boss", name="Boss", role="owner", password_hash=bcrypt.hashpw(OWNER_PW.encode(), bcrypt.gensalt()).decode()))
+        db.add(MasterAdmin(id="a1", username="boss", name="Boss", role="owner", password_hash=OWNER_HASH))
         db.add(MasterAdmin(id="a2", username="helper", name="Helper", role="no_customers", password_hash="x"))
         db.add(Customer(id="c1", jeweller_id="j1", phone="9812345678", first_name="Zubeida", last_name="Quartzwala", email="zubeida.q@privmail.test",
                         wallet_id="VDGZQ00001", referral_code="ZQREF00001", gold_grams=10.0, silver_grams=50.0, invested=60000.0,
@@ -82,8 +83,8 @@ async def seed(S):
 class Web:
     def __init__(self, client, S):
         self.c, self.S = client, S
-        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", days=1)}
-        self.helper = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", days=1)}
+        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp(OWNER_HASH)}, days=1)}
+        self.helper = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
 
     async def get(self, path, who):
         return await self.c.get("/api" + path, headers=who)
@@ -294,6 +295,9 @@ def test_main_admin_creates_the_login_and_it_signs_in_restricted():
         # new password by the main admin, then removal signs the login out at once
         assert (await w.post(f"/master/admins/{made['id']}/password", me, {"new_password": "Other#Secret2026"})).status_code == 403
         assert (await w.post(f"/master/admins/{made['id']}/password", w.owner, {"new_password": "Other#Secret2026"})).status_code == 200
+        # a new password ends the old sign-in of that login
+        assert (await w.get("/master/me", me)).status_code == 401
+        me = {"Authorization": "Bearer " + (await w.c.post("/api/master/login", json={"username": "support1", "password": "Other#Secret2026"})).json()["access_token"]}
         assert (await w.c.post("/api/master/login", json={"username": "support1", "password": "Desk#Secret2026"})).status_code == 401
         assert (await w.c.post("/api/master/login", json={"username": "support1", "password": "Other#Secret2026"})).status_code == 200
         assert (await w.c.delete("/api/master/admins/a1", headers=w.owner)).status_code == 400   # not yourself

@@ -132,7 +132,11 @@ module.exports = ({ config }) => {
         backgroundColor: iconBg,
       },
     },
-    plugins: push || pushIos ? [...plugins, ["expo-notifications", { color: (t.theme && t.theme.primaryColor) || "#D4AF37" }]] : plugins,
+    // Android paints the status-bar notification icon in one colour, so it must be a white shape on transparent:
+    // the cloud build makes notification-icon.png from the shop's logo (white_label.make_notification_icon).
+    plugins: push || pushIos
+      ? [...plugins, ["expo-notifications", { icon: asset("notification-icon.png", "./assets/images/notification-icon.png"), color: (t.theme && t.theme.primaryColor) || "#D4AF37" }]]
+      : plugins,
     extra: { ...common.extra, tenant: { tenantId: t.tenantId, appName: t.appName, versionCode, push, pushIos } },
   });
 };

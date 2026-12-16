@@ -13,6 +13,7 @@ import { dateTime, grams, inr, TENANT_NAME } from "@/src/format";
 import { cancelPass, getPass, newPassCode, passStore, type RedeemPass } from "@/src/redeemPass";
 import { useApp } from "@/src/store/AppContext";
 import { useAppLock } from "@/src/store/AppLock";
+import { useNoScreenshot } from "@/src/noScreenshot";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
 const POLL_MS = 4000;
@@ -23,6 +24,7 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, 
  * MPIN. The vault is debited only when the store confirms: this screen notices that within a few seconds.
  */
 export default function RedeemPassScreen() {
+  useNoScreenshot("redeem-pass"); // the live QR is as good as the gold: nobody may screenshot or screen-share it
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();

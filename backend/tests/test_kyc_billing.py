@@ -24,12 +24,12 @@ import server  # noqa: E402
 from database import Base, get_db  # noqa: E402
 from models import Customer, Jeweller, KycCheck, MasterAdmin  # noqa: E402
 
-M = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", days=1)}
-VIEWER = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", days=1)}
+M = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
+VIEWER = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
 
 
 def shop(jid):
-    return {"Authorization": "Bearer " + server.make_token(jid, "jeweller", days=1)}
+    return {"Authorization": "Bearer " + server.make_token(jid, "jeweller", {"pv": server._pw_stamp("x")}, days=1)}
 
 
 def run(scenario):

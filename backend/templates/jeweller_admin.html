@@ -797,7 +797,7 @@ function fmtShopAuditDetail(d) {
 function vShopAudit() {
   const f = S.audf || (S.audf = { q: '', action: 'all' });
   const head = `<div class="page-head"><div><h2>Audit Log</h2><p>Every change made in your shop panel — with IP address and desktop/device details.</p></div>
-    <div class="toolbar"><button class="btn sm" onclick="loadShopAudit()">↻ Refresh</button><button class="btn sm danger" id="shop-audit-clear" onclick="clearShopAudit()">Clear Audit Log</button></div></div>`;
+    <div class="toolbar"><button class="btn sm" onclick="loadShopAudit()">↻ Refresh</button></div></div>`;
   if (!S.audit) return head + loading;
   const actions = [...new Set(S.audit.map((a) => a.action).filter(Boolean))].sort();
   const q = (f.q || '').trim().toLowerCase();

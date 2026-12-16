@@ -90,6 +90,16 @@ def env_store(monkeypatch):
         return True, ""
 
     monkeypatch.setattr(server, "_setting", fake_setting)
+
+    async def fake_locked(db, key):
+        v = store.get(key)
+        return json.loads(v) if v else {}
+
+    async def fake_put(db, key, value):
+        store[key] = json.dumps(value)
+
+    monkeypatch.setattr(server, "_locked_json", fake_locked)
+    monkeypatch.setattr(server, "_put_json", fake_put)
     monkeypatch.setattr(server, "_json_setting", fake_json_setting)
     monkeypatch.setattr(inv, "check_smtp_target", lambda host, port, allow_local=False: None)
     monkeypatch.setattr(inv, "send_mail", fake_send_mail)
@@ -179,7 +189,7 @@ def test_forgot_and_reset_password_via_master_email(env_store, monkeypatch):
     with pytest.raises(HTTPException) as exc_bad:
         asyncio.run(server.jeweller_reset_password(
             server.JewellerResetBody(reset_id=forgot_res["reset_id"], code="000000" if code != "000000" else "111111", new_password="NewStrong#Password99"),
-            db,
+            _fake_req(), db,
         ))
     assert exc_bad.value.status_code == 401
     assert "attempts left" in exc_bad.value.detail
@@ -188,14 +198,14 @@ def test_forgot_and_reset_password_via_master_email(env_store, monkeypatch):
     with pytest.raises(HTTPException) as exc_weak:
         asyncio.run(server.jeweller_reset_password(
             server.JewellerResetBody(reset_id=forgot_res["reset_id"], code=code, new_password="onlylettersnodigit"),
-            db,
+            _fake_req(), db,
         ))
     assert exc_weak.value.status_code == 400
 
     # Valid code resets password and clears brute-force lockout
     rst_res = asyncio.run(server.jeweller_reset_password(
         server.JewellerResetBody(reset_id=forgot_res["reset_id"], code=code, new_password="BrandNew#Gold2026"),
-        db,
+        _fake_req(), db,
     ))
     assert rst_res == {"ok": True, "email": j.email}
     assert bcrypt.checkpw(b"BrandNew#Gold2026", j.password_hash.encode())
@@ -205,7 +215,7 @@ def test_forgot_and_reset_password_via_master_email(env_store, monkeypatch):
     with pytest.raises(HTTPException) as exc_replay:
         asyncio.run(server.jeweller_reset_password(
             server.JewellerResetBody(reset_id=forgot_res["reset_id"], code=code, new_password="Another#Gold2026"),
-            db,
+            _fake_req(), db,
         ))
     assert exc_replay.value.status_code == 401
 
@@ -235,7 +245,7 @@ def test_forgot_password_falls_back_to_mobile_otp_for_username_only_shop(env_sto
     # Can complete reset using WhatsApp OTP
     done = asyncio.run(server.jeweller_reset_password(
         server.JewellerResetBody(reset_id=res["reset_id"], code=sent_otps[0]["code"], new_password="Mvza#Strong2026"),
-        db,
+        _fake_req(), db,
     ))
     assert done == {"ok": True, "email": "admin"}
     assert bcrypt.checkpw(b"Mvza#Strong2026", j.password_hash.encode())
