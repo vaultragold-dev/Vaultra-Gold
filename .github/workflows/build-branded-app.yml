@@ -210,7 +210,7 @@ jobs:
                   dest.write_bytes(out.getvalue())
 
           with zipfile.ZipFile(io.BytesIO(kit_bytes)) as zf:
-              for name in ("icon.png", "adaptive-icon.png", "splash.png"):
+              for name in ("icon.png", "adaptive-icon.png", "splash.png", "notification-icon.png"):
                   _write_png(assets_dir / name, zf.read(f"assets/{name}"))
               # The in-app brand splash shows this same image right after the native splash (seamless, same size)
               _write_png(Path("frontend/assets/images/splash-image.png"), zf.read("assets/splash.png"))
