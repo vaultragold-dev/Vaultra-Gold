@@ -3,7 +3,7 @@
  * Enable Now asks the phone's own biometric prompt (Face ID on iPhone, fingerprint or face unlock on Android) and only
  * turns it on when that succeeds. The MPIN always stays as the fallback, and it is still needed for redemptions.
  */
-import { Fingerprint, Lock, ScanFace, ShieldCheck } from "lucide-react-native";
+import { Fingerprint, Lock, ScanFace, ShieldCheck, Smartphone } from "lucide-react-native";
 import React, { useEffect } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import Animated, { Easing, FadeIn, FadeInDown, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from "react-native-reanimated";
@@ -13,9 +13,11 @@ import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { Button } from "@/src/components/ui";
 import { colors, fonts, themed } from "@/src/theme";
 
-export type BioKind = "face" | "fingerprint" | "both";
+/** "lock" = no face / fingerprint set up, the phone's own PIN, pattern or passcode unlocks the app. */
+export type BioKind = "face" | "fingerprint" | "both" | "lock" | "none";
 
 export function bioLabel(kind: BioKind) {
+  if (kind === "lock" || kind === "none") return Platform.OS === "ios" ? "iPhone Passcode" : "Phone Lock";
   if (kind === "face") return Platform.OS === "ios" ? "Face ID" : "Face Unlock";
   if (kind === "fingerprint") return Platform.OS === "ios" ? "Touch ID" : "Fingerprint";
   return Platform.OS === "ios" ? "Face ID" : "Fingerprint or Face";
@@ -28,8 +30,9 @@ export function BiometricOffer({ kind, busy, onEnable, onSkip }: { kind: BioKind
     pulse.value = withRepeat(withSequence(withTiming(1, { duration: 1400, easing: Easing.inOut(Easing.quad) }), withTiming(0, { duration: 1400, easing: Easing.inOut(Easing.quad) })), -1);
   }, [pulse]);
   const ring = useAnimatedStyle(() => ({ transform: [{ scale: 1 + pulse.value * 0.08 }], opacity: 0.55 - pulse.value * 0.3 }));
-  const MainIcon = kind === "face" || (kind === "both" && Platform.OS === "ios") ? ScanFace : Fingerprint;
+  const MainIcon = kind === "lock" ? Smartphone : kind === "face" || (kind === "both" && Platform.OS === "ios") ? ScanFace : Fingerprint;
   const label = bioLabel(kind);
+  const how = kind === "lock" ? "your phone's PIN, pattern or passcode" : label.toLowerCase().startsWith("face") ? "a glance" : "a touch";
 
   return (
     <Animated.View entering={FadeIn.duration(220)} exiting={FadeOut.duration(160)} style={[StyleSheet.absoluteFill, styles.root]} testID="bio-offer">
@@ -52,11 +55,10 @@ export function BiometricOffer({ kind, busy, onEnable, onSkip }: { kind: BioKind
             Unlock with {label}
           </Animated.Text>
           <Animated.Text entering={FadeInDown.delay(140).duration(320)} style={[styles.sub, { color: colors.muted }]}>
-            Open your gold vault in a second with {label.toLowerCase().startsWith("face") ? "a glance" : "a touch"}. Your MPIN stays as a backup and is
-            still needed to redeem gold.
+            Open your gold vault in a second with {how}. Your MPIN stays as a backup and is still needed to redeem gold.
           </Animated.Text>
           <Animated.View entering={FadeInDown.delay(200).duration(320)} style={[styles.points, { borderColor: colors.border }]}>
-            <Point text={`Your ${label} never leaves this phone`} />
+            <Point text={kind === "lock" ? "Uses the screen lock already on this phone" : `Your ${label} never leaves this phone`} />
             <Point text="You can turn it off anytime in Security" />
           </Animated.View>
         </View>

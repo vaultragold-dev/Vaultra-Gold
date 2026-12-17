@@ -1,9 +1,11 @@
-import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react-native";
-import React from "react";
-import { Pressable, Switch, Text, View } from "react-native";
+import { useFocusEffect } from "expo-router";
+import { Fingerprint, KeyRound, ScanFace, ShieldCheck, Smartphone } from "lucide-react-native";
+import React, { useCallback } from "react";
+import { Linking, Platform, Pressable, Switch, Text, View } from "react-native";
 
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { ScreenHeader } from "@/src/components/Header";
+import { bioLabel } from "@/src/components/BiometricOffer";
 import { Card } from "@/src/components/ui";
 import { haptic } from "@/src/components/tools/haptics";
 import { t } from "@/src/i18n";
@@ -11,7 +13,14 @@ import { useAppLock } from "@/src/store/AppLock";
 import { colors, fonts, themed } from "@/src/theme";
 
 export default function Security() {
-  const { hasPin, bioEnabled, bioSupported, setBioEnabled, startChangePin } = useAppLock();
+  const { hasPin, bioEnabled, bioSupported, setBioEnabled, bioType, refreshBio, startChangePin } = useAppLock();
+  // Check again each time this screen opens (the customer may have just set up a screen lock in Settings)
+  useFocusEffect(useCallback(() => { refreshBio(); }, [refreshBio]));
+  const BioIcon = bioType === "lock" ? Smartphone : bioType === "face" || (bioType === "both" && Platform.OS === "ios") ? ScanFace : Fingerprint;
+  const openSettings = () => {
+    if (Platform.OS === "android") Linking.sendIntent("android.settings.SECURITY_SETTINGS").catch(() => Linking.openSettings());
+    else Linking.openURL("App-Prefs:root").catch(() => Linking.openSettings());
+  };
   return (
     <View style={styles.root} testID="security-screen">
       <GlassBackdrop />
@@ -31,10 +40,19 @@ export default function Security() {
             <Text style={[styles.title, { flex: 1 }]}>{hasPin ? t("change_mpin") : t("set_mpin")}</Text>
           </Pressable>
           <View style={[styles.row, styles.divider]}>
-            <View style={styles.icon}><Fingerprint size={20} color={colors.brandDeep} /></View>
+            <View style={styles.icon}><BioIcon size={20} color={colors.brandDeep} /></View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>{t("enable_biometric")}</Text>
-              <Text style={styles.sub}>{bioSupported ? "Uses the fingerprint / face unlock set up on this phone" : "Not available on this device"}</Text>
+              <Text style={styles.title}>{bioSupported ? `Unlock with ${bioLabel(bioType)}` : t("enable_biometric")}</Text>
+              <Text style={styles.sub}>
+                {!bioSupported ? "Set a fingerprint, face or screen lock on this phone first"
+                  : bioType === "lock" ? "Uses this phone's PIN, pattern or passcode"
+                  : "Uses the face / fingerprint set up on this phone; the phone passcode works as backup"}
+              </Text>
+              {!bioSupported ? (
+                <Pressable onPress={openSettings} hitSlop={8} testID="security-open-settings">
+                  <Text style={[styles.sub, { color: colors.brandDeep, fontFamily: fonts.semibold, marginTop: 6 }]}>Open phone Settings →</Text>
+                </Pressable>
+              ) : null}
             </View>
             <Switch value={bioEnabled} disabled={!bioSupported} onValueChange={(v) => { haptic.select(); setBioEnabled(v); }} trackColor={{ true: colors.brandPrimary, false: colors.borderStrong }} testID="security-bio-switch" />
           </View>
