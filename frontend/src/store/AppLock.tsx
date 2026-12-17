@@ -9,7 +9,7 @@
  * This phone also keeps a copy in the Keychain / Keystore so the app opens instantly and offline.
  */
 import { usePathname, useRouter } from "expo-router";
-import { Delete, Fingerprint, LockKeyhole, ShieldCheck } from "lucide-react-native";
+import { Delete, Fingerprint, LockKeyhole, ScanFace, ShieldCheck, Smartphone } from "lucide-react-native";
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Animated, AppState, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -51,29 +51,36 @@ try {
   LocalAuth = null;
 }
 
-async function biometricAvailable() {
+/**
+ * What this phone can unlock the app with. Any phone with a screen lock qualifies: Face ID / Touch ID, fingerprint,
+ * face unlock (also the 2D camera kind on many Androids), or else the phone's own PIN / pattern / passcode.
+ * Asked again whenever the app comes to the front, so turning on a screen lock in Settings works without a restart.
+ */
+async function biometricStatus(): Promise<{ ok: boolean; kind: BioKind }> {
   try {
-    if (!LocalAuth) return false;
-    return (await LocalAuth.hasHardwareAsync()) && (await LocalAuth.isEnrolledAsync());
+    if (!LocalAuth) return { ok: false, kind: "none" };
+    const [level, enrolled] = await Promise.all([
+      LocalAuth.getEnrolledLevelAsync?.().catch(() => 0) ?? 0,
+      LocalAuth.isEnrolledAsync().catch(() => false),
+    ]);
+    if (enrolled || Number(level) >= 2) {
+      const types: number[] = (await LocalAuth.supportedAuthenticationTypesAsync?.().catch(() => [])) || [];
+      const face = types.includes(2), finger = types.includes(1);
+      return { ok: true, kind: face && finger ? "both" : face ? "face" : finger ? "fingerprint" : "both" };
+    }
+    return Number(level) >= 1 ? { ok: true, kind: "lock" } : { ok: false, kind: "none" };
   } catch {
-    return false;
-  }
-}
-
-async function biometricKind(): Promise<BioKind> {
-  try {
-    const types: number[] = (await LocalAuth?.supportedAuthenticationTypesAsync?.()) || [];
-    const face = types.includes(2), finger = types.includes(1);
-    return face && finger ? "both" : face ? "face" : "fingerprint";
-  } catch {
-    return "fingerprint";
+    return { ok: false, kind: "none" };
   }
 }
 
 async function biometricPrompt(message?: string): Promise<boolean> {
   try {
     if (!LocalAuth) return false;
-    const r = await LocalAuth.authenticateAsync({ promptMessage: message || t("unlock_title"), cancelLabel: "Use MPIN", disableDeviceFallback: true });
+    // Face / fingerprint first; the phone's own PIN, pattern or passcode is accepted when those are not set up or fail.
+    const r = await LocalAuth.authenticateAsync({
+      promptMessage: message || t("unlock_title"), disableDeviceFallback: false, biometricsSecurityLevel: "weak", fallbackLabel: "Use Passcode",
+    });
     return !!r?.success;
   } catch {
     return false;
@@ -86,6 +93,10 @@ type LockCtx = {
   bioEnabled: boolean;
   bioSupported: boolean;
   setBioEnabled: (v: boolean) => Promise<boolean>;
+  /** What unlocks the app on this phone: face, fingerprint, both, the phone's screen lock, or none. */
+  bioType: BioKind;
+  /** Re-reads what the phone supports (after the customer sets up a screen lock or fingerprint in Settings). */
+  refreshBio: () => Promise<void>;
   /** False while the MPIN pad or the biometric offer covers the app (pop-ups wait for this). */
   ready: boolean;
   startChangePin: () => void;
@@ -98,7 +109,7 @@ type LockCtx = {
 };
 
 const Ctx = createContext<LockCtx>({
-  hasPin: false, bioEnabled: false, bioSupported: false, setBioEnabled: async () => false, startChangePin: () => {}, withMpin: async () => null, ready: true,
+  hasPin: false, bioEnabled: false, bioSupported: false, setBioEnabled: async () => false, bioType: "none", refreshBio: async () => {}, startChangePin: () => {}, withMpin: async () => null, ready: true,
 });
 export const useAppLock = () => useContext(Ctx);
 
@@ -128,7 +139,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   const [notice, setNotice] = useState("");
   const [offer, setOffer] = useState(false);
   const [offerBusy, setOfferBusy] = useState(false);
-  const [bioType, setBioType] = useState<BioKind>("fingerprint");
+  const [bioType, setBioType] = useState<BioKind>("none");
   const unlockedRef = useRef(false);
   const bgAt = useRef<number | null>(null);
   const prevToken = useRef<string | null>(null);
@@ -154,13 +165,13 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
     if (booting) return;
     (async () => {
       const [p, b, sup, f] = await Promise.all([
-        storage.secureGet(PIN_KEY, null), storage.getItem(BIO_KEY, false), biometricAvailable(), storage.getItem(FORGOT_KEY, false),
+        storage.secureGet(PIN_KEY, null), storage.getItem(BIO_KEY, false), biometricStatus(), storage.getItem(FORGOT_KEY, false),
       ]);
       forgotRef.current = !!f;
       setPin(p ? String(p) : null);
-      setBio(!!b && sup);
-      setBioSupported(sup);
-      if (sup) setBioType(await biometricKind());
+      setBio(!!b && sup.ok);
+      setBioSupported(sup.ok);
+      setBioType(sup.kind);
       setLoaded(true);
     })();
   }, [booting]);
@@ -264,6 +275,20 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
     });
     return () => sub.remove();
   }, [token, pin, cancelAsk]);
+
+  const refreshBio = useCallback(async () => {
+    const s = await biometricStatus();
+    setBioSupported(s.ok);
+    setBioType(s.kind);
+    if (!s.ok) setBio(false); // screen lock removed in Settings: fall back to the MPIN (the saved choice comes back with it)
+    else setBio(!!(await storage.getItem(BIO_KEY, false)));
+  }, []);
+
+  // Coming back from Settings (or any time the app returns to the front): check again what the phone supports
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (s) => { if (s === "active") refreshBio(); });
+    return () => sub.remove();
+  }, [refreshBio]);
 
   const setBioEnabled = useCallback(async (v: boolean) => {
     if (v) {
@@ -432,7 +457,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
     : mode === "old" ? t("enter_current_mpin") : mode === "confirm" ? t("confirm_mpin") : changing || forgotRef.current ? t("new_mpin") : t("set_mpin");
 
   return (
-    <Ctx.Provider value={{ hasPin: !!pin, bioEnabled, bioSupported, setBioEnabled, startChangePin, withMpin, ready: mode === "none" && !offer }}>
+    <Ctx.Provider value={{ hasPin: !!pin, bioEnabled, bioSupported, setBioEnabled, bioType, refreshBio, startChangePin, withMpin, ready: mode === "none" && !offer }}>
       <View style={{ flex: 1 }}>{children}</View>
       {mode !== "none" && token ? (
         <LockScreen
@@ -444,6 +469,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
           lockIcon={!creating}
           countAttempts={mode === "unlock" || mode === "old"}
           bioEnabled={bioEnabled && mode === "unlock"}
+          bioKind={bioType}
           onSubmit={onSubmit}
           onBiometric={async () => {
             if (await biometricPrompt()) onUnlocked();
@@ -474,7 +500,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-function LockScreen({ mode, title, sub, hint, notice, lockIcon, countAttempts, bioEnabled, onSubmit, onBiometric, onForgot, onCancel, onTooManyTries }: {
+function LockScreen({ mode, title, sub, hint, notice, lockIcon, countAttempts, bioEnabled, bioKind, onSubmit, onBiometric, onForgot, onCancel, onTooManyTries }: {
   mode: Mode;
   title: string;
   sub: string;
@@ -485,6 +511,7 @@ function LockScreen({ mode, title, sub, hint, notice, lockIcon, countAttempts, b
   /** Wrong tries are counted here only when this phone checks the MPIN itself; otherwise the server counts. */
   countAttempts: boolean;
   bioEnabled: boolean;
+  bioKind: BioKind;
   onSubmit: (pin: string, fail: (msg: string) => void) => void | Promise<void>;
   onBiometric: () => void;
   onForgot?: () => void;
@@ -492,6 +519,7 @@ function LockScreen({ mode, title, sub, hint, notice, lockIcon, countAttempts, b
   onTooManyTries: () => void;
 }) {
   useNoScreenshot("mpin-lock");
+  const BioIcon = bioKind === "lock" ? Smartphone : bioKind === "face" || (bioKind === "both" && Platform.OS === "ios") ? ScanFace : Fingerprint;
   const insets = useSafeAreaInsets();
   const { tenantName } = useApp();
   const [value, setValue] = useState("");
@@ -653,7 +681,7 @@ function LockScreen({ mode, title, sub, hint, notice, lockIcon, countAttempts, b
                   {k === "del" ? (
                     <Delete size={Math.round(keySize * 0.36)} color={colors.ink} strokeWidth={1.7} />
                   ) : k === "bio" ? (
-                    <Fingerprint size={Math.round(keySize * 0.42)} color={colors.ink} strokeWidth={1.6} />
+                    <BioIcon size={Math.round(keySize * 0.42)} color={colors.ink} strokeWidth={1.6} />
                   ) : k ? (
                     <Text
                       style={[styles.keyText, { fontSize: Math.round(keySize * 0.42), lineHeight: Math.round(keySize * 0.52) }]}
