@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, asc, text, case, bindparam
+from sqlalchemy import select, update, delete, insert, func, and_, or_, desc, asc, text, case, bindparam, literal_column
 from sqlalchemy.ext.asyncio import AsyncSession
 import time
 import os, re, json, logging, uuid, random, asyncio, hmac, hashlib, secrets, math
@@ -5972,11 +5972,95 @@ async def jp_banner_add(body: BannerIn, jeweller: Jeweller = Depends(get_current
     return await _banner_add(db, jeweller.id, body, "jeweller", jeweller)
 
 
+# ── Shop Panel → FAQ: the shop's own questions on the app's FAQ screen (add, edit, reorder, remove) ──
+FAQ_MAX = 40
+# What the app shows when neither the shop nor the platform has written any question (the same list is built into the app).
+STANDARD_FAQS = (
+    ("What is digital gold?", "A simple way to buy 24K 99.9% pure gold from your jeweller at the live rate, in small amounts. Every gram you buy is recorded in your vault and can be redeemed at the store."),
+    ("Where is my gold stored?", "Your jeweller holds the gold for your balance. Your vault in the app shows exactly how many grams are yours, with a tax invoice for every purchase."),
+    ("How is the price calculated?", "We stream a live 24K rate. When you buy, the rate is locked for 5 minutes. 3% GST is added on top of the gold value as per Indian tax law."),
+    ("Can I take my gold as jewellery or coins?", "Yes. Once your KYC is approved you can redeem your balance for coins or jewellery at your store. Making charges, if any, are shown before you confirm."),
+    ("How do I redeem physical gold?", "Choose coins or jewellery and confirm with your MPIN. Show the one-time QR code from your vault at the store; your balance is reduced only when the store confirms the pickup."),
+    ("What is Auto SIP?", "A daily, weekly or monthly UPI AutoPay mandate that automatically buys gold for you. Pause, resume or cancel anytime."),
+    ("Why is KYC required?", "Regulations require Aadhaar & PAN verification before redeeming gold. Store officers review submissions, usually within a few hours."),
+)
+
+
+class FaqEdit(BaseModel):
+    question: str = Field(min_length=3, max_length=300)
+    answer: str = Field(min_length=3, max_length=2000)
+
+
+class FaqOrder(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=FAQ_MAX)
+
+
+async def _own_faqs(db, jid: str):
+    return (await db.execute(select(Faq).where(Faq.jeweller_id == jid).order_by(Faq.sort, Faq.created_at))).scalars().all()
+
+
+async def _faq_page(db, jid: str) -> dict:
+    platform = (await db.execute(select(Faq).where(Faq.jeweller_id.is_(None)).order_by(Faq.sort, Faq.created_at))).scalars().all()
+    standard = [{"question": f.question, "answer": f.answer} for f in platform] or [{"question": q, "answer": a} for q, a in STANDARD_FAQS]
+    return {"faqs": [faq_dict(f) for f in await _own_faqs(db, jid)], "standard": standard, "max": FAQ_MAX}
+
+
+@api.get("/jeweller/v3/faqs")
+async def jp_faqs(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """The shop's own questions, plus the standard list the app shows while the shop has none."""
+    return await _faq_page(db, jeweller.id)
+
+
 @api.post("/jeweller/v3/faqs")
 async def jp_faq_add(body: FaqIn, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
-    f = Faq(jeweller_id=jeweller.id, question=body.question.strip(), answer=body.answer.strip())
+    own = await _own_faqs(db, jeweller.id)
+    if len(own) >= FAQ_MAX:
+        raise HTTPException(400, f"You can have up to {FAQ_MAX} questions. Remove one first.")
+    f = Faq(jeweller_id=jeweller.id, question=body.question.strip(), answer=body.answer.strip(),
+            sort=max([x.sort or 0 for x in own], default=-1) + 1)  # new questions go to the end
     db.add(f)
     await audit(db, "jeweller", jeweller, "faq.add", body.question[:80], jeweller_id=jeweller.id)
+    await db.commit()
+    return faq_dict(f)
+
+
+@api.post("/jeweller/v3/faqs/standard")
+async def jp_faq_copy_standard(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Copy the standard questions into the shop's own list, so the shop can edit them and add its own next to them.
+    Questions the shop already has (same wording) are skipped."""
+    own = await _own_faqs(db, jeweller.id)
+    have = {(x.question or "").strip().lower() for x in own}
+    nxt, added = max([x.sort or 0 for x in own], default=-1) + 1, 0
+    for s in (await _faq_page(db, jeweller.id))["standard"]:
+        if s["question"].strip().lower() in have or len(own) + added >= FAQ_MAX:
+            continue
+        db.add(Faq(jeweller_id=jeweller.id, question=s["question"], answer=s["answer"], sort=nxt))
+        nxt, added = nxt + 1, added + 1
+    if added:
+        await audit(db, "jeweller", jeweller, "faq.standard_added", f"{added} standard questions", jeweller_id=jeweller.id)
+    await db.commit()
+    return await _faq_page(db, jeweller.id) | {"added": added}
+
+
+@api.put("/jeweller/v3/faqs/order")
+async def jp_faq_order(body: FaqOrder, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    """Save the order the questions appear in. Any question left out of the list keeps its place after the listed ones."""
+    own = {f.id: f for f in await _own_faqs(db, jeweller.id)}
+    listed = [i for i in dict.fromkeys(body.ids) if i in own]  # only this shop's questions, each once
+    for n, fid in enumerate(listed + [i for i in own if i not in listed]):
+        own[fid].sort = n
+    await audit(db, "jeweller", jeweller, "faq.reorder", f"{len(listed)} questions", jeweller_id=jeweller.id)
+    await db.commit()
+    return await _faq_page(db, jeweller.id)
+
+
+@api.put("/jeweller/v3/faqs/{faq_id}")
+async def jp_faq_edit(faq_id: str, body: FaqEdit, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    f = (await db.execute(select(Faq).where(Faq.id == faq_id, Faq.jeweller_id == jeweller.id))).scalar_one_or_none()
+    if not f:
+        raise HTTPException(404, "Question not found")
+    f.question, f.answer = body.question.strip(), body.answer.strip()
+    await audit(db, "jeweller", jeweller, "faq.edit", body.question[:80], jeweller_id=jeweller.id)
     await db.commit()
     return faq_dict(f)
 
@@ -6115,7 +6199,8 @@ async def _sips(db, jid=None, status="all", search=""):
                     "next_run": sp.next_run.isoformat() if sp.next_run else None,
                     "created_at": sp.created_at.isoformat() if sp.created_at else ""})
     act = [x for x in out if x["status"] == "active"]
-    return {"summary": {"total": sum(1 for x in out if x["status"] != "cancelled"), "active": len(act), "paused": sum(1 for x in out if x["status"] == "paused"),
+    return {"months": await _sip_months(db, jid),
+            "summary": {"total": sum(1 for x in out if x["status"] != "cancelled"), "active": len(act), "paused": sum(1 for x in out if x["status"] == "paused"),
                         "cancelled": sum(1 for x in out if x["status"] == "cancelled"),
                         "monthly_value": r2(sum(x["monthly_value"] for x in act)), "grams": r4(sum(x["grams"] for x in out)),
                         "invested": r2(sum(x["invested"] for x in out)), "installments": sum(x["installments"] for x in out),
@@ -6123,6 +6208,137 @@ async def _sips(db, jid=None, status="all", search=""):
                         "gold_active": sum(1 for x in act if x["metal"] == "gold"), "silver_active": sum(1 for x in act if x["metal"] == "silver"),
                         "by_frequency": {f: sum(1 for x in act if x["frequency"] == f) for f in ("daily", "weekly", "monthly")}},
             "sips": out}
+
+
+# ─── Month by month (Indian time): SIP collection for the panels, investments for the customer app ───
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+INVEST_TYPES = ("buy", "buy_silver", "counter_sale", "sip")  # money a customer put in; scheme instalments are added separately
+
+
+def _ym_sql(db, col: str):
+    """SQL for the 'YYYY-MM' of a timestamp column in Indian time. Written as literal SQL (no bind parameters) so the
+    same expression can stand in both SELECT and GROUP BY. `col` is always a name from this file, never user input.
+    PostgreSQL in production, SQLite in the offline tests."""
+    if db.get_bind().dialect.name == "postgresql":
+        return literal_column(f"to_char(timezone('Asia/Kolkata', {col}), 'YYYY-MM')")
+    return literal_column(f"strftime('%Y-%m', {col}, '+330 minutes')")
+
+
+def _ym_label(ym: str) -> str:
+    return f"{_MONTHS[int(ym[5:7]) - 1]} {ym[:4]}"
+
+
+def _ym_range(ym: str):
+    """Start and end (exclusive) of an Indian calendar month given as YYYY-MM."""
+    if not re.fullmatch(r"(19|20)\d{2}-(0[1-9]|1[0-2])", ym or ""):
+        raise HTTPException(400, "Month must look like 2026-12")
+    y, m = int(ym[:4]), int(ym[5:])
+    # as UTC instants: the same comparison is then right on PostgreSQL (timestamptz) and on SQLite (naive UTC text)
+    return (datetime(y, m, 1, tzinfo=inv.IST).astimezone(timezone.utc),
+            datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=inv.IST).astimezone(timezone.utc))
+
+
+async def _sip_months(db, jid=None, limit: int = 36):
+    """SIP instalments actually collected, grouped by month: what the shop received in Nov, Dec, ..."""
+    mcol = _ym_sql(db, "transactions.created_at")
+    silver = Transaction.metal == "silver"
+    q = select(mcol, func.count(), func.count(func.distinct(Transaction.customer_id)), func.sum(Transaction.total),
+               func.sum(case((silver, 0.0), else_=Transaction.grams)), func.sum(case((silver, Transaction.grams), else_=0.0))).where(
+        Transaction.type == "sip", Transaction.status == "completed")
+    if jid:
+        q = q.where(Transaction.jeweller_id == jid)
+    rows = (await db.execute(q.group_by(mcol).order_by(desc(mcol)).limit(limit))).all()
+    return [{"month": m, "label": _ym_label(m), "installments": n, "customers": cust, "amount": r2(tot or 0),
+             "gold_grams": r4(gg or 0), "silver_grams": r4(sg or 0)} for m, n, cust, tot, gg, sg in rows if m]
+
+
+async def _sip_instalments(db, jid=None, month: str = "", sip_id: str = ""):
+    """Every collected SIP instalment of one month and / or one SIP, newest first."""
+    q = select(Transaction, Customer).join(Customer, Customer.id == Transaction.customer_id).where(
+        Transaction.type == "sip", Transaction.status == "completed")
+    if jid:
+        q = q.where(Transaction.jeweller_id == jid)
+    if month:
+        start, end = _ym_range(month)
+        q = q.where(Transaction.created_at >= start, Transaction.created_at < end)
+    if sip_id:
+        q = q.where(text("(transactions.extra ->> 'sip_id') = :sip_id").bindparams(sip_id=sip_id[:64]))
+    if not month and not sip_id:
+        raise HTTPException(400, "Choose a month or a SIP")
+    rows = (await db.execute(q.order_by(desc(Transaction.created_at)).limit(2000))).all()
+    shops = {j.id: j.business_name for j in (await db.execute(select(Jeweller))).scalars().all()} if not jid else {}
+    out = [{"id": t.id, "sip_id": (t.extra or {}).get("sip_id", ""), "customer_id": c.id, "customer": _cname(c), "phone": c.phone,
+            "shop": shops.get(t.jeweller_id, ""), "metal": _txn_metal(t), "amount": r2(t.total), "grams": r4(t.grams), "rate": r2(t.rate),
+            "invoice_no": t.invoice_no, "invoice_url": _invoice_link(t), "test": bool((t.extra or {}).get("test_mode")),
+            "frequency": (t.note or "").split(" ")[0].lower() if (t.note or "").endswith("SIP instalment") else "",
+            "created_at": t.created_at.isoformat() if t.created_at else ""} for t, c in rows]
+    return {"month": month, "label": _ym_label(month) if month else "", "sip_id": sip_id, "instalments": out,
+            "summary": {"count": len(out), "amount": r2(sum(x["amount"] for x in out)), "customers": len({x["customer_id"] for x in out}),
+                        "gold_grams": r4(sum(x["grams"] for x in out if x["metal"] == "gold")),
+                        "silver_grams": r4(sum(x["grams"] for x in out if x["metal"] == "silver"))}}
+
+
+@api.get("/jeweller/v3/sips/instalments")
+async def jp_sip_instalments(month: str = "", sip_id: str = "", jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    return await _sip_instalments(db, jeweller.id, month, sip_id)
+
+
+@api.get("/master/v3/sips/instalments")
+async def mp_sip_instalments(jeweller_id: str = "", month: str = "", sip_id: str = "", admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    return _shield(admin, await _sip_instalments(db, jeweller_id or None, month, sip_id))
+
+
+@api.get("/me/investments/monthly")
+async def my_investments_monthly(customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """What the customer invested, month by month (Indian time): one-time purchases, SIP instalments and gold-scheme
+    instalments. Amounts are what the customer paid (GST included)."""
+    mcol = _ym_sql(db, "transactions.created_at")
+    silver = or_(Transaction.metal == "silver", Transaction.type == "buy_silver")
+    is_sip = Transaction.type == "sip"
+    rows = (await db.execute(select(
+        mcol, func.count(), func.sum(Transaction.total), func.sum(case((is_sip, Transaction.total), else_=0.0)),
+        func.sum(case((silver, 0.0), else_=Transaction.grams)), func.sum(case((silver, Transaction.grams), else_=0.0))).where(
+        Transaction.customer_id == customer.id, Transaction.type.in_(INVEST_TYPES), Transaction.status == "completed").group_by(mcol))).all()
+    months = {m: {"month": m, "label": _ym_label(m), "count": n, "total": r2(tot or 0), "sip": r2(sip or 0), "one_time": r2((tot or 0) - (sip or 0)),
+                  "scheme": 0.0, "gold_grams": r4(gg or 0), "silver_grams": r4(sg or 0)} for m, n, tot, sip, gg, sg in rows if m}
+    scol = _ym_sql(db, "scheme_payments.paid_at")
+    for m, n, tot in (await db.execute(select(scol, func.count(), func.sum(SchemePayment.amount)).where(
+            SchemePayment.customer_id == customer.id, SchemePayment.status == "paid", SchemePayment.paid_at.isnot(None)).group_by(scol))).all():
+        if not m:
+            continue
+        rec = months.setdefault(m, {"month": m, "label": _ym_label(m), "count": 0, "total": 0.0, "sip": 0.0, "one_time": 0.0,
+                                    "scheme": 0.0, "gold_grams": 0.0, "silver_grams": 0.0})
+        rec["count"] += n
+        rec["scheme"] = r2(tot or 0)
+        rec["total"] = r2(rec["total"] + (tot or 0))
+    out = [months[k] for k in sorted(months, reverse=True)]
+    this_month = now_utc().astimezone(inv.IST).strftime("%Y-%m")
+    return {"months": out, "current_month": this_month,
+            "summary": {"total": r2(sum(x["total"] for x in out)), "sip": r2(sum(x["sip"] for x in out)),
+                        "one_time": r2(sum(x["one_time"] for x in out)), "scheme": r2(sum(x["scheme"] for x in out)),
+                        "this_month": (months.get(this_month) or {}).get("total", 0.0), "count": sum(x["count"] for x in out),
+                        "gold_grams": r4(sum(x["gold_grams"] for x in out)), "silver_grams": r4(sum(x["silver_grams"] for x in out))}}
+
+
+@api.get("/me/investments/month/{ym}")
+async def my_investments_month(ym: str, customer: Customer = Depends(get_current_customer), db: AsyncSession = Depends(get_db)):
+    """Every purchase, SIP instalment and scheme instalment the customer paid in one month, newest first."""
+    start, end = _ym_range(ym)
+    txns = (await db.execute(select(Transaction).where(
+        Transaction.customer_id == customer.id, Transaction.type.in_(INVEST_TYPES), Transaction.status == "completed",
+        Transaction.created_at >= start, Transaction.created_at < end).order_by(desc(Transaction.created_at)).limit(500))).scalars().all()
+    items = [{"id": t.id, "kind": "sip" if t.type == "sip" else "one_time",
+              "title": (t.note or "SIP instalment") if t.type == "sip" else ("Bought at the store" if t.type == "counter_sale" else "One-time purchase"),
+              "metal": _txn_metal(t), "grams": r4(t.grams), "rate": r2(t.rate), "total": r2(t.total), "invoice_no": t.invoice_no,
+              "invoice_url": _invoice_link(t), "created_at": t.created_at.isoformat() if t.created_at else ""} for t in txns]
+    for sp, e in (await db.execute(select(SchemePayment, SchemeEnrollment).join(SchemeEnrollment, SchemeEnrollment.id == SchemePayment.enrollment_id).where(
+            SchemePayment.customer_id == customer.id, SchemePayment.status == "paid", SchemePayment.paid_at >= start,
+            SchemePayment.paid_at < end).order_by(desc(SchemePayment.paid_at)).limit(200))).all():
+        items.append({"id": sp.id, "kind": "scheme", "title": f"{(e.snapshot or {}).get('name', 'Gold Scheme')} · instalment {sp.installment_no}",
+                      "metal": "", "grams": 0.0, "rate": 0.0, "total": r2(sp.amount), "invoice_no": "", "invoice_url": "",
+                      "created_at": sp.paid_at.isoformat() if sp.paid_at else ""})
+    items.sort(key=lambda x: x["created_at"], reverse=True)
+    return {"month": ym, "label": _ym_label(ym), "items": items, "total": r2(sum(x["total"] for x in items))}
 
 
 @api.get("/jeweller/v3/sips")

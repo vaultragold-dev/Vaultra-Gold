@@ -44,7 +44,7 @@ export default function Faq() {
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, gap: 8 }}>
         <Text style={styles.h1}>Questions, answered</Text>
         {FAQS.map(([q, a], i) => (
-          <Pressable key={q} onPress={() => setOpen(open === i ? null : i)} style={styles.item} testID={`faq-item-${i}`}>
+          <Pressable key={`${i}-${q}`} onPress={() => setOpen(open === i ? null : i)} style={styles.item} testID={`faq-item-${i}`}>
             <View style={styles.qRow}>
               <Text style={styles.q}>{q}</Text>
               <ChevronDown size={18} color={colors.muted} style={{ transform: [{ rotate: open === i ? "180deg" : "0deg" }] }} />

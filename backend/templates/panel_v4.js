@@ -328,3 +328,73 @@ async function polSave() {
   const b = $('#pl-save'); b.disabled = true;
   try { S.pol = await api('/jeweller/v3/policies', { method: 'PUT', body }); S.polRev = Date.now(); toast('Saved - your policy pages are updated'); render(); } catch (e) { toast(e.message, true); b.disabled = false; }
 }
+
+/* ── FAQ: the questions on the app's FAQ screen (add, edit, reorder, remove) ── */
+ICON.help = '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>';
+async function loadFaq() { try { S.faq = await api('/jeweller/v3/faqs'); } catch (e) { toast(e.message, true); } if (S.tab === 'faq') render(); }
+function vFaq() {
+  const head = `<div class="page-head"><div><h2>FAQ</h2><p>Questions and answers on the <b>FAQ</b> screen of your app. Changes show in the app right away.</p></div></div>`;
+  const F = S.faq; if (!F) return head + loading;
+  const own = F.faqs, full = own.length >= F.max;
+  const shown = own.length ? own : F.standard;
+  const missing = F.standard.filter((s) => !own.some((o) => o.question.trim().toLowerCase() === s.question.trim().toLowerCase())).length;
+  return head + `<div class="grid" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);align-items:start">
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <div class="card"><div class="card-h"><div><h3>Add a question</h3><p>Write it the way a customer would ask. Only promise what you can deliver.</p></div><span class="badge plain">${own.length}/${F.max}</span></div>
+        <div style="padding:20px;display:flex;flex-direction:column;gap:12px">
+          <div class="field"><label>Question</label><input class="input" id="fq_q" maxlength="300" placeholder="Do you charge for making coins?" data-testid="faq-question"></div>
+          <div class="field"><label>Answer</label><textarea class="input" id="fq_a" rows="4" maxlength="2000" style="height:auto;padding:10px 12px" placeholder="Coins up to 10 g have no making charge. Above that, the charge is shown before you confirm." data-testid="faq-answer"></textarea></div>
+          <div><button class="btn primary" id="fq-add" onclick="faqAdd()" ${full ? 'disabled' : ''} data-testid="faq-add">${icon('plus')} Add question</button>${full ? '<span class="sub" style="margin-left:10px">Limit reached. Remove one first.</span>' : ''}</div>
+        </div></div>
+      <div class="card"><div class="card-h"><div><h3>Your questions</h3><p>${own.length ? 'Use the arrows to change the order. The first one opens by default in the app.' : 'You have not added any yet.'}</p></div></div>
+        <div class="list" data-testid="faq-list">${own.length ? own.map((f, i) => `<div class="item" style="align-items:flex-start">
+            <div style="width:22px;color:var(--mute);font-weight:600;padding-top:1px">${i + 1}.</div>
+            <div class="grow"><div class="t">${esc(f.question)}</div><div class="s" style="white-space:pre-wrap;margin-top:2px">${esc(f.answer)}</div></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+              <button class="btn sm" title="Move up" onclick="faqMove('${f.id}',-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
+              <button class="btn sm" title="Move down" onclick="faqMove('${f.id}',1)" ${i === own.length - 1 ? 'disabled' : ''}>↓</button>
+              <button class="btn sm" onclick="faqEdit('${f.id}')">Edit</button>
+              <button class="btn sm danger" onclick="faqRemove('${f.id}')">Remove</button></div></div>`).join('')
+          : `<div class="empty"><b>No questions of your own</b>Your app shows the standard questions (see the preview). Add your own above, or copy the standard ones and edit them.</div>`}</div></div>
+    </div>
+    <div class="card pad" style="position:sticky;top:84px"><div style="font-weight:600">In your app now</div>
+      <div class="sub" style="margin:2px 0 12px">${own.length ? 'Customers see <b>only your questions</b>, in this order.' : 'Customers see the <b>standard questions</b> until you add your own.'}</div>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:460px;overflow:auto" data-testid="faq-preview">${shown.map((f, i) => `<div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--surface)">
+        <div style="font-weight:600;font-size:13px">${esc(f.question)}</div>${i === 0 ? `<div class="sub" style="margin-top:6px;white-space:pre-wrap">${esc(f.answer)}</div>` : ''}</div>`).join('')}</div>
+      ${missing && !full ? `<button class="btn" style="width:100%;margin-top:14px" id="fq-std" onclick="faqStandard()" data-testid="faq-standard">${own.length ? `Add the ${missing} standard question${missing === 1 ? '' : 's'} too` : 'Copy the standard questions to edit them'}</button>
+      <div class="sub" style="margin-top:6px">${own.length ? 'Once you have your own questions the standard ones are hidden; this adds them back to your list.' : 'They are added to your list, where you can change the wording or remove any.'}</div>` : ''}</div>
+  </div>`;
+}
+async function faqAdd() {
+  const q = $('#fq_q').value.trim(), a = $('#fq_a').value.trim();
+  if (q.length < 3 || a.length < 3) return toast('Write the question and its answer', true);
+  const b = $('#fq-add'); b.disabled = true;
+  try { await api('/jeweller/v3/faqs', { method: 'POST', body: { question: q, answer: a } }); toast('Question added to your app'); await loadFaq(); } catch (e) { toast(e.message, true); b.disabled = false; }
+}
+function faqEdit(id) {
+  const f = (S.faq?.faqs || []).find((x) => x.id === id); if (!f) return;
+  openModal(`<div class="modal-h"><div><h3>Edit question</h3><p>Shown on the FAQ screen of your app</p></div><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-b" style="display:flex;flex-direction:column;gap:12px"><div class="field"><label>Question</label><input class="input" id="fe_q" maxlength="300" value="${esc(f.question)}"></div>
+      <div class="field"><label>Answer</label><textarea class="input" id="fe_a" rows="6" maxlength="2000" style="height:auto;padding:10px 12px">${esc(f.answer)}</textarea></div></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="fe-save" onclick="faqSave('${f.id}')">Save</button></div>`, true);
+}
+async function faqSave(id) {
+  const q = $('#fe_q').value.trim(), a = $('#fe_a').value.trim();
+  if (q.length < 3 || a.length < 3) return toast('Write the question and its answer', true);
+  const b = $('#fe-save'); b.disabled = true;
+  try { await api('/jeweller/v3/faqs/' + id, { method: 'PUT', body: { question: q, answer: a } }); closeModal(); toast('Saved'); await loadFaq(); } catch (e) { toast(e.message, true); b.disabled = false; }
+}
+async function faqMove(id, dir) {
+  const ids = (S.faq?.faqs || []).map((x) => x.id), i = ids.indexOf(id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  try { S.faq = await api('/jeweller/v3/faqs/order', { method: 'PUT', body: { ids } }); render(); } catch (e) { toast(e.message, true); }
+}
+async function faqRemove(id) {
+  if (!confirm('Remove this question from your app?')) return;
+  try { await api('/jeweller/v3/faqs/' + id, { method: 'DELETE' }); toast('Removed'); await loadFaq(); } catch (e) { toast(e.message, true); }
+}
+async function faqStandard() {
+  const b = $('#fq-std'); b.disabled = true;
+  try { const r = await api('/jeweller/v3/faqs/standard', { method: 'POST' }); S.faq = r; toast(r.added ? `${r.added} standard question${r.added === 1 ? '' : 's'} added to your list` : 'You already have all the standard questions'); render(); } catch (e) { toast(e.message, true); b.disabled = false; }
+}

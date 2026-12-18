@@ -112,13 +112,7 @@ function vContent() {
       </div>
       <div class="list">${c.banners.length ? c.banners.map((b) => `<div class="item"><div class="thumb wide" style="background-image:url('${esc(b.image_url)}')"></div><div class="grow"><div class="t">${esc(b.title || 'Image only')}</div><div class="s">${esc(b.subtitle || '')}${b.link ? ' · opens ' + esc(b.link) : ''}</div></div><button class="btn sm danger" onclick="delContent('banners','${b.id}')">Remove</button></div>`).join('')
         : '<div class="empty"><b>No banners yet</b>Your app shows the platform default banners until you add one.</div>'}</div></div>
-    <div class="card"><div class="card-h"><div><h3>Questions & answers</h3><p>Shown on the app's FAQ screen. Only promise what you can deliver.</p></div></div>
-      <div style="padding:20px;display:flex;flex-direction:column;gap:12px">
-        <div class="field"><label>Question</label><input class="input" id="fq" placeholder="Do you offer gift wrapping?"></div>
-        <div class="field"><label>Answer</label><textarea class="input" id="fa" rows="3" style="height:auto;padding:10px 12px" placeholder="Yes — ask at the counter when collecting."></textarea></div>
-        <div><button class="btn primary" onclick="addFaq()" id="add-faq">Add question</button></div></div>
-      <div class="list">${c.faqs.length ? c.faqs.map((f) => `<div class="item"><div class="grow"><div class="t">${esc(f.question)}</div><div class="s">${esc(f.answer)}</div></div><button class="btn sm danger" onclick="delContent('faqs','${f.id}')">Remove</button></div>`).join('')
-        : '<div class="empty"><b>No custom questions</b>The app shows the standard FAQ.</div>'}</div></div>
+    <div class="card pad" style="display:flex;align-items:center;gap:12px;justify-content:space-between"><div><b>Questions & answers</b><div class="sub">The app's FAQ screen now has its own page: add, edit and reorder your questions there.</div></div><button class="btn" onclick="go('faq')">Open FAQ →</button></div>
     </div>
     <div class="card pad" style="position:sticky;top:84px"><div style="font-weight:600;margin-bottom:12px">Live preview</div><div id="preview">${phonePreview(c.banners.length ? c.banners : (c.platform_banners || []), S.pv, S.me.business_name)}</div></div>
   </div>`;
@@ -137,7 +131,6 @@ async function addBanner() {
     toast('Banner is live in the app'); loadContent();
   } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = 'Add banner'; }
 }
-async function addFaq() { try { await api('/jeweller/v3/faqs', { method: 'POST', body: { question: $('#fq').value, answer: $('#fa').value } }); toast('Question added'); loadContent(); } catch (e) { toast(e.message, true); } }
 async function delContent(kind, id) { if (!confirm('Remove from the app?')) return; try { await api(`/jeweller/v3/${kind}/${id}`, { method: 'DELETE' }); toast('Removed'); loadContent(); } catch (e) { toast(e.message, true); } }
 
 /* ── SIP ── */
@@ -151,17 +144,76 @@ function sipView(data, filters, onStatus, onSearch, showShop) {
       ${kpi('Silver saved via SIP', g4(s.silver_grams), `${s.silver_active} active silver SIP${s.silver_active === 1 ? '' : 's'}`, 'coin', 'gray')}
 </div><div class="grid g2 section">${kpi('Total invested', inr0(s.invested), `through SIP · ${s.installments} instalments paid`, 'wallet', 'blue')}${kpi('Monthly by metal', `${s.gold_active} gold · ${s.silver_active} silver`, 'active plans', 'refresh')}</div>
     <div class="grid section" style="grid-template-columns:minmax(0,1fr) minmax(0,2.4fr);align-items:start">
-      <div class="card pad"><div style="font-weight:600;margin-bottom:14px">Active plans by frequency</div>
+      <div style="display:flex;flex-direction:column;gap:16px"><div class="card pad"><div style="font-weight:600;margin-bottom:14px">Active plans by frequency</div>
         ${['daily', 'weekly', 'monthly'].map((f) => `<div style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;font-size:13px"><span style="text-transform:capitalize">${f}</span><b>${freq[f]}</b></div>
           <div class="bar-track"><div style="width:${(freq[f] / tot) * 100}%"></div></div></div>`).join('')}
         <div class="note gray" style="margin-top:6px">${icon('rate')}<span>Each instalment buys gold or silver at your live buy rate.</span></div></div>
+      ${sipMonthsCard(data.months || [], showShop)}</div>
       <div class="card"><div class="card-h"><div class="seg">${[['all', 'All'], ['active', 'Active'], ['paused', 'Paused'], ['cancelled', 'Cancelled']].map(([k, l]) => `<button class="${filters.status === k ? 'on' : ''}" onclick="${onStatus}('${k}')">${l}</button>`).join('')}</div>
         <input class="input search" placeholder="Name or phone" value="${esc(filters.search)}" oninput="${onSearch}(this.value)"></div>
-        <div class="table-wrap"><table><thead><tr><th>Customer</th>${showShop ? '<th>Shop</th>' : ''}<th>Metal</th><th class="r">Amount</th><th>Frequency</th><th class="r">Paid</th><th class="r">Saved</th><th class="r">Invested</th><th>Next debit</th><th>Status</th></tr></thead><tbody>
+        <div class="table-wrap"><table><thead><tr><th>Customer</th>${showShop ? '<th>Shop</th>' : ''}<th>Metal</th><th class="r">Amount</th><th>Frequency</th><th class="r">Paid</th><th>Last paid</th><th class="r">Saved</th><th class="r">Invested</th><th>Next debit</th><th>Status</th></tr></thead><tbody>
         ${data.sips.length ? data.sips.map((x) => `<tr><td><b>${esc(x.customer)}</b><div class="sub">${phoneFmt(x.phone)} · since ${dOnly(x.created_at)}</div></td>${showShop ? `<td>${esc(x.shop)}</td>` : ''}
-          <td>${metalTag(x.metal)}</td><td class="r num"><b>${inr0(x.amount)}</b></td><td style="text-transform:capitalize">${esc(x.frequency)}</td><td class="r num">${x.installments}</td>
-          <td class="r num">${g4(x.grams)}</td><td class="r num">${inr0(x.invested)}</td><td>${x.status === 'active' ? dOnly(x.next_run) : '—'}</td><td>${x.status === 'paused' ? '<span class="badge amber">Paused</span>' : x.status === 'cancelled' ? '<span class="badge red">Cancelled</span>' : statusBadge(x.status)}</td></tr>`).join('') : emptyRow(showShop ? 10 : 9, 'No SIPs yet', 'Customers start a SIP from the SIP tab in the app.')}
+          <td>${metalTag(x.metal)}</td><td class="r num"><b>${inr0(x.amount)}</b></td><td style="text-transform:capitalize">${esc(x.frequency)}</td>
+          <td class="r num">${x.installments ? `<a href="#" onclick="sipHistory('${x.id}',${showShop ? 1 : 0});return false" title="See every instalment, month by month" style="font-weight:600;text-decoration:underline">${x.installments}</a>` : '0'}</td>
+          <td>${x.last_paid ? dOnly(x.last_paid) : '—'}</td>
+          <td class="r num">${g4(x.grams)}</td><td class="r num">${inr0(x.invested)}</td><td>${x.status === 'active' ? dOnly(x.next_run) : '—'}</td><td>${x.status === 'paused' ? '<span class="badge amber">Paused</span>' : x.status === 'cancelled' ? '<span class="badge red">Cancelled</span>' : statusBadge(x.status)}</td></tr>`).join('') : emptyRow(showShop ? 11 : 10, 'No SIPs yet', 'Customers start a SIP from the SIP tab in the app.')}
         </tbody></table></div></div></div>`;
+}
+/* SIP month by month: what was collected in Nov, Dec, ... Click a month for every instalment of that month. */
+function sipMonthsCard(months, showShop) {
+  const top = Math.max(1, ...months.map((m) => m.amount));
+  return `<div class="card pad" data-testid="sip-months"><div style="font-weight:600">Collected month by month</div>
+    <div class="sub" style="margin:2px 0 12px">SIP instalments received in each month. Click a month to see them.</div>
+    ${months.length ? months.map((m) => `<a href="#" onclick="sipMonth('${m.month}',${showShop ? 1 : 0});return false" style="display:block;margin-bottom:14px;color:inherit;text-decoration:none" data-testid="sip-month-${m.month}">
+      <div style="display:flex;justify-content:space-between;font-size:13px"><b>${esc(m.label)}</b><b>${inr0(m.amount)}</b></div>
+      <div class="bar-track"><div style="width:${(m.amount / top) * 100}%"></div></div>
+      <div class="sub" style="margin-top:4px">${m.installments} instalment${m.installments === 1 ? '' : 's'} · ${m.customers} customer${m.customers === 1 ? '' : 's'}${m.gold_grams ? ' · ' + g4(m.gold_grams) + ' gold' : ''}${m.silver_grams ? ' · ' + g4(m.silver_grams) + ' silver' : ''}</div></a>`).join('')
+    : '<div class="empty" style="padding:18px 0"><b>No instalments yet</b>Months appear here after the first SIP debit.</div>'}</div>`;
+}
+const sipBase = (isMaster) => (isMaster ? '/master/v3' : '/jeweller/v3');
+const monthFull = (ym) => new Date(ym + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+const istMonth = (iso) => new Date(new Date(iso).getTime() + 330 * 60000).toISOString().slice(0, 7);
+let sipDrawerRows = [];
+function sipRow(x, withCustomer, isMaster) {
+  return `<div class="item"><div class="grow"><div class="t">${withCustomer ? esc(x.customer) : dt(x.created_at)}${x.test ? ' <span class="badge plain">Test</span>' : ''}</div>
+    <div class="s">${withCustomer ? dt(x.created_at) + ' · ' + phoneFmt(x.phone) : (x.rate ? 'Rate ' + inr(x.rate) + '/g' : '')}${isMaster && x.shop ? ' · ' + esc(x.shop) : ''}${x.invoice_no ? ' · ' + esc(x.invoice_no) : ''}</div></div>
+    <div style="text-align:right"><div class="t num">${inr0(x.amount)}</div><div class="s">${g4(x.grams)} ${x.metal === 'silver' ? 'silver' : 'gold'}</div></div>
+    ${x.invoice_url ? `<a class="btn sm" href="${esc(x.invoice_url)}" target="_blank" rel="noopener">Invoice</a>` : ''}</div>`;
+}
+function sipDrawer(title, sub, body, canExport) {
+  openDrawer(`<div class="drawer-h"><div style="flex:1;min-width:0"><h3 style="font-size:18px">${esc(title)}</h3><div style="font-size:13px;color:var(--mute)">${sub}</div></div>
+    ${canExport ? '<button class="btn sm" onclick="sipCsv()">Download CSV</button>' : ''}<button class="x" onclick="closeDrawer()">×</button></div><div class="drawer-b">${body}</div>`);
+}
+async function sipMonth(month, isMaster) {
+  sipDrawer('SIP · ' + monthFull(month), 'Loading…', '<div class="skeleton"></div>');
+  try {
+    const d = await api(`${sipBase(isMaster)}/sips/instalments?month=${month}`); const s = d.summary; sipDrawerRows = d.instalments;
+    sipDrawer('SIP · ' + monthFull(month), `${s.count} instalment${s.count === 1 ? '' : 's'} from ${s.customers} customer${s.customers === 1 ? '' : 's'}`,
+      `<div class="grid g3">${kpi('Collected', inr0(s.amount), 'in ' + esc(d.label), 'wallet', 'blue')}${kpi('Gold', g4(s.gold_grams), 'bought for customers', 'coin')}${kpi('Silver', g4(s.silver_grams), 'bought for customers', 'coin', 'gray')}</div>
+       <div class="card"><div class="list">${d.instalments.length ? d.instalments.map((x) => sipRow(x, true, isMaster)).join('') : '<div class="empty"><b>No instalments</b>Nothing was collected in this month.</div>'}</div></div>`, d.instalments.length > 0);
+  } catch (e) { closeDrawer(); toast(e.message, true); }
+}
+async function sipHistory(sipId, isMaster) {
+  const all = (isMaster ? S.msips : S.sips)?.sips || []; const sp = all.find((x) => x.id === sipId) || {};
+  const title = `${sp.customer || 'SIP'} · ${inr0(sp.amount)} ${sp.frequency || ''}`;
+  sipDrawer(title, 'Loading…', '<div class="skeleton"></div>');
+  try {
+    const d = await api(`${sipBase(isMaster)}/sips/instalments?sip_id=${encodeURIComponent(sipId)}`); sipDrawerRows = d.instalments;
+    const groups = {}; d.instalments.forEach((x) => { (groups[istMonth(x.created_at)] ||= []).push(x); });
+    const body = Object.keys(groups).sort().reverse().map((m) => { const g = groups[m];
+      return `<div class="card"><div class="card-h"><div><h3>${monthFull(m)}</h3><p>${g.length} instalment${g.length === 1 ? '' : 's'}</p></div><b>${inr0(g.reduce((a, x) => a + x.amount, 0))}</b></div>
+        <div class="list">${g.map((x) => sipRow(x, false, isMaster)).join('')}</div></div>`; }).join('');
+    sipDrawer(title, `${d.summary.count} instalment${d.summary.count === 1 ? '' : 's'} paid · ${inr0(d.summary.amount)} · ${sp.metal === 'silver' ? g4(d.summary.silver_grams) + ' silver' : g4(d.summary.gold_grams) + ' gold'}`,
+      body || '<div class="empty"><b>No instalments paid yet</b></div>', d.instalments.length > 0);
+  } catch (e) { closeDrawer(); toast(e.message, true); }
+}
+function sipCsv() {
+  const cell = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };  // never let a name run as a spreadsheet formula
+  const rows = [['Date', 'Customer', 'Phone', 'Metal', 'Amount', 'Grams', 'Rate', 'Invoice']].concat(sipDrawerRows.map((x) => [
+    new Date(x.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), x.customer, x.phone, x.metal, x.amount, x.grams, x.rate, x.invoice_no]));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
+  a.download = 'sip-instalments.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 const SF = { status: 'all', search: '' };
 let sTimer;
