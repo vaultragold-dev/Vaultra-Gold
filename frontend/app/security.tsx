@@ -19,7 +19,7 @@ export default function Security() {
   const BioIcon = bioType === "lock" ? Smartphone : bioType === "face" || (bioType === "both" && Platform.OS === "ios") ? ScanFace : Fingerprint;
   const openSettings = () => {
     if (Platform.OS === "android") Linking.sendIntent("android.settings.SECURITY_SETTINGS").catch(() => Linking.openSettings());
-    else Linking.openURL("App-Prefs:root").catch(() => Linking.openSettings());
+    else Linking.openSettings().catch(() => {}); // iOS: only the public settings link (Apple rejects private "App-Prefs:" links)
   };
   return (
     <View style={styles.root} testID="security-screen">

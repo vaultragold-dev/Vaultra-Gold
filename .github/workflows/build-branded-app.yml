@@ -474,18 +474,23 @@ jobs:
           name: ${{ inputs.bundle_id }}-store-kit
           path: .
 
-      - name: Verify Xcode 16.1+ Toolchain
+      # App Store Connect only accepts uploads built with Xcode 26+ (iOS 26 SDK). If the runner's default Xcode is
+      # older, switch to the newest released Xcode installed on it; warn clearly when none is new enough.
+      - name: Select Xcode 26+ Toolchain
         run: |
           VER=$(xcodebuild -version 2>/dev/null | head -n 1 | awk '{print $2}')
           MAJOR=$(echo "$VER" | cut -d. -f1)
-          MINOR=$(echo "$VER" | cut -d. -f2)
-          if [ -z "$MAJOR" ] || [ "$MAJOR" -lt 16 ] || { [ "$MAJOR" -eq 16 ] && [ "${MINOR:-0}" -lt 1 ]; }; then
-            LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1)
+          if [ -z "$MAJOR" ] || [ "$MAJOR" -lt 26 ]; then
+            LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i -E 'beta|candidate' | sort -V | tail -n 1)
             if [ -n "$LATEST_XCODE" ]; then
               sudo xcode-select -s "$LATEST_XCODE"
             fi
           fi
           xcodebuild -version
+          MAJOR=$(xcodebuild -version 2>/dev/null | head -n 1 | awk '{print $2}' | cut -d. -f1)
+          if [ -z "$MAJOR" ] || [ "$MAJOR" -lt 26 ]; then
+            echo "::warning::This runner has no Xcode 26 or newer. The build can still finish, but App Store Connect will refuse the upload. Use a macOS runner image that includes Xcode 26."
+          fi
 
       # App Store Connect API key (per jeweller via suffix, else platform default). Xcode uses it for automatic
       # cloud signing: it creates/refreshes the App Store provisioning profile for this bundle id by itself.
