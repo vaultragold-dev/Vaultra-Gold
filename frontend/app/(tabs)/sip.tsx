@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { Calculator, CalendarClock, Crown, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
+import { Calculator, CalendarClock, CalendarRange, Crown, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
 import React, { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -257,7 +257,15 @@ export default function SipScreen() {
           </LiquidGlass>
         </LiquidGlass>
 
-        <Text style={styles.section}>Your SIPs</Text>
+        <View style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
+          <Text style={styles.section}>Your SIPs</Text>
+          {token ? (
+            <Pressable onPress={() => router.push("/investments" as any)} hitSlop={8} style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingBottom: 3 }} accessibilityRole="button" testID="sip-investments-monthly">
+              <CalendarRange size={15} color={colors.goldBright} />
+              <Text style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.goldBright }}>Month-wise</Text>
+            </Pressable>
+          ) : null}
+        </View>
         {sips.length === 0 ? (
           <View style={styles.empty} testID="sip-empty">
             <Repeat size={28} color={colors.mutedLight} />

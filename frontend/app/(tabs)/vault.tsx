@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { ChevronRight, Coins, Download, Lock, PackageCheck, QrCode, SlidersHorizontal, Store, TrendingUp, Vault as VaultIcon, Wallet, X } from "lucide-react-native";
+import { CalendarRange, ChevronRight, Coins, Download, Lock, PackageCheck, QrCode, SlidersHorizontal, Store, TrendingUp, Vault as VaultIcon, Wallet, X } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -298,6 +298,14 @@ export default function VaultScreen() {
               <ChevronRight size={18} color={colors.muted} />
             </Pressable>
           ) : null}
+          <Pressable style={styles.pickup} onPress={() => router.push("/investments" as any)} accessibilityRole="button" testID="vault-investments-monthly">
+            <CalendarRange size={20} color={colors.brandSecondary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.pickupTitle}>Investment month by month</Text>
+              <Text style={styles.pickupSub}>See how much you invested in each month</Text>
+            </View>
+            <ChevronRight size={18} color={colors.muted} />
+          </Pressable>
           <View style={styles.passHead}>
             <Text style={[styles.passTitle, { marginHorizontal: 0, marginTop: 0, marginBottom: 0, flex: 1 }]}>Transaction Passbook</Text>
             <Pressable onPress={() => setFilterOpen(true)} style={[styles.filterBtn, activeFilters > 0 && styles.filterBtnOn]} testID="passbook-filter-open" accessibilityLabel="Filter transactions">

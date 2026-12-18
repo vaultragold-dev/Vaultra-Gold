@@ -40,6 +40,7 @@ function ThemedStack() {
         <Stack.Screen name="store-locator" />
         <Stack.Screen name="security" />
         <Stack.Screen name="verify-email" />
+        <Stack.Screen name="investments" />
         <Stack.Screen name="kyc" options={{ animation: "fade", gestureEnabled: false }} />
         <Stack.Screen name="redeem-pass" />
         <Stack.Screen name="checkout" options={{ presentation: "modal" }} />
