@@ -484,7 +484,7 @@ function buildGlassPalettes(tt: Partial<TenantTheme>): { light: ThemeColors; dar
     goldHairSoft: rgbaOf(acc, 0.22),
     goldFill: rgbaOf(acc, 0.14),
     rimLight: w(0.85),
-    dockFill: Platform.OS === "android" ? w(0.86) : w(0.72),
+    dockFill: Platform.OS === "ios" ? w(0.72) : w(0.86),
     glow: rgbaOf(acc, 0.14),
     vignette: "rgba(60,50,30,0.10)",
     bgA: L[0],

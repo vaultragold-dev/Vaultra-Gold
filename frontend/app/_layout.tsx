@@ -1,17 +1,18 @@
 import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { View } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
-import "@/src/webApp"; // first: on the web it reads the payment result from the address before the router does
+import { setPageEdges } from "@/src/webApp"; // first: on the web it prepares the page before the router starts
 import { AppOpenPopup } from "@/src/components/AppOpenPopup";
 import { EmailPrompt } from "@/src/components/EmailPrompt";
 import { BrandSplash } from "@/src/components/BrandSplash";
 import { ErrorBoundary } from "@/src/components/error-boundary";
+import { useTopColor } from "@/src/components/GlassBackdrop";
 import { InstallGuide } from "@/src/components/InstallGuide";
 import { ToastProvider } from "@/src/components/Toast";
 import { WebReturn } from "@/src/components/WebReturn";
@@ -57,7 +58,11 @@ function ThemedStack() {
 function SplashGate() {
   const { ready } = useTheme();
   const { booting } = useApp();
-  return <BrandSplash ready={ready && !booting} />;
+  const top = useTopColor();
+  const [left, setLeft] = useState(false);
+  // Web app: the status bar has the splash colour (from the server) first, then the app's own
+  useEffect(() => { if (left) setPageEdges(top); }, [left, top]);
+  return <BrandSplash ready={ready && !booting} onLeave={() => setLeft(true)} />;
 }
 
 export default function RootLayout() {

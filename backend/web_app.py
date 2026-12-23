@@ -65,6 +65,17 @@ def platform_of(user_agent: str) -> str:
 
 
 # ── page ──
+# No "status-bar-style" tag on purpose: with "black-translucent" iOS 26 blurs the top of the app and makes the page shorter
+# than the screen by the height of the status bar. Without it the app starts below the status bar, which takes the page's
+# own background colour (frontend/src/webApp.ts: setPageEdges). Icons added while the tag was there keep the old way until
+# they are added again; for those the .vdg-app height below closes the gap at the bottom (elsewhere the inset is 0).
+_CSS = ("html,body{background:BG;overscroll-behavior:none;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}"
+        "input,textarea{min-width:0}"  # a browser's text box refuses to get narrower than ~150px
+        "body{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}"  # like an app: a long press selects nothing
+        "input,textarea,[contenteditable]{-webkit-user-select:text;user-select:text}"
+        "html.vdg-app{touch-action:pan-x pan-y;height:min(100lvh,calc(100% + env(safe-area-inset-top)))}")
+
+
 def index_html(cfg: dict) -> str:
     """dist/index.html with the shop's name, icons and config in place of the platform's."""
     html = (DIST / "index.html").read_text(encoding="utf-8")
@@ -83,12 +94,11 @@ def index_html(cfg: dict) -> str:
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="{name}" />
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="format-detection" content="telephone=no" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" type="image/png" href="/app-icon-32.png" />
 <link rel="apple-touch-icon" href="/app-icon-180.png" />
-<style>html,body{{background:{bg};overscroll-behavior:none;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}}input,textarea{{min-width:0}}</style>
+<style>{_CSS.replace("BG", bg)}</style>
 <script type="application/json" id="vdg-tenant">{data}</script>
 """
     return html.replace("</head>", head + "</head>", 1)

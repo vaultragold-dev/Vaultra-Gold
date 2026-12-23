@@ -67,6 +67,17 @@ export const isInAppBrowser = isIosWeb && /FBAN|FBAV|FB_IAB|Instagram|Line\/|Sna
 /** Opened from its home-screen icon. */
 export const isInstalledWebApp = isWeb && ((window.navigator as any).standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches);
 
+/**
+ * Colour of what the page itself does not cover: the iPhone's status bar above the app and the edge below it.
+ * The app calls this with the top colour of its background, so the status bar looks like part of the app.
+ */
+export function setPageEdges(color: string) {
+  if (!isWeb) return;
+  document.documentElement.style.backgroundColor = color;
+  document.body.style.backgroundColor = color;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
+}
+
 type Btn = { text?: string; style?: "default" | "cancel" | "destructive"; onPress?: () => void };
 
 /** react-native-web's Alert.alert does nothing, so its questions ("Delete account?", "Take a photo / gallery") never appeared. */
@@ -104,6 +115,15 @@ function webAlert(title: string, message?: string, buttons?: Btn[]) {
 
 if (isWeb) {
   (Alert as any).alert = webAlert;
+  if (isInstalledWebApp) {
+    document.documentElement.classList.add("vdg-app"); // page height and touch rules of the installed app (server: web_app.py)
+    document.addEventListener("gesturestart", (e) => e.preventDefault()); // a pinch must not zoom the whole app out of place
+  }
+  // The iPhone keyboard pushes the page up and sometimes leaves it there: put it back once no box is being typed in
+  document.addEventListener("focusout", () => setTimeout(() => {
+    const t = document.activeElement?.tagName;
+    if (t !== "INPUT" && t !== "TEXTAREA" && (window.scrollY || window.scrollX)) window.scrollTo(0, 0);
+  }, 120));
   // Back button from the payment page: Safari shows the frozen old page, still waiting. Start it fresh instead.
   window.addEventListener("pageshow", (e) => { if (e.persisted && leaving) window.location.reload(); });
   // A screen's code is loaded when it is first opened. After an update the old file is gone: load the new version once.

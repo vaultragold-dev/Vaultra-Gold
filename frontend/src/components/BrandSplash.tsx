@@ -30,7 +30,7 @@ const MIN_VISIBLE_MS = MODE === "poster" ? 1400 : 900;
 // Keep the system splash until our copy is on screen
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
-export function BrandSplash({ ready }: { ready: boolean }) {
+export function BrandSplash({ ready, onLeave }: { ready: boolean; onLeave?: () => void }) {
   const { width: W } = useWindowDimensions();
   const [gone, setGone] = useState(false);
   const opacity = useRef(new Animated.Value(1)).current;
@@ -59,10 +59,11 @@ export function BrandSplash({ ready }: { ready: boolean }) {
     if (!ready) return;
     const wait = Math.max(0, MIN_VISIBLE_MS - (Date.now() - shownAt.current));
     const id = setTimeout(() => {
+      onLeave?.();
       Animated.timing(opacity, { toValue: 0, duration: 320, useNativeDriver: true }).start(() => setGone(true));
     }, wait);
     return () => clearTimeout(id);
-  }, [ready, opacity]);
+  }, [ready, opacity]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (gone) return null;
   return (

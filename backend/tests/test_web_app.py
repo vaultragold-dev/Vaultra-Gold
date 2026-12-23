@@ -59,6 +59,7 @@ def test_index_page_is_the_shops_own_and_shop_text_cannot_break_out(dist):
     assert "</script><b>" not in html  # neither in the title nor inside the data block
     data = re.search(r'<script type="application/json" id="vdg-tenant">(.*?)</script>', html, re.S).group(1)
     assert json.loads(data) == CFG
+    assert "status-bar-style" not in html and "html.vdg-app{" in html  # iOS 26 blurs and shortens the app with that tag
     assert "maximum-scale=1" in html and 'content="#112233"' in html and "/manifest.webmanifest" in html and 'href="/favicon.ico"' not in html
     bad = wa.index_html(CFG | {"theme": {"splashBackground": "red;}</style><script>"}})
     assert "red;}" not in bad.split('id="vdg-tenant"')[0]
