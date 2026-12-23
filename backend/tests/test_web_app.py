@@ -60,6 +60,7 @@ def test_index_page_is_the_shops_own_and_shop_text_cannot_break_out(dist):
     data = re.search(r'<script type="application/json" id="vdg-tenant">(.*?)</script>', html, re.S).group(1)
     assert json.loads(data) == CFG
     assert "status-bar-style" not in html and "html.vdg-app{" in html  # iOS 26 blurs and shortens the app with that tag
+    assert html.count('id="vdg-top"') == 1 and "<body><div" in html and "background-color:#112233" in html  # the bar against the blur
     assert "maximum-scale=1" in html and 'content="#112233"' in html and "/manifest.webmanifest" in html and 'href="/favicon.ico"' not in html
     bad = wa.index_html(CFG | {"theme": {"splashBackground": "red;}</style><script>"}})
     assert "red;}" not in bad.split('id="vdg-tenant"')[0]
@@ -68,6 +69,29 @@ def test_index_page_is_the_shops_own_and_shop_text_cannot_break_out(dist):
 def test_manifest_opens_the_app_not_the_landing_page():
     m = wa.manifest(CFG)
     assert m["start_url"] == "/?app=1" and m["display"] == "standalone" and {i["sizes"] for i in m["icons"]} == {"192x192", "512x512"}
+
+
+def test_icon_is_filled_by_artwork_and_framed_for_a_plain_logo():
+    import io
+    from PIL import Image, ImageDraw
+    def png(img):
+        out = io.BytesIO(); img.save(out, "PNG"); return out.getvalue()
+    def icon(logo, name):
+        return Image.open(io.BytesIO(wa.icon({"tenantId": name, "appName": "X", "theme": {}, "assets": {"logoUrl": name}}, 180, png(logo))))
+    art = Image.linear_gradient("L").resize((600, 600)).convert("RGB")
+    got = icon(art, "art")
+    assert got.size == (180, 180) and got.getpixel((90, 1))[0] < 12 and got.getpixel((90, 178))[0] > 240  # reaches both edges
+    plain = Image.new("RGB", (600, 600), "white")
+    ImageDraw.Draw(plain).rectangle((0, 250, 599, 350), fill="white")
+    ImageDraw.Draw(plain).rectangle((40, 250, 560, 350), fill="black")
+    got = icon(plain, "plain")
+    assert got.getpixel((16, 90)) == (255, 255, 255) and got.getpixel((90, 90))[0] < 20  # keeps its breathing room
+
+
+def test_icon_address_changes_with_the_logo(dist):
+    a, b = CFG | {"assets": {"logoUrl": "/a.png"}}, CFG | {"assets": {"logoUrl": "/b.png"}}
+    assert wa.icon_version(a) != wa.icon_version(b) and f"/app-icon-180.png?v={wa.icon_version(a)}" in wa.index_html(a)
+    assert wa.manifest(a)["icons"][0]["src"].endswith(wa.icon_version(a))
 
 
 def test_files_stay_inside_the_build(dist):
