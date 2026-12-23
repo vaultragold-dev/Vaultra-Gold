@@ -5,6 +5,7 @@ customer opened, and its name, colours, logo and icons are written into the page
 Home Screen until the shop's App Store app is out.
 """
 import gzip
+import hashlib
 import io
 import json
 import mimetypes
@@ -73,6 +74,9 @@ _CSS = ("html,body{background:BG;overscroll-behavior:none;-webkit-text-size-adju
         "input,textarea{min-width:0}"  # a browser's text box refuses to get narrower than ~150px
         "body{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}"  # like an app: a long press selects nothing
         "input,textarea,[contenteditable]{-webkit-user-select:text;user-select:text}"
+        # keeps iOS 26 from blurring the top of the installed app; src/webApp.ts swaps it for one in the app's colour
+        "#vdg-top{position:fixed;top:0;left:0;right:0;height:12px;z-index:2147483647;pointer-events:none;background-color:BG;"
+        "-webkit-background-clip:text;background-clip:text}"
         "html.vdg-app{touch-action:pan-x pan-y;height:min(100lvh,calc(100% + env(safe-area-inset-top)))}")
 
 
@@ -87,6 +91,7 @@ def index_html(cfg: dict) -> str:
     html = re.sub(r'<link rel="icon"[^>]*>', "", html)
     # maximum-scale=1: iPhones zoom the whole page when a small text box is tapped; pinch zoom still works with it
     html = re.sub(r'<meta name="viewport"[^>]*>', '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />', html, count=1)
+    v = icon_version(cfg)
     # A data block, not a script: it is never executed, and "<" is escaped so no shop text can close it
     data = json.dumps(cfg, ensure_ascii=False).replace("<", "\\u003c")
     head = f"""<meta name="robots" content="noindex" />
@@ -96,12 +101,13 @@ def index_html(cfg: dict) -> str:
 <meta name="apple-mobile-web-app-title" content="{name}" />
 <meta name="format-detection" content="telephone=no" />
 <link rel="manifest" href="/manifest.webmanifest" />
-<link rel="icon" type="image/png" href="/app-icon-32.png" />
-<link rel="apple-touch-icon" href="/app-icon-180.png" />
+<link rel="icon" type="image/png" href="/app-icon-32.png?v={v}" />
+<link rel="apple-touch-icon" href="/app-icon-180.png?v={v}" />
 <style>{_CSS.replace("BG", bg)}</style>
 <script type="application/json" id="vdg-tenant">{data}</script>
 """
-    return html.replace("</head>", head + "</head>", 1)
+    html = html.replace("</head>", head + "</head>", 1)
+    return re.sub(r"<body[^>]*>", lambda m: m.group(0) + '<div id="vdg-top" aria-hidden="true"></div>', html, count=1)
 
 
 def page_headers() -> dict:
@@ -114,31 +120,55 @@ def manifest(cfg: dict) -> dict:
     name = cfg.get("appName") or "App"
     return {"id": "/", "name": name, "short_name": name[:30], "start_url": "/?app=1", "scope": "/", "display": "standalone",
             "orientation": "portrait", "background_color": bg, "theme_color": bg,
-            "icons": [{"src": f"/app-icon-{s}.png", "sizes": f"{s}x{s}", "type": "image/png"} for s in (192, 512)]}
+            "icons": [{"src": f"/app-icon-{s}.png?v={icon_version(cfg)}", "sizes": f"{s}x{s}", "type": "image/png"} for s in (192, 512)]}
 
 
 _ICONS: dict = {}
 
 
+def _icon_key(cfg: dict) -> tuple:
+    theme = cfg.get("theme") or {}
+    return (cfg.get("tenantId"), cfg.get("appName"), (cfg.get("assets") or {}).get("logoUrl"),
+            *(theme.get(k) or "#B8860B" for k in ("primaryColor", "secondaryColor", "accentColor", "backgroundColor")))
+
+
+def icon_version(cfg: dict) -> str:
+    """Goes into the icon's address, so a phone never adds an old picture it still has stored. "2" = how icons are drawn."""
+    return hashlib.sha256(repr(("2", _icon_key(cfg))).encode()).hexdigest()[:10]
+
+
+def _full_bleed(logo):
+    """A square logo that brings its own artwork up to the edges (gradient, pattern) fills the icon: drawn smaller on one
+    colour, as wl.make_icon does, it looks like a box inside the icon. None = the logo has a plain or no background."""
+    if not 0.85 <= logo.width / logo.height <= 1.15 or wl._is_transparent(logo):
+        return None
+    side = min(logo.size)
+    x, y = (logo.width - side) // 2, (logo.height - side) // 2
+    sq = logo.convert("RGB").crop((x, y, x + side, y + side))
+    t = sq.resize((32, 32), Image.Resampling.BOX)
+    edge = [t.getpixel((a, b)) for i in range(32) for a, b in ((i, 0), (i, 31), (0, i), (31, i))]
+    spread = max(max(c) - min(c) for c in zip(*edge))
+    return sq.resize((1024, 1024), Image.Resampling.LANCZOS) if spread > 14 else None
+
+
 def icon(cfg: dict, size: int, logo_bytes=None) -> bytes:
     """The shop's own app icon (the one its phone app has), as an opaque square PNG."""
-    theme = cfg.get("theme") or {}
-    p = {k: theme.get(k) or "#B8860B" for k in ("primaryColor", "secondaryColor", "accentColor", "backgroundColor")}
-    key = (cfg.get("tenantId"), size, cfg.get("appName"), (cfg.get("assets") or {}).get("logoUrl"), tuple(p.values()))
-    if key not in _ICONS:
+    base = _icon_key(cfg)
+    if (size, base) not in _ICONS:
+        p = dict(zip(("primaryColor", "secondaryColor", "accentColor", "backgroundColor"), base[3:]))
         logo = None
         try:
             logo = Image.open(io.BytesIO(logo_bytes)) if logo_bytes else None
         except Exception:
             pass
-        big = Image.open(io.BytesIO(wl.make_icon(cfg.get("appName") or "App", p, logo))).convert("RGB")
+        big = (_full_bleed(logo) if logo else None) or Image.open(io.BytesIO(wl.make_icon(cfg.get("appName") or "App", p, logo))).convert("RGB")
         if len(_ICONS) >= 80:
             _ICONS.clear()
         for s in ICON_SIZES:  # drawing the big icon is the slow part: keep every size of it
             out = io.BytesIO()
             big.resize((s, s), Image.Resampling.LANCZOS).save(out, "PNG", optimize=True)
-            _ICONS[key[:1] + (s,) + key[2:]] = out.getvalue()
-    return _ICONS[key]
+            _ICONS[(s, base)] = out.getvalue()
+    return _ICONS[(size, base)]
 
 
 # ── files of the build ──

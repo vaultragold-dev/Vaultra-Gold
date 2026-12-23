@@ -76,6 +76,19 @@ export function setPageEdges(color: string) {
   document.documentElement.style.backgroundColor = color;
   document.body.style.backgroundColor = color;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
+  if (!isIosWeb) return;
+  // iOS 26 lays a blur over the top of an installed web app unless a solid bar is fixed there; then the status bar simply
+  // takes that bar's colour. This one only declares its colour (background-clip: text paints nothing). It must be over
+  // 10px high, full width and the topmost thing at the top centre. A new colour gets a new bar: an old one can be kept.
+  // Rules: github.com/rexdotsh/ios-pwa-top-blur
+  const old = document.getElementById("vdg-top");
+  const bar = document.createElement("div");
+  bar.id = "vdg-top";
+  bar.setAttribute("aria-hidden", "true");
+  bar.style.cssText = "position:fixed;top:0;left:0;right:0;height:12px;z-index:2147483647;pointer-events:none;-webkit-background-clip:text;background-clip:text;";
+  bar.style.backgroundColor = color;
+  document.body.appendChild(bar);
+  old?.remove();
 }
 
 type Btn = { text?: string; style?: "default" | "cancel" | "destructive"; onPress?: () => void };
