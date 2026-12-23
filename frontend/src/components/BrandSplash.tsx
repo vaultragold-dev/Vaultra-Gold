@@ -8,7 +8,7 @@
  */
 import * as SplashScreen from "expo-splash-screen";
 import React, { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Image, StyleSheet, useWindowDimensions } from "react-native";
+import { Animated, Easing, Image, type ImageSourcePropType, Platform, StyleSheet, useWindowDimensions } from "react-native";
 
 import { tenantConfig } from "@/src/tenantConfig";
 
@@ -20,6 +20,11 @@ const SPLASH_BG = theme.splashBackground || theme.accentColor || "#000000";
 const MODE = ((tenantConfig.assets as any)?.splashMode === "poster" ? "poster" : "icon") as "poster" | "icon";
 // Tall poster fills the whole screen; a square / wide upload is shown whole on its own background colour.
 const FIT = ((tenantConfig.assets as any)?.splashFit === "contain" ? "contain" : "cover") as "cover" | "contain";
+// A phone build has the shop's own pictures bundled in place of these two files. The web build serves every shop, so
+// there the pictures come from the shop's config / the icon the server makes for it.
+const WEB = Platform.OS === "web" && !!tenantConfig.tenantId;
+const POSTER: ImageSourcePropType = WEB ? { uri: tenantConfig.assets.splashUrl } : require("../../assets/images/splash-full.png");
+const LOGO: ImageSourcePropType = WEB ? { uri: "/app-icon-512.png" } : require("../../assets/images/splash-image.png");
 const MIN_VISIBLE_MS = MODE === "poster" ? 1400 : 900;
 
 // Keep the system splash until our copy is on screen
@@ -68,7 +73,7 @@ export function BrandSplash({ ready }: { ready: boolean }) {
     >
       {MODE === "poster" ? (
         <Image
-          source={require("../../assets/images/splash-full.png")}
+          source={POSTER}
           style={[StyleSheet.absoluteFill, { width: "100%", height: "100%" }]}
           resizeMode={FIT}
           fadeDuration={0}
@@ -78,8 +83,8 @@ export function BrandSplash({ ready }: { ready: boolean }) {
       ) : (
         <Animated.View style={{ transform: [{ scale: grow }] }}>
           <Image
-            source={require("../../assets/images/splash-image.png")}
-            style={{ width: target, height: target }}
+            source={LOGO}
+            style={{ width: target, height: target, borderRadius: WEB ? target * 0.22 : 0 }}
             resizeMode="contain"
             fadeDuration={0}
             onLoad={reveal}

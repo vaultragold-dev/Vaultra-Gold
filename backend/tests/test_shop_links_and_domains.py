@@ -118,7 +118,7 @@ def test_domain_entry_routes_admin_app_and_master(monkeypatch):
     monkeypatch.setattr(server, "_json_setting", fake_json_setting)
 
     def _req(host):
-        return SimpleNamespace(headers={"host": host}, url=SimpleNamespace(scheme="https", netloc=host))
+        return SimpleNamespace(headers={"host": host}, url=SimpleNamespace(scheme="https", netloc=host), query_params={})
 
     # Admin custom domain -> 302 Shop Panel
     r_adm = asyncio.run(server.domain_entry(_req("shop.mvzajewels.in"), _DB()))

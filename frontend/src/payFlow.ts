@@ -5,15 +5,29 @@
  * instalment paid only after it has confirmed the payment with Razorpay itself.
  */
 import { router } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
-import { Platform } from "react-native";
+
+import { API_BASE } from "@/src/api";
+import { isWeb, startWebPayment } from "@/src/webApp";
 
 export type PayResult = "success" | "pending" | "cancelled" | "failed" | "closed";
+
+const API_ORIGIN = (API_BASE.match(/^https?:\/\/[^/]+/i) || [""])[0].toLowerCase();
+/** SECURITY: a link like vaultra://checkout?url=... must never open a stranger's page dressed as our checkout.
+ *  Only payment pages of our own server are accepted. */
+export function isOwnPaymentUrl(u?: string) {
+  if (!u || !API_ORIGIN) return false;
+  const m = String(u).match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?/i);
+  return !!m && m[1].toLowerCase() === API_ORIGIN && /^\/api\/(payments|kyc\/cashfree)\//.test(m[2] || "");
+}
 
 let waiting: ((r: PayResult) => void) | null = null;
 
 export function payInApp(url: string): Promise<PayResult> {
-  if (Platform.OS === "web") return WebBrowser.openBrowserAsync(url).then(() => "pending" as PayResult);
+  if (isWeb) {
+    if (!isOwnPaymentUrl(url)) return Promise.reject(new Error("Payment link not valid. Please try again."));
+    startWebPayment(url);
+    return new Promise<PayResult>(() => {}); // this page is being left; WebReturn shows the result when the customer is back
+  }
   return new Promise<PayResult>((resolve) => {
     waiting?.("closed");
     waiting = resolve;

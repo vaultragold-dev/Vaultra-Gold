@@ -7,11 +7,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import "@/src/webApp"; // first: on the web it reads the payment result from the address before the router does
 import { AppOpenPopup } from "@/src/components/AppOpenPopup";
 import { EmailPrompt } from "@/src/components/EmailPrompt";
 import { BrandSplash } from "@/src/components/BrandSplash";
 import { ErrorBoundary } from "@/src/components/error-boundary";
+import { InstallGuide } from "@/src/components/InstallGuide";
 import { ToastProvider } from "@/src/components/Toast";
+import { WebReturn } from "@/src/components/WebReturn";
 import { LanguageProvider, useLang } from "@/src/i18n";
 import { AppProvider, useApp } from "@/src/store/AppContext";
 import { AppLockProvider } from "@/src/store/AppLock";
@@ -86,7 +89,9 @@ export default function RootLayout() {
                         <ThemedStack />
                         <AppOpenPopup />
                         <EmailPrompt />
+                        <WebReturn />
                       </AppLockProvider>
+                      <InstallGuide />
                       <SplashGate />
                     </View>
                   </ToastProvider>

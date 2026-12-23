@@ -6,6 +6,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
+from starlette.routing import Match, Route
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from pathlib import Path
@@ -18,6 +19,7 @@ import io, csv, zipfile, ssl, socket
 from contextvars import ContextVar
 from html import escape as html_escape
 import white_label as wl
+import web_app as wa
 import kyc_cashfree as ks
 import invoicing as inv
 import push_fcm as push
@@ -3151,8 +3153,19 @@ def _pay_page(title: str, body_html: str) -> HTMLResponse:
 <title>{title}</title><style>body{{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#FBF7EF;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center}}
 .c{{background:#fff;border:1px solid #EADFC8;border-radius:18px;padding:28px 24px;max-width:380px;width:90%;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.06)}}
 h2{{margin:0 0 6px;font-size:20px}}p{{color:#6b7280;font-size:14px;margin:6px 0}}.amt{{font-size:30px;font-weight:800;margin:10px 0}}
-button{{background:#B8860B;color:#fff;border:0;border-radius:12px;padding:14px 18px;font-size:16px;font-weight:700;width:100%;margin-top:14px}}</style></head>
-<body><div class="c">{body_html}</div></body></html>""")
+button{{background:#B8860B;color:#fff;border:0;border-radius:12px;padding:14px 18px;font-size:16px;font-weight:700;width:100%;margin-top:14px}}
+.back{{display:block;margin-top:16px;color:#6b7280;font-size:14px}}</style></head>
+<body><div class="c">{body_html}</div>{_WEB_BACK}</body></html>""")
+
+
+# Shop's web app: these pages opened in the app's own window, so they lead back to it. The phone apps show them in a
+# WebView that never has these keys (frontend/src/webApp.ts writes them), and nothing changes there.
+_WEB_BACK = """<script>(function(){var pay,kyc;try{pay=localStorage.getItem('vdg_web_pay');kyc=localStorage.getItem('vdg_web_kyc')}catch(e){return}
+var res=/\\/payments\\/result$/.test(location.pathname),isKyc=location.pathname.indexOf('/api/kyc/')===0;if(isKyc?!kyc:!pay)return;
+var m=location.search.match(/[?&]status=([a-z]+)/),to=isKyc?'/kyc':'/?app=1';
+if(res&&m)try{pay=JSON.parse(pay);pay.status=m[1];localStorage.setItem('vdg_web_pay',JSON.stringify(pay))}catch(e){}
+var a=document.createElement('a');a.className='back';a.href=to;a.textContent='Back to the app';document.querySelector('.c').appendChild(a);
+if(res)setTimeout(function(){location.replace(to)},1200)})()</script>"""
 
 
 @api.get("/payments/checkout/{order_id}", response_class=HTMLResponse)
@@ -4837,7 +4850,8 @@ async def master_onboard_jeweller(body: JewellerOnboard, admin: MasterAdmin = De
     await audit(db, "master", admin, "shop.onboard", j.business_name, {"email": j.email, "city": j.city, "gstin": gstin}, j.id)
     await db.commit()
     cache_margins(j)
-    return jeweller_dict(j) | {"gstin": gstin}
+    await _ensure_web_address(db, j)  # every new shop gets its web app right away
+    return jeweller_dict(j) | {"gstin": gstin, "web_app_url": await _web_app_url(j)}
 
 
 class MasterJewellerEdit(BaseModel):
@@ -5365,6 +5379,7 @@ async def master_set_domains(jeweller_id: str, body: DomainUpdate, admin: Master
         raise HTTPException(404, "Jeweller not found")
     await _apply_jeweller_domains(db, j, body.domain, body.admin_domain)
     await db.commit()
+    await _ensure_web_address(db, j)
     return jeweller_dict(j)
 
 
@@ -5382,9 +5397,7 @@ async def master_domain_check(jeweller_id: str, request: Request, admin: MasterA
     if not j:
         raise HTTPException(404, "Jeweller not found")
     target = (os.environ.get("PUBLIC_BASE_URL") or "").strip().replace("https://", "").replace("http://", "").split("/")[0] or request_host(request)
-    target_ips = await _resolve_ips(target)
-    if not target_ips and os.environ.get("SERVER_PUBLIC_IP"):
-        target_ips = [os.environ["SERVER_PUBLIC_IP"].strip()]
+    target_ips = await _server_ips(target)
     out = []
     for kind, d in (("app", j.domain), ("admin", j.admin_domain)):
         if not d:
@@ -5395,6 +5408,168 @@ async def master_domain_check(jeweller_id: str, request: Request, admin: MasterA
         out.append({"kind": kind, "domain": d, "resolves_to": ips,
                     "points_here": points_here, "ssl_ready": ssl_ready})
     return {"cname_target": target, "target_ips": target_ips, "domains": out}
+
+
+# ═══════════════════ WEB APP (browser version of the customer app, one per shop) ═════════════════════════════
+# On for every shop from the moment it is created. Its address is the shop's "customer app domain"; a shop without one is
+# given <shop name>.<our domain> as soon as that name reaches this server (one wildcard DNS record covers all shops). The
+# HTTPS certificate follows within minutes, from the same job that serves every custom domain (vaultra-ssl-sync).
+async def _server_ips(host: str = "") -> list:
+    ips = await _resolve_ips(host) if host else []
+    own = (os.environ.get("SERVER_PUBLIC_IP") or "").strip()
+    return ips or ([own] if own else [])
+
+
+async def _points_here(host: str) -> bool:
+    base = (os.environ.get("PUBLIC_BASE_URL") or "").strip()
+    here = await _server_ips(re.sub(r"^[a-z]+://", "", base).split("/")[0].split(":")[0])
+    return bool(set(here) & set(await _resolve_ips(host)))
+
+
+async def _web_app_on(jid: str) -> bool:
+    return (await _json_setting(f"webapp:{jid}")).get("enabled", True) is not False
+
+
+async def _web_app_url(j: Jeweller) -> str:
+    return f"https://{j.domain}" if j.domain and j.status == "active" and wa.ready() and await _web_app_on(j.id) else ""
+
+
+async def _ensure_web_address(db: AsyncSession, j: Jeweller) -> bool:
+    """Give a shop without a customer app domain its automatic one. Never raises: a shop must not fail to save for this."""
+    try:
+        root = wa.root_domain(os.environ.get("PUBLIC_BASE_URL") or "")
+        if j.domain or j.status != "active" or not root or not wa.ready() or not await _web_app_on(j.id):
+            return False
+        for host in wa.address_candidates(j.business_name, root):
+            if (await db.execute(select(Jeweller.id).where(or_(Jeweller.domain == host, Jeweller.admin_domain == host)))).first():
+                continue
+            if not await _points_here(host):
+                return False  # the wildcard DNS record is not there yet; web_address_keeper tries again
+            j.domain = host
+            await db.commit()
+            logger.info("Web app address for %s: %s", j.business_name, host)
+            return True
+    except Exception as e:
+        logger.warning("Web app address failed: %s: %s", type(e).__name__, str(e)[:200])
+        await db.rollback()
+        await db.refresh(j)  # a rollback empties the loaded shop, and the caller still answers with it
+    return False
+
+
+async def web_address_keeper():
+    """Shops created while the DNS record was missing (or whose domain was cleared) get their address here."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            async with AsyncSessionLocal() as db:
+                waiting = (await db.execute(select(Jeweller).where(
+                    Jeweller.status == "active", or_(Jeweller.domain == "", Jeweller.domain.is_(None))))).scalars().all()
+                for j in waiting:
+                    await _ensure_web_address(db, j)
+        except Exception as e:
+            logger.warning("Web app address check failed: %s: %s", type(e).__name__, str(e)[:200])
+        await asyncio.sleep(300)
+
+
+_WEB_CFG: dict = {}
+
+
+async def _web_config(db: AsyncSession, j: Jeweller, base: str) -> dict:
+    """What the shop's phone build has in tenant.config.json. Kept for a minute: reading the logo's colours is slow."""
+    key = (j.id, base)
+    hit = _WEB_CFG.get(key)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    logo = await _file_bytes(j.logo_url, db) if j.logo_url else None
+    splash = await _file_bytes(j.splash_url, db) if j.splash_url else None
+    cfg = await run_in_threadpool(wl.tenant_config, j, base, logo, splash)
+    links = _shop_app_links(j, "", base, await _json_setting(f"store_links:{j.id}"))
+    cfg = {k: v for k, v in cfg.items() if k not in ("store", "versionCode", "buildNumber")} | {
+        "push": False, "pushIos": False, "web": {"appStoreUrl": links["app_store_url"], "playStoreUrl": links["play_store_url"]}}
+    if len(_WEB_CFG) > 200:
+        _WEB_CFG.clear()
+    _WEB_CFG[key] = (time.monotonic(), cfg)
+    return cfg
+
+
+async def _web_shop(request: Request, db: AsyncSession) -> Optional[Jeweller]:
+    """The shop whose web app lives at this address, or None."""
+    h = request_host(request)
+    if not h or not wa.ready():
+        return None
+    j = (await db.execute(select(Jeweller).where(Jeweller.status == "active", Jeweller.domain == h))).scalars().first()
+    return j if j and await _web_app_on(j.id) else None
+
+
+async def _web_index(request: Request, db: AsyncSession, j: Jeweller) -> HTMLResponse:
+    cfg = await _web_config(db, j, _public_base(request))
+    return HTMLResponse(wa.index_html(cfg), headers=wa.page_headers())
+
+
+async def web_app_get(request: Request):
+    """Everything on a shop's web address that is not /api: the build's files, the icons, and the page for every screen."""
+    path = request.path_params.get("path", "")
+    async with AsyncSessionLocal() as db:
+        j = await _web_shop(request, db)
+        if not j:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        if not path:
+            return await domain_entry(request, db)
+        f = wa.file_of(path) if path != "favicon.ico" else None
+        if f:
+            body, headers = await run_in_threadpool(wa.file_response, f, request.headers.get("accept-encoding") or "")
+            return Response(content=body, headers=headers)
+        if path == "manifest.webmanifest":
+            return JSONResponse(wa.manifest(await _web_config(db, j, _public_base(request))), media_type="application/manifest+json",
+                                headers={"Cache-Control": "no-cache"})
+        m = re.fullmatch(r"app-icon-(\d+)\.png", "app-icon-32.png" if path == "favicon.ico" else path)
+        if m and int(m.group(1)) in wa.ICON_SIZES:
+            cfg = await _web_config(db, j, _public_base(request))
+            logo = await _file_bytes(j.logo_url, db) if j.logo_url else None
+            return Response(content=await run_in_threadpool(wa.icon, cfg, int(m.group(1)), logo), media_type="image/png",
+                            headers={"Cache-Control": "public, max-age=3600"})
+        if "." in path.rsplit("/", 1)[-1]:  # a missing file must not come back as the page
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return await _web_index(request, db, j)
+
+
+async def _web_app_info(db: AsyncSession, j: Jeweller, check: bool = True) -> dict:
+    root = wa.root_domain(os.environ.get("PUBLIC_BASE_URL") or "")
+    on = await _web_app_on(j.id)
+    url = f"https://{j.domain}" if j.domain else ""
+    dns = bool(j.domain) and check and await _points_here(j.domain)
+    tls = dns and await asyncio.to_thread(_check_tls_cert, j.domain)
+    target = re.sub(r"^[a-z]+://", "", (os.environ.get("PUBLIC_BASE_URL") or "").strip()).split("/")[0]
+    return {"enabled": on, "built": wa.ready(), "url": url, "domain": j.domain or "", "auto": bool(root) and (j.domain or "").endswith("." + root),
+            "dns_ready": dns, "ssl_ready": tls, "live": bool(on and wa.ready() and dns and tls and j.status == "active"),
+            "root": root, "wildcard_ready": bool(root) and (dns if (j.domain or "").endswith("." + root) else await _points_here(f"new-shop-check.{root}")),
+            "server_ip": (await _server_ips(target) or [""])[0], "qr": wa.qr_svg(url) if url else "",
+            "app_store_url": (await _json_setting(f"store_links:{j.id}")).get("app_store_url", "")}
+
+
+class WebAppBody(BaseModel):
+    enabled: bool
+
+
+@api.get("/master/web-app/{jid}")
+async def ms_web_app(jid: str, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Shop not found")
+    await _ensure_web_address(db, j)
+    return await _web_app_info(db, j)
+
+
+@api.put("/master/web-app/{jid}")
+async def ms_web_app_set(jid: str, body: WebAppBody, admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
+    j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
+    if not j:
+        raise HTTPException(404, "Shop not found")
+    await _setting(f"webapp:{j.id}", json.dumps({"enabled": body.enabled}))
+    await audit(db, "master", admin, "web_app.on" if body.enabled else "web_app.off", j.business_name, {"domain": j.domain or ""}, j.id)
+    await db.commit()
+    await _ensure_web_address(db, j)
+    return await _web_app_info(db, j)
 
 
 @api.put("/jeweller/settings/margins")
@@ -5706,6 +5881,7 @@ async def jp_settings(request: Request, jeweller: Jeweller = Depends(get_current
         "store_lat": jeweller.store_lat, "store_lng": jeweller.store_lng, "store_hours": jeweller.store_hours or "",
         "joined": jeweller.created_at.isoformat() if jeweller.created_at else "",
         "app_key": jeweller.id,
+        "web_app_url": await _web_app_url(jeweller),
         **app_urls,
     }
 
@@ -8799,6 +8975,7 @@ async def ms_update(jid: str, body: AppStudioUpdate, request: Request, admin: Ma
     j.app_status = _status_after_edit(j)
     await audit(db, "master", admin, "app.update", j.business_name, {"app_name": j.app_name, "bundle_id": bundle, "theme": j.theme_preset}, j.id)
     await db.commit()
+    await _ensure_web_address(db, j)
     return app_studio_row(j, _site_base(request), links)
 
 
@@ -9478,7 +9655,7 @@ async def tenant_delete_account(jid: str, db: AsyncSession = Depends(get_db)):
     return await _tenant_policy_page(jid, "delete-account", db)
 
 
-def _render_customer_app_page(j: Jeweller, base: str, links: dict) -> str:
+def _render_customer_app_page(j: Jeweller, base: str, links: dict, web_url: str = "", platform: str = "", ref: str = "") -> str:
     """White-label public Customer App page showing live rates, app store links & shop contact (no platform branding)."""
     brand = html_escape(j.app_name or j.business_name)
     shop = html_escape(j.business_name)
@@ -9495,9 +9672,18 @@ def _render_customer_app_page(j: Jeweller, base: str, links: dict) -> str:
     em = html_escape(j.support_email or (j.email if inv.EMAIL_RE.match(j.email or "") else ""))
     store_btns = []
     if play_url:
+        if re.fullmatch(r"[A-Za-z0-9]{4,20}", ref or "") and play_url.startswith("https://play.google.com/") and "referrer=" not in play_url:
+            play_url += f"&amp;referrer=ref%3D{ref.upper()}"  # a friend's invite code survives the Play Store install
         store_btns.append(f'<a class="btn primary" href="{play_url}" target="_blank" rel="noopener">Get on Google Play</a>')
     if ios_url:
         store_btns.append(f'<a class="btn" href="{ios_url}" target="_blank" rel="noopener">Download on App Store</a>')
+    # Web app: iPhone customers use it until the App Store app is out; Android customers only while there is no Play Store app
+    if web_url and not ios_url and platform != "android":
+        qr = wa.qr_svg(web_url) if platform == "desktop" else ""
+        store_btns.append((f'<div class="qr">{qr}<div><b>iPhone</b><br>Scan with the camera, then add the app to the Home Screen.</div></div>' if qr else "")
+                          + f'<a class="btn" href="{html_escape(web_url)}/?app=1">{"Open the web app in this browser" if qr else "Open on iPhone"}</a>')
+    elif web_url and not play_url:
+        store_btns.append(f'<a class="btn primary" href="{html_escape(web_url)}/?app=1">Open the app</a>')
     btns_html = "".join(store_btns) if store_btns else f'<div class="note">Our mobile app ({html_escape(j.bundle_id or brand)}) is being published to app stores. Contact {shop} for early access or store assistance.</div>'
     pols = _policy_urls(j.id, base)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -9516,6 +9702,8 @@ def _render_customer_app_page(j: Jeweller, base: str, links: dict) -> str:
   .btns{{display:flex;flex-direction:column;gap:10px;margin:18px 0}}
   .btn{{display:block;text-align:center;padding:12px 16px;border-radius:11px;text-decoration:none;font-weight:600;font-size:14px;border:1px solid #d6cfc2;color:#111827;background:#fff}}
   .btn.primary{{background:{pri};border-color:{pri};color:#fff}}
+  .qr{{display:flex;gap:14px;align-items:center;border:1px solid #ece5d5;border-radius:12px;padding:12px 14px;font-size:13.5px;color:#374151}}
+  .qr svg{{width:120px;height:120px;flex-shrink:0}}
   .note{{background:#faf8f3;border:1px dashed #d6cfc2;border-radius:11px;padding:12px 14px;font-size:13px;color:#4b5563;text-align:center}}
   .meta{{margin-top:16px;padding-top:14px;border-top:1px solid #f1ede4;font-size:12.5px;color:#6b7280}}
   .links{{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12px}}
@@ -9547,17 +9735,28 @@ async def public_customer_app_page(jid: str, request: Request, db: AsyncSession 
     if not j:
         raise HTTPException(404, "Store not found")
     links = await _json_setting(f"store_links:{j.id}")
-    return HTMLResponse(_render_customer_app_page(j, _public_base(request), links), headers={"Cache-Control": "no-cache"})
+    web = await _web_app_url(j)
+    if web and not await _points_here(j.domain):
+        web = ""
+    return HTMLResponse(_render_customer_app_page(j, _public_base(request), links, web, wa.platform_of(request.headers.get("user-agent"))),
+                        headers={"Cache-Control": "no-cache"})
 
 
 @api.get("/domain-entry")
 async def domain_entry(request: Request, db: AsyncSession = Depends(get_db)):
-    """Host-aware root handler for Nginx: admin domains → Shop Panel, app domains → Customer App Page."""
+    """Host-aware root handler for Nginx: admin domains → Shop Panel, app domains → the shop's web app on an iPhone,
+    and the Customer App Page (Google Play button) on Android and computers."""
     h = request_host(request)
     j = (await db.execute(select(Jeweller).where(Jeweller.status == "active", or_(Jeweller.domain == h, Jeweller.admin_domain == h)))).scalars().first()
     if j and j.domain == h:
+        platform, web = wa.platform_of(request.headers.get("user-agent")), await _web_app_url(j)
+        if web and (platform == "ios" or request.query_params.get("app") == "1"):
+            return await _web_index(request, db, j)
         links = await _json_setting(f"store_links:{j.id}")
-        return HTMLResponse(_render_customer_app_page(j, _public_base(request), links), headers={"Cache-Control": "no-cache"})
+        page = _render_customer_app_page(j, _public_base(request), links, _public_base(request) if web else "", platform, request.query_params.get("ref", ""))
+        if web:  # an iPad introduces itself as a Mac computer; only the browser can tell
+            page = page.replace("</body>", "<script>if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)location.replace('/?app=1')</script></body>")
+        return HTMLResponse(page, headers={"Cache-Control": "no-cache", "Vary": "User-Agent"})
     if h == "master.vaultragold.com":
         return RedirectResponse("/api/admin/master", status_code=302)
     return RedirectResponse("/api/admin/jeweller", status_code=302)
@@ -10026,6 +10225,7 @@ async def startup():
     asyncio.create_task(sip_scheduler())
     asyncio.create_task(push_worker())
     asyncio.create_task(contract_roller())
+    asyncio.create_task(web_address_keeper())
     logger.info("Vaultra DigiGold v2.0 started with PostgreSQL")
 
 
@@ -11253,6 +11453,20 @@ async def jp_product_images(pid: str, body: ProductImagesBody, jeweller: Jewelle
 
 
 app.include_router(api)
+
+
+class _WebAppRoute(Route):
+    """Last route of all: a shop's web app address. Steps aside for /api, /ws and anything but GET, so those keep
+    answering exactly as before on every address."""
+
+    def matches(self, scope):
+        path = scope.get("path", "")
+        if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD") or path == "/api" or path.startswith(("/api/", "/ws/")):
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
+app.router.routes.append(_WebAppRoute("/{path:path}", web_app_get, methods=["GET"]))
 # Panels and apps sign in with a bearer token in a header, never a cookie, so browsers are told NOT to send cookies or
 # other credentials across sites. Every shop's own domain keeps working without an allow-list to maintain.
 app.add_middleware(CORSMiddleware, allow_credentials=False, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])

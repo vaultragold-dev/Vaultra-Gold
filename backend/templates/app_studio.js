@@ -15,7 +15,7 @@ const loadStudio = () => safe(async () => {
   ensureStudioFonts();
   if (!S.studio.apps.some((a) => a.id === S.studioSel)) S.studioSel = S.studio.apps[0]?.id || '';
   pickDraft();
-  if (S.studioSel) { checkBuildStatus(S.studioSel); loadSigning(S.studioSel); }
+  if (S.studioSel) { checkBuildStatus(S.studioSel); loadSigning(S.studioSel); loadWebApp(S.studioSel); }
 }, 'studio');
 
 function pickDraft() {
@@ -61,6 +61,7 @@ function studioSelect(id) {
   render();
   checkBuildStatus(id);
   loadSigning(id);
+  loadWebApp(id);
 }
 function dset(k, v, rerender) {
   S.draft[k] = v;
@@ -1467,6 +1468,7 @@ function setStudioStep(step) {
   if (step === 5 && S.studioSel) {
     checkBuildStatus(S.studioSel);
     loadSigning(S.studioSel);
+    loadWebApp(S.studioSel);
     ensureBuildClock(S.studioSel);
   }
 }
@@ -1797,7 +1799,7 @@ function vStudio() {
         <div class="field">
           <label>Customer Web / App Page Domain (optional)</label>
           <input class="input" id="st_domain" placeholder="e.g. gold.mvzajewels.in" value="${esc(d.domain || '')}" oninput="dset('domain',this.value);refreshDnsGuide()">
-          <div class="hint">Optional custom domain for the shop's public Customer App Page & live rates</div>
+          <div class="hint">Address of this shop's web app (iPhone) and app page. Leave it empty to get one automatically. Customers who already added the web app to their Home Screen must add it again if you change this later.</div>
         </div>
       </div>
 
@@ -1830,6 +1832,8 @@ function vStudio() {
       <div id="studio-build-box">
         ${renderBuildCenter(a.id)}
       </div>
+
+      <div id="studio-webapp-box" style="margin-top:16px">${renderWebApp(a.id)}</div>
 
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px;margin-top:16px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
@@ -2300,6 +2304,65 @@ async function dipTest(metal, direction = 'down') {
 
 /* ── App Studio: Store Signing & Accounts (auto Android keystore, Apple account, Play upload key) ── */
 S.signing = S.signing || {}; S.signTab = S.signTab || 'android'; S.appleNew = false;
+
+/* Web app: the customer app in the browser, made for every shop by itself. iPhone customers use it until the App Store app is out. */
+S.webApps = {};
+async function loadWebApp(id) {
+  if (!id) return;
+  try { S.webApps[id] = await api('/master/web-app/' + id); syncWebDomain(id); } catch (e) { S.webApps[id] = { error: e.message }; }
+  paintWebApp(id);
+  // DNS and the certificate become ready on their own: look again while this card is on the screen
+  clearTimeout(S.webAppTimer);
+  const w = S.webApps[id];
+  if (w.enabled && w.built && !w.live) S.webAppTimer = setTimeout(() => { if (S.studioSel === id && $('#studio-webapp-box')) loadWebApp(id); }, 30000);
+}
+// An address given automatically after the page was opened must also be in the form, or the next Save would clear it
+function syncWebDomain(id) {
+  const w = S.webApps[id], a = (S.studio?.apps || []).find((x) => x.id === id);
+  if (!a || !w.domain || a.domain) return;
+  a.domain = w.domain;
+  if (S.studioSel === id && S.draft && !S.draft.domain) S.draft.domain = w.domain;
+}
+function paintWebApp(id) { const box = $('#studio-webapp-box'); if (box && S.studioSel === id) box.innerHTML = renderWebApp(id); }
+async function setWebApp(id, on) {
+  if (S.webApps[id]) { S.webApps[id].enabled = on; paintWebApp(id); }
+  try { S.webApps[id] = await api('/master/web-app/' + id, { method: 'PUT', body: { enabled: on } }); syncWebDomain(id); toast(on ? 'Web app is ON' : 'Web app is OFF'); }
+  catch (e) { if (S.webApps[id]) S.webApps[id].enabled = !on; toast(e.message, true); }
+  paintWebApp(id);
+}
+function webAppMessage(id) {
+  const w = S.webApps[id], a = (S.studio?.apps || []).find((x) => x.id === id) || {};
+  const name = a.app_name || a.business_name || 'Our app';
+  return `${name} is now on iPhone.\n\n1. Open this link in Safari: ${w.url}\n2. Tap Share, then "Add to Home Screen"\n3. Open the new icon and log in with your mobile number`;
+}
+function renderWebApp(id) {
+  const w = S.webApps[id];
+  const badge = !w || w.error ? '' : !w.enabled ? '<span class="badge gray">OFF</span>' : w.live ? '<span class="badge green">✓ Live</span>'
+    : w.dns_ready ? '<span class="badge amber">SSL issuing, about 2 minutes</span>' : '<span class="badge amber">Waiting for DNS</span>';
+  const head = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div><b style="font-size:14px">Web App for iPhone</b> ${badge}
+        <div class="sub">Made automatically for every shop. Customers add it to the Home Screen until the App Store app is ready. No build and no store review.</div></div>
+      ${w && !w.error ? `<label class="switch" title="Web app on / off"><input type="checkbox" id="webapp-on" ${w.enabled ? 'checked' : ''} onchange="setWebApp('${id}', this.checked)"><span></span></label>` : ''}</div>`;
+  const box = (body) => `<div style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:14px">${head}${body}</div>`;
+  if (!w) return box('<div class="sub" style="margin-top:10px">Loading…</div>');
+  if (w.error) return box(`<div class="badge red" style="margin-top:10px">${esc(w.error)}</div>`);
+  if (!w.built) return box('<div class="note gray" style="margin-top:10px">The web app files are not on this server yet.</div>');
+  if (!w.enabled) return box('<div class="note gray" style="margin-top:10px">Customers who open the link see the shop\'s app page with the store buttons instead.</div>');
+  const dnsHelp = (w.domain && !w.auto)
+    ? `<b>${esc(w.domain)}</b> does not reach this server yet. The exact DNS record is in Step 4 (Custom Domain).`
+    : `Add this record <b>once</b> in the DNS of <b>${esc(w.root)}</b>. After that every shop, old and new, gets its own web address by itself.
+       <div style="margin-top:8px"><code>Type: A</code> &nbsp; <code>Name: *</code> &nbsp; <code>Points to: ${esc(w.server_ip)}</code></div>`;
+  const help = w.live ? '' : w.dns_ready ? '<div class="note gray" style="margin-top:10px">The address works. Its HTTPS certificate is being made now.</div>' : `<div class="note" style="margin-top:10px"><span>${dnsHelp}</span></div>`;
+  const link = !w.url ? '' : `<div style="display:flex;gap:16px;margin-top:12px;flex-wrap:wrap;align-items:flex-start">
+      ${w.qr ? `<div style="width:132px;flex-shrink:0;border:1px solid #e2e8f0;border-radius:8px;padding:4px;line-height:0" id="webapp-qr">${w.qr.replace('<svg ', '<svg style="width:100%;height:auto" ')}</div>` : ''}
+      <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:10px">
+        <div class="field"><label>Web app link</label><div class="copy"><code id="webapp-url">${esc(w.url)}</code><a class="btn sm ghost" href="${esc(w.url)}/?app=1" target="_blank" rel="noopener" title="Open">↗</a><button class="btn sm ghost" onclick="copyText('${esc(w.url)}')">${icon('copy')}</button></div></div>
+        <div class="sub" style="line-height:1.6"><b>On the iPhone:</b> open the link in Safari → Share → Add to Home Screen → open the new icon and log in.<br>
+          <b>Android</b> customers who open it see the Google Play button${w.app_store_url ? '; iPhone customers are now sent to the App Store.' : '.'}</div>
+        <div><button class="btn sm" onclick="copyText(webAppMessage('${id}'))">${icon('copy')} Copy message for customers</button></div>
+      </div></div>`;
+  return box(help + link);
+}
 
 async function loadSigning(id) {
   if (!id) return;

@@ -10,7 +10,9 @@ import { useToast } from "@/src/components/Toast";
 import { Button, GoldFill, Row, Sheet } from "@/src/components/ui";
 import { grams, inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
+import { isOwnPaymentUrl } from "@/src/payFlow";
 import { colors, fonts, radius, SLATE_BTN, slateOr, themed } from "@/src/theme";
+import { isWeb, startWebPayment } from "@/src/webApp";
 
 const QUICK = [500, 1000, 2000, 5000];
 
@@ -83,7 +85,8 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
         // Real payment: the store's own Razorpay checkout; gold is credited only after the payment is verified
         setShowPay(false);
         setPayStage("select");
-        router.push({ pathname: "/checkout", params: { url: order.checkout_url, id: order.id } });
+        if (isWeb && isOwnPaymentUrl(order.checkout_url)) startWebPayment(order.checkout_url, order.id);
+        else router.push({ pathname: "/checkout", params: { url: order.checkout_url, id: order.id } });
         return;
       }
       const r = await api(`/orders/${order.id}/mock-confirm`, { method: "POST", body: { method: "upi", success: true } });

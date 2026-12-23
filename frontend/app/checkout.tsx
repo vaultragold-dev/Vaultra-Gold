@@ -4,24 +4,15 @@ import React, { useEffect, useRef } from "react";
 import { Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import * as WebBrowser from "expo-web-browser";
 
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
-import { api, API_BASE } from "@/src/api";
-import { finishPay, type PayResult } from "@/src/payFlow";
+import { api } from "@/src/api";
+import { finishPay, isOwnPaymentUrl, type PayResult } from "@/src/payFlow";
 import { useToast } from "@/src/components/Toast";
-import { Button } from "@/src/components/ui";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, themed } from "@/src/theme";
+import { startWebPayment } from "@/src/webApp";
 
-const API_ORIGIN = (API_BASE.match(/^https?:\/\/[^/]+/i) || [""])[0].toLowerCase();
-/** SECURITY: a link like vaultra://checkout?url=... must never open a stranger's page dressed as our checkout.
- *  Only payment pages of our own server are accepted. */
-export function isOwnPaymentUrl(u?: string) {
-  if (!u || !API_ORIGIN) return false;
-  const m = String(u).match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?/i);
-  return !!m && m[1].toLowerCase() === API_ORIGIN && /^\/api\/(payments|kyc\/cashfree)\//.test(m[2] || "");
-}
 // Only UPI / bank apps may be opened from inside the payment page
 const APP_LINK = /^(upi|intent|tez|gpay|phonepe|paytmmp|paytm|bhim|credpay|mobikwik|amazonpay|freecharge|whatsapp|cred|ppe|bhimupi|myairtel|jiomoney|sbiupi|icici|hdfc|axis|kotak|paygpay|onemoney|navi|supermoney|imobile):/i;
 
@@ -59,10 +50,11 @@ export default function Checkout() {
   useEffect(() => {
     if (!url) {
       toast("error", "Payment link not valid", "Please start the payment again from the app");
-      router.back();
+      if (router.canGoBack()) router.back();
+      else router.replace("/");
       return;
     }
-    if (Platform.OS === "web") WebBrowser.openBrowserAsync(url);
+    if (Platform.OS === "web") startWebPayment(url, id);
   }, [url]);
 
   // Closed with the X or the back button before a result: tell the waiting screen (no-op once a result was sent)
@@ -79,8 +71,7 @@ export default function Checkout() {
       </View>
       {Platform.OS === "web" ? (
         <View style={styles.center}>
-          <Text style={styles.sub}>Complete the payment in the opened tab, then verify.</Text>
-          <Button title="I've completed payment" onPress={() => check()} testID="checkout-verify" />
+          <Text style={styles.sub}>Opening the secure payment page…</Text>
         </View>
       ) : !url ? null : (
         <WebView

@@ -337,7 +337,8 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
 
   /** Keeps the MPIN on this phone and notes which MPIN of the account it is. */
   const saveLocal = async (value: string, s: MpinState) => {
-    await storage.secureSet(PIN_KEY, value);
+    // A browser has no Keychain: there the MPIN stays in memory only, and the server checks it at every start.
+    if (Platform.OS !== "web") await storage.secureSet(PIN_KEY, value);
     await storage.setItem(PIN_AT_KEY, s.mpin_set_at || new Date().toISOString());
     await storage.removeItem(FORGOT_KEY);
     forgotRef.current = false;

@@ -14,6 +14,18 @@ export const LANGUAGES: { code: Lang; label: string; native: string }[] = [
 type Dict = Record<string, string>;
 
 const en: Dict = {
+  // web app: "Add to Home Screen" card (iPhone)
+  wa_sub: "Add the app to your Home Screen. It opens full screen, just like an app from the App Store.",
+  wa_step1: "Tap the Share button in Safari (at the bottom, or inside the ••• menu)",
+  wa_step2: "Choose “Add to Home Screen”, then tap Add",
+  wa_step3: "Open the app from the new icon and log in there",
+  wa_note: "Your gold, SIPs and invoices are linked to your mobile number, so they are the same everywhere.",
+  wa_later: "Continue in the browser",
+  wa_store_sub: "Our iPhone app is now on the App Store. Log in with the same mobile number: everything is already there.",
+  wa_store_btn: "Get it on the App Store",
+  wa_safari_sub: "To install the app, open this link in Safari. Copy it, open Safari and paste it in the address bar.",
+  wa_copy: "Copy link",
+  wa_copied: "Link copied",
   popup_rate_alert: "Rate alert", popup_message: "Message", popup_see_rate: "See live rate", popup_view: "View", popup_view_all: "View all", popup_close: "Close", popup_more: "more",
   home: "Home", vault: "Vault", jewellery: "Jewellery", sip: "SIP",
   my_vault: "My Vault & Redeem", catalogue: "Jewellery Catalogue", auto_sip: "Auto SIP", refer_earn: "Refer & Earn",
@@ -44,6 +56,18 @@ const en: Dict = {
 };
 
 const hi: Dict = {
+  // web app: "Add to Home Screen" card (iPhone)
+  wa_sub: "ऐप को अपनी होम स्क्रीन पर जोड़ें। यह App Store के ऐप की तरह पूरी स्क्रीन पर खुलेगा।",
+  wa_step1: "Safari में Share बटन दबाएँ (नीचे, या ••• मेनू के अंदर)",
+  wa_step2: "“Add to Home Screen” चुनें, फिर Add दबाएँ",
+  wa_step3: "नए आइकन से ऐप खोलें और वहीं लॉगिन करें",
+  wa_note: "आपका सोना, SIP और इनवॉइस आपके मोबाइल नंबर से जुड़े हैं, इसलिए हर जगह वही दिखेंगे।",
+  wa_later: "ब्राउज़र में ही जारी रखें",
+  wa_store_sub: "हमारा iPhone ऐप अब App Store पर है। उसी मोबाइल नंबर से लॉगिन करें, सब कुछ वहीं मिलेगा।",
+  wa_store_btn: "App Store से डाउनलोड करें",
+  wa_safari_sub: "ऐप इंस्टॉल करने के लिए यह लिंक Safari में खोलें। लिंक कॉपी करें, Safari खोलें और एड्रेस बार में पेस्ट करें।",
+  wa_copy: "लिंक कॉपी करें",
+  wa_copied: "लिंक कॉपी हो गया",
   popup_rate_alert: "रेट अलर्ट", popup_message: "संदेश", popup_see_rate: "लाइव रेट देखें", popup_view: "देखें", popup_view_all: "सभी देखें", popup_close: "बंद करें", popup_more: "और",
   home: "होम", vault: "वॉल्ट", jewellery: "ज्वेलरी", sip: "SIP",
   my_vault: "मेरा वॉल्ट और रिडीम", catalogue: "ज्वेलरी कैटलॉग", auto_sip: "ऑटो SIP", refer_earn: "रेफ़र करें और कमाएँ",
@@ -67,6 +91,18 @@ const hi: Dict = {
 };
 
 const gu: Dict = {
+  // web app: "Add to Home Screen" card (iPhone)
+  wa_sub: "એપને તમારી હોમ સ્ક્રીન પર ઉમેરો. તે App Store ની એપની જેમ પૂરી સ્ક્રીન પર ખુલશે.",
+  wa_step1: "Safari માં Share બટન દબાવો (નીચે, અથવા ••• મેનુમાં)",
+  wa_step2: "“Add to Home Screen” પસંદ કરો, પછી Add દબાવો",
+  wa_step3: "નવા આઇકનથી એપ ખોલો અને ત્યાં જ લૉગિન કરો",
+  wa_note: "તમારું સોનું, SIP અને ઇન્વૉઇસ તમારા મોબાઇલ નંબર સાથે જોડાયેલા છે, એટલે બધે એક જ દેખાશે.",
+  wa_later: "બ્રાઉઝરમાં જ ચાલુ રાખો",
+  wa_store_sub: "અમારી iPhone એપ હવે App Store પર છે. એ જ મોબાઇલ નંબરથી લૉગિન કરો, બધું ત્યાં જ મળશે.",
+  wa_store_btn: "App Store પરથી ડાઉનલોડ કરો",
+  wa_safari_sub: "એપ ઇન્સ્ટૉલ કરવા આ લિંક Safari માં ખોલો. લિંક કૉપિ કરો, Safari ખોલો અને એડ્રેસ બારમાં પેસ્ટ કરો.",
+  wa_copy: "લિંક કૉપિ કરો",
+  wa_copied: "લિંક કૉપિ થઈ",
   popup_rate_alert: "રેટ એલર્ટ", popup_message: "સંદેશ", popup_see_rate: "લાઇવ રેટ જુઓ", popup_view: "જુઓ", popup_view_all: "બધું જુઓ", popup_close: "બંધ કરો", popup_more: "વધુ",
   home: "હોમ", vault: "વૉલ્ટ", jewellery: "જ્વેલરી", sip: "SIP",
   my_vault: "મારું વૉલ્ટ અને રિડીમ", catalogue: "જ્વેલરી કેટલોગ", auto_sip: "ઓટો SIP", refer_earn: "રેફર કરો અને કમાઓ",
@@ -90,6 +126,18 @@ const gu: Dict = {
 };
 
 const mr: Dict = {
+  // web app: "Add to Home Screen" card (iPhone)
+  wa_sub: "अ‍ॅप तुमच्या होम स्क्रीनवर जोडा. ते App Store च्या अ‍ॅपप्रमाणे पूर्ण स्क्रीनवर उघडेल.",
+  wa_step1: "Safari मध्ये Share बटण दाबा (खाली, किंवा ••• मेनूमध्ये)",
+  wa_step2: "“Add to Home Screen” निवडा, मग Add दाबा",
+  wa_step3: "नवीन आयकॉनवरून अ‍ॅप उघडा आणि तिथेच लॉगिन करा",
+  wa_note: "तुमचे सोने, SIP आणि इनव्हॉइस तुमच्या मोबाइल नंबरशी जोडलेले आहेत, त्यामुळे सगळीकडे तेच दिसतील.",
+  wa_later: "ब्राउझरमध्येच सुरू ठेवा",
+  wa_store_sub: "आमचे iPhone अ‍ॅप आता App Store वर आहे. त्याच मोबाइल नंबरने लॉगिन करा, सर्व काही तिथेच मिळेल.",
+  wa_store_btn: "App Store वरून डाउनलोड करा",
+  wa_safari_sub: "अ‍ॅप इन्स्टॉल करण्यासाठी ही लिंक Safari मध्ये उघडा. लिंक कॉपी करा, Safari उघडा आणि अ‍ॅड्रेस बारमध्ये पेस्ट करा.",
+  wa_copy: "लिंक कॉपी करा",
+  wa_copied: "लिंक कॉपी झाली",
   popup_rate_alert: "दर अलर्ट", popup_message: "संदेश", popup_see_rate: "लाइव्ह दर पहा", popup_view: "पहा", popup_view_all: "सर्व पहा", popup_close: "बंद करा", popup_more: "आणखी",
   home: "होम", vault: "व्हॉल्ट", jewellery: "दागिने", sip: "SIP",
   my_vault: "माझे व्हॉल्ट आणि रिडीम", catalogue: "दागिने कॅटलॉग", auto_sip: "ऑटो SIP", refer_earn: "रेफर करा आणि कमवा",
