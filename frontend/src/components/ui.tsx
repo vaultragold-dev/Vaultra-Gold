@@ -34,7 +34,7 @@ export function GoldFill({ radius: r = 16 }: { radius?: number }) {
   return (
     <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: r, overflow: "hidden" }]}>
       <LinearGradient colors={lightOr([colors.gold, colors.gold, colors.goldBright], [colors.goldBright, colors.gold, colors.goldDeep])} locations={[0, 0.45, 1]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
-      <LinearGradient colors={[lightOr("rgba(255,255,255,0.22)", "rgba(255,255,255,0.38)"), "rgba(255,255,255,0)"]} start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }} style={styles.goldSheen} />
+      <LinearGradient colors={[lightOr("rgba(255,255,255,0.22)", "rgba(255,255,255,0.38)"), "rgba(255,255,255,0)", "rgba(255,255,255,0)"]} locations={[0, 0.52, 1]} start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }} style={StyleSheet.absoluteFill} />
     </View>
   );
 }
@@ -266,7 +266,6 @@ const styles = themed(() => ({
   },
   btnText: { fontFamily: fonts.semibold, letterSpacing: -0.2 },
   btnTextGold: { fontFamily: fonts.bold, letterSpacing: 0.2 },
-  goldSheen: { position: "absolute", left: 0, right: 0, top: 0, height: "52%" },
   ornament: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 7, alignSelf: "flex-start" },
   ornLine: { width: 20, height: StyleSheet.hairlineWidth * 2, backgroundColor: colors.goldHair },
   ornDiamond: { width: 5, height: 5, backgroundColor: colors.gold, transform: [{ rotate: "45deg" }] },

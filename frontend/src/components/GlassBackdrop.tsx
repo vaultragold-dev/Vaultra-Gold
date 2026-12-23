@@ -4,6 +4,27 @@ import { StyleSheet, View } from "react-native";
 import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 
 import { useTheme } from "@/src/theme";
+import { isWeb } from "@/src/webApp";
+
+const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const mix = (a: string, b: string, t: number) => {
+  const [x, y] = [rgb(a), rgb(b)];
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("")}`;
+};
+
+/** One colour for the very top of the backdrop (light falls on it unevenly), used for the web app's status bar. */
+export function useTopColor(): string {
+  const { colors, isGlass, isLight } = useTheme();
+  if (!/^#[0-9a-f]{6}$/i.test(colors.bgA)) return "#000000";
+  if (isGlass) return mix(colors.bgA, "#FFFFFF", isLight ? 0.4 : 0.1);
+  return /^#[0-9a-f]{6}$/i.test(colors.goldBright) ? mix(colors.bgA, colors.goldBright, 0.18) : colors.bgA;
+}
+
+/** Web app: the backdrop starts in exactly the status bar's colour and fades into its own, so no line shows between them. */
+function TopFade() {
+  const top = useTopColor();
+  return <LinearGradient colors={[top, `${top}00`]} style={{ position: "absolute", left: 0, right: 0, top: 0, height: 72 }} />;
+}
 
 /**
  * Royal velvet backdrop (reacts live when the jeweller theme changes):
@@ -32,6 +53,7 @@ export function GlassBackdrop() {
           </Defs>
           <Rect x="0" y="0" width="100%" height="100%" fill="url(#glassLight)" />
         </Svg>
+        {isWeb ? <TopFade /> : null}
       </View>
     );
   }
@@ -59,6 +81,7 @@ export function GlassBackdrop() {
         <Rect x="0" y="0" width="100%" height="100%" fill="url(#royalShade)" />
         <Rect x="0" y="0" width="100%" height="100%" fill="url(#royalGlow)" />
       </Svg>
+      {isWeb ? <TopFade /> : null}
     </View>
   );
 }
