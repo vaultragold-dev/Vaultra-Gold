@@ -14,6 +14,7 @@ import { Button } from "@/src/components/ui";
 import { cleanPhoneInput, formatDobInput, isValidDob, isValidEmail } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
+import { webReferralCode } from "@/src/webApp";
 
 type Step = "phone" | "otp" | "register";
 
@@ -36,7 +37,7 @@ export default function Login() {
   const [dob, setDob] = useState("");
   const [gender, setGender] = useState("");
   const params = useLocalSearchParams<{ ref?: string }>();
-  const [referralCode, setReferralCode] = useState(String(params.ref || "").toUpperCase());
+  const [referralCode, setReferralCode] = useState(String(params.ref || webReferralCode() || "").toUpperCase());
 
   const requestOtp = async () => {
     setErr("");

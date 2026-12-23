@@ -18,6 +18,16 @@ import { storage } from "@/src/utils/storage";
 
 const WEEK = 7 * 24 * 3600 * 1000;
 
+/** Marks one sign-in: the time of its OTP login. The token itself changes at every app start, so it cannot be used. */
+function signInOf(token: string | null): string {
+  try {
+    const p = JSON.parse(atob((token || "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return String(p.otp_at || p.iat || "");
+  } catch {
+    return "";
+  }
+}
+
 export function EmailPrompt() {
   const { token, booting, user } = useApp();
   const { ready } = useAppLock();
@@ -25,7 +35,7 @@ export function EmailPrompt() {
   const insets = useSafeAreaInsets();
   const [show, setShow] = useState(false);
   const key = `email_prompt:${user?.id || ""}`;
-  const session = (token || "").slice(-16); // a new sign-in has a new token
+  const session = signInOf(token);
 
   useEffect(() => {
     if (booting || !token || !ready || !user?.id || user.email_verified) return;

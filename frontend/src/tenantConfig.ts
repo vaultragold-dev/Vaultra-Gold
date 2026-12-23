@@ -55,10 +55,25 @@ export type TenantConfig = {
   push?: boolean;
   /** set by the cloud build when the shop has connected its Apple key (iPhone push notifications) */
   pushIos?: boolean;
+  /** web app only: put in by the server that serves it (store links for the "get the app" card) */
+  web?: { appStoreUrl?: string; playStoreUrl?: string };
   storeInfo?: { name: string; address: string; city: string; state: string; pincode: string; phone: string; lat?: number | null; lng?: number | null; hours?: string };
 };
 
-export const tenantConfig = raw as TenantConfig;
+/**
+ * Web app: one browser build serves every shop. The server knows the shop from the address and writes the shop's
+ * config into the page, so the web app starts locked to that shop exactly like its phone app.
+ */
+function servedConfig(): TenantConfig | null {
+  try {
+    const c = typeof document === "undefined" ? null : JSON.parse(document.getElementById("vdg-tenant")?.textContent || "null");
+    return c?.tenantId ? (c as TenantConfig) : null;
+  } catch {
+    return null;
+  }
+}
+
+export const tenantConfig = servedConfig() || (raw as TenantConfig);
 
 /** Jeweller this build is locked to ("" in the base app). */
 export const LOCKED_TENANT_ID = tenantConfig.tenantId || "";

@@ -14,6 +14,7 @@ import { Button } from "@/src/components/ui";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 import { useNoScreenshot } from "@/src/noScreenshot";
+import { isWeb, startWebKyc, takeWebKyc, webKycReturnUrl } from "@/src/webApp";
 
 type Steps = {
   kyc_status: string;
@@ -68,6 +69,31 @@ export function InstantKyc({ steps, setSteps }: { steps: Steps; setSteps: (s: St
     if (msg) toast("success", msg);
   };
 
+  // Web app: back from DigiLocker / the ₹1 page, which open in this same window. Finish that check now.
+  useEffect(() => {
+    const back = takeWebKyc();
+    if (!back) return;
+    (async () => {
+      setBusy(back.kind === "aadhaar" ? "aadhaar" : "");
+      try {
+        if (back.kind === "aadhaar") {
+          const s = await api<Steps & { done: boolean }>(`/kyc/digilocker/${back.kid}/complete`, { method: "POST" });
+          if (s.done) await done(s, "Aadhaar verified ✓");
+          else toast("info", "DigiLocker not completed", "Please finish the DigiLocker steps and try again");
+        } else {
+          const s = await api<Steps & { status: string }>(`/kyc/bank/${back.kid}`);
+          if (s.status === "success") await done(s, "Bank account verified ✓");
+          else if (s.status === "failed") toast("error", "Bank verification failed", "Please try again");
+          else toast("info", "₹1 payment not received yet", "If you have paid, open this page again in a minute");
+        }
+      } catch (e: any) {
+        toast("error", "Could not check your verification", e.message);
+      } finally {
+        setBusy("");
+      }
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const verifyPan = async () => {
     const p = pan.trim().toUpperCase();
     if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(p)) return toast("error", "Enter a valid PAN", "Format: ABCDE1234F");
@@ -86,8 +112,9 @@ export function InstantKyc({ steps, setSteps }: { steps: Steps; setSteps: (s: St
   const verifyAadhaar = async () => {
     setBusy("aadhaar");
     try {
-      const returnUrl = Linking.createURL("kyc");
+      const returnUrl = isWeb ? webKycReturnUrl() : Linking.createURL("kyc");
       const r = await api<{ kid: string; url: string }>("/kyc/digilocker/start", { method: "POST", body: { return_url: returnUrl } });
+      if (isWeb) return startWebKyc(r.url, r.kid, "aadhaar");
       await WebBrowser.openAuthSessionAsync(r.url, returnUrl);
       const s = await api<Steps & { done: boolean }>(`/kyc/digilocker/${r.kid}/complete`, { method: "POST" });
       if (s.done) await done(s, "Aadhaar verified ✓");
@@ -102,10 +129,11 @@ export function InstantKyc({ steps, setSteps }: { steps: Steps; setSteps: (s: St
   const verifyBank = async () => {
     setBusy("bank");
     try {
-      const returnUrl = Linking.createURL("kyc");
+      const returnUrl = isWeb ? webKycReturnUrl() : Linking.createURL("kyc");
       const r = await api<{ kid: string; url: string; upi_link?: string }>("/kyc/bank/start", { method: "POST", body: { return_url: returnUrl } });
       const target = r.url || r.upi_link;
       if (!target) throw new Error("Could not create the ₹1 payment link");
+      if (isWeb) return startWebKyc(target, r.kid, "bank");
       toast("info", "Pay ₹1 from your bank account", "It is refunded automatically");
       if (poll.current) clearInterval(poll.current);
       let tries = 0;

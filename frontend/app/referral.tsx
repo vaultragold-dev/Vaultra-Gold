@@ -14,6 +14,7 @@ import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
 import { tenantConfig } from "@/src/tenantConfig";
 import { cardShadow, colors, fonts, radius, themed } from "@/src/theme";
+import { isWeb } from "@/src/webApp";
 
 type ReferralData = {
   referral_code: string;
@@ -52,7 +53,7 @@ export default function ReferralScreen() {
   // Store link carries the code so the friend's sign-up form is pre-filled
   const pkg = tenantConfig.packageName || tenantConfig.bundleId || "";
   const inviteLink = data
-    ? pkg
+    ? pkg && !isWeb // the web app's own address works for both: iPhone opens the web app, Android gets the Play Store button
       ? `https://play.google.com/store/apps/details?id=${pkg}&referrer=${encodeURIComponent(`ref=${data.referral_code}`)}`
       : `${(tenantConfig.apiBaseUrl || "https://master.vaultragold.com").replace(/\/+$/, "")}/?ref=${data.referral_code}`
     : "";
