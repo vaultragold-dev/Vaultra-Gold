@@ -12,11 +12,7 @@ async function uploadImage(file, tokenKey, path) {
   const r = await fetch(API + path, { method: 'POST', headers: { Authorization: 'Bearer ' + tok }, body: fd });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401) {
-      tokDel(tokenKey);
-      if (typeof logout === 'function') logout();
-    }
-    const err = new Error(r.status === 401 ? 'Session expired — please sign in again' : (d.detail || 'Upload failed'));
+    const err = new Error(r.status === 401 ? endSession(tokenKey, r) : (d.detail || 'Upload failed'));
     err.status = r.status;
     throw err;
   }
@@ -687,7 +683,7 @@ async function jDownload(path, fallback, btn) {
   try {
     const r = await fetch(API + path, { headers: { Authorization: 'Bearer ' + tok } });
     if (!r.ok) {
-      if (r.status === 401) { tokDel('jeweller_token'); if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
+      if (r.status === 401) throw new Error(endSession('jeweller_token', r));
       const d = await r.json().catch(() => ({}));
       throw new Error(d.detail || 'Download failed');
     }

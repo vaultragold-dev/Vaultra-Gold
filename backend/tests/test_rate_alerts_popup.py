@@ -39,7 +39,7 @@ def fresh_state():
 class Web:
     def __init__(self, client, S):
         self.c, self.S = client, S
-        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
+        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x"), "sid": "t"}, days=1)}
         self.cust = {"Authorization": "Bearer " + server.make_token("c1", "customer", days=1)}
 
     async def notes(self, cid=None, ntype=None):
@@ -65,6 +65,7 @@ def run(scenario, quiet=False):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text("CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(100) PRIMARY KEY, value TEXT)"))
+            await conn.execute(text("INSERT INTO app_settings(key, value) VALUES ('master_session', 't')"))  # the open Master Console
         S = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
         async with S() as db:
             db.add(Jeweller(id="j1", business_name="Shop One", owner_name="O", phone="9000000010", email="j1@example.com", password_hash="x", status="active"))

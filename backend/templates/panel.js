@@ -88,6 +88,22 @@ document.addEventListener('blur', (e) => {
   }
 }, true);
 
+/* A 401 ends the sign-in on this screen. The server marks it "X-Session: replaced" when the Master Console was opened on
+   another desktop; that reason is kept next to the token, so the login page of every tab can show it. */
+function noteGet(k) { try { const [s, key] = _tokStore(k); return s.getItem(key + ':note') || ''; } catch (e) { return ''; } }
+function noteSet(k, v) { try { const [s, key] = _tokStore(k); if (v) s.setItem(key + ':note', v); else s.removeItem(key + ':note'); } catch (e) {} }
+function loginNote(k) { const n = noteGet(k); return n ? `<div data-testid="login-note" role="alert" style="margin:0 0 16px;padding:12px 14px;border-radius:12px;background:#FFF7E6;border:1px solid #F2D9A2;color:#7A4E08;font-weight:600;line-height:1.45">${esc(n)}</div>` : ''; }
+const SESSION_REPLACED = SHOP_VIEW ? 'Master Panel doosre desktop par khul gaya hai, isliye yeh shop panel band ho gaya. Ise Master Panel se dobara kholein.'
+  : 'Aapka panel doosre desktop par khul gaya hai. Yahan chalane ke liye dobara login karein.';
+function endSession(tokenKey, r) {
+  const replaced = !!(r && r.headers.get('X-Session') === 'replaced');
+  if (replaced) noteSet(tokenKey, SESSION_REPLACED);
+  tokDel(tokenKey);
+  closeModal(); closeDrawer(); document.querySelectorAll('.overlay').forEach((o) => o.remove());
+  if (typeof logout === 'function') logout();
+  return replaced ? SESSION_REPLACED : 'Session expired — please sign in again';
+}
+
 function makeApi(tokenKey) {
   return async function api(path, opts = {}) {
     const h = { 'Content-Type': 'application/json' };
@@ -100,9 +116,9 @@ function makeApi(tokenKey) {
       let msg = d.detail;
       if (Array.isArray(msg)) msg = msg.map((e) => { const f = (e.loc || []).slice(-1)[0]; const n = String(f || '').replace(/_/g, ' '); return (n ? n[0].toUpperCase() + n.slice(1) + ': ' : '') + String(e.msg || '').replace(/^Value error, /, ''); }).join(' · ');
       if (r.status === 401 && !path.includes('/login') && !path.includes('/forgot-password') && !path.includes('/reset-password')) {
-        tokDel(tokenKey);
-        if (typeof logout === 'function') logout();
-        msg = 'Session expired — please sign in again';
+        const now = tokGet(tokenKey);  // another tab of this browser may have signed in again while this call was on its way
+        if (t && now && now !== t && !opts.again) return api(path, { ...opts, again: true });
+        msg = endSession(tokenKey, r);
       }
       const err = new Error(msg || 'Something went wrong');
       err.status = r.status;

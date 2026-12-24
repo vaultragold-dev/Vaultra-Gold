@@ -40,6 +40,7 @@ def run(scenario):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text("CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(100) PRIMARY KEY, value TEXT)"))
+            await conn.execute(text("INSERT INTO app_settings(key, value) VALUES ('master_session', 't')"))  # the open Master Console
         S = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
         async with S() as db:
             db.add(Jeweller(id="mvza", business_name="MVZA Jewellers", owner_name="O", phone="9000000010", email="m@example.com", password_hash="x", status="active"))
@@ -66,7 +67,7 @@ def run(scenario):
     asyncio.run(go())
 
 
-MASTER = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
+MASTER = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x"), "sid": "t"}, days=1)}
 
 
 def shop_hdr(jid):
