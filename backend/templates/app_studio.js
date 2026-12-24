@@ -2150,7 +2150,7 @@ async function studioDownload(id, kind) {
     if (!tok) { if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
     const r = await fetch(API + `/master/app-studio/${id}/download/${kind}`, { headers: { Authorization: 'Bearer ' + tok } });
     if (!r.ok) {
-      if (r.status === 401) { localStorage.removeItem('master_token'); if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
+      if (r.status === 401) throw new Error(endSession('master_token', r));
       const d = await r.json().catch(() => ({})); throw new Error(d.detail || 'Download failed');
     }
     const blob = await r.blob(); const cd = r.headers.get('Content-Disposition') || ''; const fn = (cd.match(/filename="([^"]+)"/) || [])[1] || `app.${kind}`;
@@ -2464,7 +2464,7 @@ async function signAuthFetch(path, opts = {}) {
   const tok = localStorage.getItem('master_token') || '';
   if (!tok) { if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
   const r = await fetch(API + path, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + tok } });
-  if (r.status === 401) { localStorage.removeItem('master_token'); if (typeof logout === 'function') logout(); throw new Error('Session expired — please sign in again'); }
+  if (r.status === 401) throw new Error(endSession('master_token', r));
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((typeof d.detail === 'string' && d.detail) || 'Request failed'); }
   return r;
 }

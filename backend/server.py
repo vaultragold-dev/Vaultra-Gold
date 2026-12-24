@@ -843,13 +843,40 @@ def _pw_stamp(password_hash: str) -> str:
     return hashlib.sha256(f"{JWT_SECRET}:{password_hash or ''}".encode()).hexdigest()[:16]
 
 
+# ─── One Master Console at a time ────────────────────────────────────────────
+# The whole Master Console is open on one desktop only, whichever master login is used. Every sign-in writes a new session
+# number here and puts it in the token; a token with an older number is refused, so the previous desktop closes within a
+# second or two (its rate poll gets the 401) and nothing can be saved from it. Two tabs of one browser share one sign-in.
+# A shop panel opened from the Master ("Open Shop Admin") carries the same number and closes with it.
+MASTER_SESSION_KEY = "master_session"
+SESSION_REPLACED = "Aapka panel doosre desktop par khul gaya hai. Yahan chalane ke liye dobara login karein."
+
+
+async def _new_master_session(db) -> str:
+    sid = uuid.uuid4().hex
+    await db.execute(text("INSERT INTO app_settings(key, value) VALUES (:k, :v) ON CONFLICT (key) DO UPDATE SET value = :v"),
+                     {"k": MASTER_SESSION_KEY, "v": sid})
+    await db.commit()
+    return sid
+
+
+async def _check_master_session(db, sid):
+    if not sid:  # signed in before this rule existed
+        raise HTTPException(401, "Session expired. Please sign in again.")
+    cur = (await db.execute(text("SELECT value FROM app_settings WHERE key = :k"), {"k": MASTER_SESSION_KEY})).scalar_one_or_none()
+    if sid != cur:
+        raise HTTPException(401, SESSION_REPLACED, headers={"X-Session": "replaced"})
+
+
 async def get_current_jeweller(creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer), db: AsyncSession = Depends(get_db)):
     p = decode_token(creds, "jeweller")
     result = await db.execute(select(Jeweller).where(Jeweller.id == p["sub"]))
     jeweller = result.scalar_one_or_none()
     if not jeweller:
         raise HTTPException(401, "Jeweller not found")
-    if "imp" not in p and p.get("pv") != _pw_stamp(jeweller.password_hash):
+    if "imp" in p:
+        await _check_master_session(db, p.get("msid"))
+    elif p.get("pv") != _pw_stamp(jeweller.password_hash):
         raise HTTPException(401, "Session expired. Please sign in again.")
     if jeweller.status != "active":
         raise HTTPException(401, "This shop account is suspended")
@@ -864,6 +891,8 @@ async def get_master_admin(creds: Optional[HTTPAuthorizationCredentials] = Depen
         raise HTTPException(401, "Admin not found")
     if p.get("pv") != _pw_stamp(admin.password_hash):
         raise HTTPException(401, "Session expired. Please sign in again.")
+    await _check_master_session(db, p.get("sid"))
+    admin.session_sid = p["sid"]  # not a column: the session this request came with
     return admin
 
 
@@ -4457,7 +4486,8 @@ async def master_login(body: MasterAdminLogin, request: Request, db: AsyncSessio
         _login_failed("master", body.username, ip)
         raise HTTPException(401, "Invalid credentials")
     LOGIN_FAILS.pop(f"master:{body.username}", None); LOGIN_FAILS.pop(f"master:{body.username}|{ip}", None)
-    return {"access_token": make_token(admin.id, "master_admin", {"pv": _pw_stamp(admin.password_hash)}, days=14), "admin": _admin_dict(admin, admin)}
+    sid = await _new_master_session(db)  # the desktop that was open until now closes
+    return {"access_token": make_token(admin.id, "master_admin", {"pv": _pw_stamp(admin.password_hash), "sid": sid}, days=14), "admin": _admin_dict(admin, admin)}
 
 
 class PasswordChange(BaseModel):
@@ -4482,7 +4512,7 @@ async def master_change_password(body: PasswordChange, admin: MasterAdmin = Depe
     await audit(db, "master", admin, "password.change", admin.username, {})
     await db.commit()
     # old sessions (other browsers) stop working; this one continues with a fresh token
-    return {"ok": True, "access_token": make_token(admin.id, "master_admin", {"pv": _pw_stamp(admin.password_hash)}, days=14)}
+    return {"ok": True, "access_token": make_token(admin.id, "master_admin", {"pv": _pw_stamp(admin.password_hash), "sid": getattr(admin, "session_sid", "")}, days=14)}
 
 
 def _admin_dict(a, me=None) -> dict:
@@ -5073,7 +5103,7 @@ async def master_jeweller_impersonate(jeweller_id: str, admin: MasterAdmin = Dep
     if j.status != "active":
         raise HTTPException(400, "This shop is suspended. Activate it first to open its panel.")
     n = now_utc()
-    tok = jwt.encode({"sub": j.id, "role": "jeweller", "imp": admin.id, "iat": n, "exp": n + timedelta(hours=4)}, JWT_SECRET, algorithm="HS256")
+    tok = jwt.encode({"sub": j.id, "role": "jeweller", "imp": admin.id, "msid": getattr(admin, "session_sid", ""), "iat": n, "exp": n + timedelta(hours=4)}, JWT_SECRET, algorithm="HS256")
     await audit(db, "master", admin, "shop.open_panel", j.business_name, {}, j.id)
     await db.commit()
     return {

@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shop Panel</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
-<script src="/api/admin/assets/panel.js?v=20261210d"></script>
-<script src="/api/admin/assets/panel_ext.js?v=20261218a"></script>
+<script src="/api/admin/assets/panel.js?v=20261224a"></script>
+<script src="/api/admin/assets/panel_ext.js?v=20261224a"></script>
 <script src="/api/admin/assets/panel_v4.js?v=20261218a"></script>
 </head>
 <body>
@@ -40,7 +40,7 @@ function loginView() {
       <div class="stats"><div><b>24K</b><span>99.9% pure</span></div><div><b>999</b><span>fine silver</span></div><div><b>Live</b><span>market rates</span></div></div>
     </div>
     <div class="auth-form">${S.fp ? forgotBox() : `<form class="auth-box" onsubmit="doLogin(event)">
-      <h2>Welcome back</h2><p>Sign in to manage your store</p>
+      <h2>Welcome back</h2><p>Sign in to manage your store</p>${loginNote('jeweller_token')}
       <div class="field"><label>Email or Username</label><input class="input" id="le" type="text" autocomplete="username" required placeholder="you@store.com or admin" value="${esc(S.loginIdent || '')}"></div>
       <div class="field"><label>Password</label><input class="input" id="lp" type="password" autocomplete="current-password" required placeholder="••••••••"></div>
       <button class="btn primary" id="login-btn" type="submit">Sign in</button>
@@ -126,7 +126,7 @@ async function doLogin(e) {
   try {
     const r = await api('/jeweller/login', { method: 'POST', body: { email: $('#le').value.trim(), password: $('#lp').value } });
     if (S.tenant && r.jeweller.id !== S.tenant.id) throw new Error('This account does not belong to ' + S.tenant.business_name);
-    tokSet('jeweller_token', r.access_token);
+    noteSet('jeweller_token', ''); tokSet('jeweller_token', r.access_token);
     S.me = r.jeweller; boot();
   } catch (err) { $('#lerr').textContent = err.message; b.disabled = false; b.textContent = 'Sign in'; }
 }
@@ -937,6 +937,7 @@ setInterval(() => { if (S.me && typeof loadMsgs === 'function') loadMsgs(true); 
   try { const r = await fetch(`${API}/tenant/resolve?host=${encodeURIComponent(location.hostname)}`); if (r.ok) { S.tenant = (await r.json()).jeweller; document.title = S.tenant.business_name + ' · Shop Panel'; } } catch {}
   // Opened by the Master: the one-time sign-in arrives after the # (it is never sent to the server or kept in history)
   const urlTok = (location.hash.match(/[#&]t=([^&]+)/) || [])[1];
+  if (urlTok && SHOP_VIEW) noteSet('jeweller_token', '');
   if (urlTok && SHOP_VIEW) tokSet('jeweller_token', decodeURIComponent(urlTok));
   if (location.hash || location.search) history.replaceState(null, '', window.location.pathname);
   if (tokGet('jeweller_token')) boot(); else render();

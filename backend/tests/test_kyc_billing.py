@@ -24,8 +24,8 @@ import server  # noqa: E402
 from database import Base, get_db  # noqa: E402
 from models import Customer, Jeweller, KycCheck, MasterAdmin  # noqa: E402
 
-M = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
-VIEWER = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
+M = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp("x"), "sid": "t"}, days=1)}
+VIEWER = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", {"pv": server._pw_stamp("x"), "sid": "t"}, days=1)}
 
 
 def shop(jid):
@@ -38,6 +38,7 @@ def run(scenario):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text("CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(100) PRIMARY KEY, value TEXT)"))
+            await conn.execute(text("INSERT INTO app_settings(key, value) VALUES ('master_session', 't')"))  # the open Master Console
         S = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
         async with S() as db:
             for jid, name in (("j1", "MVZA Jewels"), ("j2", "Balaji Jewellers")):

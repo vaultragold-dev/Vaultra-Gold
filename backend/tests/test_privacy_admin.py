@@ -83,8 +83,8 @@ async def seed(S):
 class Web:
     def __init__(self, client, S):
         self.c, self.S = client, S
-        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp(OWNER_HASH)}, days=1)}
-        self.helper = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", {"pv": server._pw_stamp("x")}, days=1)}
+        self.owner = {"Authorization": "Bearer " + server.make_token("a1", "master_admin", {"pv": server._pw_stamp(OWNER_HASH), "sid": "t"}, days=1)}
+        self.helper = {"Authorization": "Bearer " + server.make_token("a2", "master_admin", {"pv": server._pw_stamp("x"), "sid": "t"}, days=1)}
 
     async def get(self, path, who):
         return await self.c.get("/api" + path, headers=who)
@@ -99,6 +99,7 @@ def run(scenario):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text("CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(100) PRIMARY KEY, value TEXT)"))
+            await conn.execute(text("INSERT INTO app_settings(key, value) VALUES ('master_session', 't')"))  # the open Master Console
         S = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
         await seed(S)
 
@@ -287,6 +288,17 @@ def test_main_admin_creates_the_login_and_it_signs_in_restricted():
         assert not leaks(await w.get("/master/transactions", me))
         boss = (await w.c.post("/api/master/login", json={"username": "boss", "password": OWNER_PW})).json()
         assert boss["admin"]["role"] == "owner" and boss["admin"]["hide_customers"] is False
+        # one Master Console at a time: this sign-in closed the support desk's
+        assert (await w.get("/master/me", me)).status_code == 401
+        w.owner = {"Authorization": "Bearer " + boss["access_token"]}
+
+        async def desk():
+            """The support login's token inside the session that is open now, so both logins can be checked side by side."""
+            async with w.S() as db:
+                sid = (await db.execute(server.text("SELECT value FROM app_settings WHERE key = 'master_session'"))).scalar_one()
+                a = await db.get(MasterAdmin, made["id"])
+                return {"Authorization": "Bearer " + server.make_token(a.id, "master_admin", {"pv": server._pw_stamp(a.password_hash), "sid": sid}, days=1)}
+        me = await desk()
 
         listed = (await w.get("/master/admins", w.owner)).json()
         assert [(a["username"], a["role"], a["you"]) for a in listed if a["username"] != "helper"] in (
@@ -297,9 +309,10 @@ def test_main_admin_creates_the_login_and_it_signs_in_restricted():
         assert (await w.post(f"/master/admins/{made['id']}/password", w.owner, {"new_password": "Other#Secret2026"})).status_code == 200
         # a new password ends the old sign-in of that login
         assert (await w.get("/master/me", me)).status_code == 401
-        me = {"Authorization": "Bearer " + (await w.c.post("/api/master/login", json={"username": "support1", "password": "Other#Secret2026"})).json()["access_token"]}
         assert (await w.c.post("/api/master/login", json={"username": "support1", "password": "Desk#Secret2026"})).status_code == 401
         assert (await w.c.post("/api/master/login", json={"username": "support1", "password": "Other#Secret2026"})).status_code == 200
+        w.owner = {"Authorization": "Bearer " + (await w.c.post("/api/master/login", json={"username": "boss", "password": OWNER_PW})).json()["access_token"]}
+        me = await desk()
         assert (await w.c.delete("/api/master/admins/a1", headers=w.owner)).status_code == 400   # not yourself
         assert (await w.c.delete(f"/api/master/admins/{made['id']}", headers=me)).status_code == 403
         assert (await w.c.delete(f"/api/master/admins/{made['id']}", headers=w.owner)).status_code == 200

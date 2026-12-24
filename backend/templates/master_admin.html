@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vaultra · Master Console</title>
 <link rel="stylesheet" href="/api/admin/assets/panel.css?v=20261207a">
-<script src="/api/admin/assets/panel.js?v=20261210d"></script>
-<script src="/api/admin/assets/panel_ext.js?v=20261218a"></script>
+<script src="/api/admin/assets/panel.js?v=20261224a"></script>
+<script src="/api/admin/assets/panel_ext.js?v=20261224a"></script>
 </head>
 <body class="lux">
 <div id="root"></div>
@@ -23,7 +23,7 @@ const S = { tab: localStorage.getItem('mp_tab') || 'overview', me: JSON.parse(lo
 const noCust = () => !!(S.me && S.me.hide_customers);
 </script>
 <script src="/api/admin/assets/master_ext.js?v=20261216c"></script>
-<script src="/api/admin/assets/app_studio.js?v=20261216b"></script>
+<script src="/api/admin/assets/app_studio.js?v=20261224a"></script>
 <script>
 const NAV_ALL = [
   ['Platform', [['overview', 'Overview', 'dashboard'], ['jewellers', 'Shops', 'store'], ['studio', 'App Studio', 'image'], ['pricing', 'Pricing', 'commission'], ['admins', 'Admin Users', 'shield']]],
@@ -45,7 +45,7 @@ function loginView() {
       <div class="brand" style="padding:0;border:0"><div class="logo"><div class="mark">V</div><div><div class="name" style="color:#fff">Vaultra</div><div class="sub" style="color:#B9AF95">Master Console</div></div></div></div>
       <div><h1>Every jeweller. Every gram. <em>One console.</em></h1><p>Onboard partner stores, manage live pricing and track pooled procurement across the platform.</p></div>
       <div class="stats"><div><b>Multi-store</b><span>white-label apps</span></div><div><b>10g</b><span>pool procurement</span></div></div></div>
-    <div class="auth-form"><form class="auth-box" onsubmit="doLogin(event)"><h2>Master sign in</h2><p>Platform administrators only</p>
+    <div class="auth-form"><form class="auth-box" onsubmit="doLogin(event)"><h2>Master sign in</h2><p>Platform administrators only</p>${loginNote('master_token')}
       <div class="field"><label>Username</label><input class="input" id="lu" required autocomplete="username" placeholder="Username"></div>
       <div class="field"><label>Password</label><input class="input" id="lp" type="password" required autocomplete="current-password" placeholder="••••••••"></div>
       <button class="btn primary" id="login-btn">Sign in</button><div class="err" id="lerr"></div></form></div></div>`;
@@ -53,7 +53,7 @@ function loginView() {
 async function doLogin(e) {
   e.preventDefault(); const b = $('#login-btn'); b.disabled = true;
   try { const r = await api('/master/login', { method: 'POST', body: { username: $('#lu').value.trim(), password: $('#lp').value } });
-    localStorage.setItem('master_token', r.access_token); localStorage.setItem('master_me', JSON.stringify(r.admin)); S.me = r.admin; boot();
+    noteSet('master_token', ''); localStorage.setItem('master_token', r.access_token); localStorage.setItem('master_me', JSON.stringify(r.admin)); S.me = r.admin; boot();
   } catch (err) { $('#lerr').textContent = err.message; b.disabled = false; }
 }
 function logout() { localStorage.removeItem('master_token'); localStorage.removeItem('master_me'); S.me = null; render(); }
@@ -678,6 +678,11 @@ async function refreshMe() {
   try { const was = noCust(); const m = await api('/master/me'); S.me = m; localStorage.setItem('master_me', JSON.stringify(m)); if (was !== noCust()) boot(); else render(); }
   catch (e) { if (e.status === 401) logout(); }
 }
+// The other tabs of this browser follow: signed out here = closed there too, signed in again = opened again.
+window.addEventListener('storage', (e) => {
+  if (e.key !== 'master_token') return;
+  if (!e.newValue) { closeModal(); closeDrawer(); S.me = null; render(); } else if (!e.oldValue) location.reload();
+});
 if (localStorage.getItem('master_token')) { boot(); refreshMe(); } else render();
 </script>
 </body>
