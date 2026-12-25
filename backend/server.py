@@ -254,16 +254,38 @@ def _current_contract(symbol) -> str:
 MT5_FROZEN_SECONDS = int(os.environ.get("MT5_FROZEN_SECONDS") or 180)
 MARKET_TZ = timezone(timedelta(hours=5, minutes=30))  # IST
 MARKET_OPEN, MARKET_CLOSE = (9, 0), (23, 30)          # MCX, Monday to Friday
+MARKET_EVENING = (17, 0)                              # MCX evening session starts
+# Weekday MCX holidays: the rate stands still because the market is shut, so buying stays open at the last closing rate,
+# as on nights and weekends. "full" = shut all day, "morning" = opens at 17:00, "evening" = shuts at 17:00.
+# MCX publishes next year's list every December: add it here. For a holiday declared at short notice, Master can turn
+# off "Pause buying when rates stop moving" for the day.
+MCX_HOLIDAYS = {
+    "2026-12-25": "full",     # Christmas
+    "2027-01-01": "evening",  # New Year Day
+    "2027-01-26": "full",     # Republic Day
+    "2027-03-10": "morning",  # Id-Ul-Fitr
+    "2027-03-22": "morning",  # Holi
+    "2027-03-26": "full",     # Good Friday
+    "2027-04-14": "morning",  # Dr. Babasaheb Ambedkar Jayanti
+    "2027-04-15": "morning",  # Ram Navami
+    "2027-04-19": "morning",  # Mahavir Jayanti
+    "2027-05-17": "morning",  # Bakri Id
+    "2027-06-16": "morning",  # Muharram
+    "2027-10-29": "full",     # Diwali Laxmi Pujan (only a short Muhurat session)
+}
 RATE_MOVE = {"at": None, "sig": None, "frozen": False}  # when gold or silver last changed
 
 
 def market_session_start(now: Optional[datetime] = None) -> Optional[datetime]:
-    """Start of today's session if the market should be trading right now, else None (nights, weekends)."""
+    """Start of today's session if the market should be trading right now, else None (nights, weekends, MCX holidays)."""
     n = (now or now_utc()).astimezone(MARKET_TZ)
-    if n.weekday() >= 5:
+    holiday = MCX_HOLIDAYS.get(n.date().isoformat())
+    if n.weekday() >= 5 or holiday == "full":
         return None
-    start = n.replace(hour=MARKET_OPEN[0], minute=MARKET_OPEN[1], second=0, microsecond=0)
-    end = n.replace(hour=MARKET_CLOSE[0], minute=MARKET_CLOSE[1], second=0, microsecond=0)
+    opens = MARKET_EVENING if holiday == "morning" else MARKET_OPEN
+    closes = MARKET_EVENING if holiday == "evening" else MARKET_CLOSE
+    start = n.replace(hour=opens[0], minute=opens[1], second=0, microsecond=0)
+    end = n.replace(hour=closes[0], minute=closes[1], second=0, microsecond=0)
     return start if start <= n <= end else None
 
 
