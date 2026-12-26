@@ -896,6 +896,7 @@ async def get_current_jeweller(creds: Optional[HTTPAuthorizationCredentials] = D
     jeweller = result.scalar_one_or_none()
     if not jeweller:
         raise HTTPException(401, "Jeweller not found")
+    jeweller.opened_by_master = "imp" in p  # not a column: Master opened this shop's panel
     if "imp" in p:
         await _check_master_session(db, p.get("msid"))
     elif p.get("pv") != _pw_stamp(jeweller.password_hash):
@@ -2049,7 +2050,7 @@ KYC_CFG = {
     # Optional PEM from Cashfree → Developers → Two-Factor Authentication. Without it the server IP must be whitelisted there.
     "public_key": os.environ.get("CASHFREE_KYC_PUBLIC_KEY", "").replace("\\n", "\n"),
     "pan_api": "auto",                # auto = PAN only unless the app sends name + DOB | lite = always name + DOB (PAN Lite)
-    "auto_approve": True,             # PAN valid + name matches → KYC approved instantly
+    "auto_approve": True,             # PAN and Aadhaar both verified and their names match → KYC approved instantly
     "min_name_match": 0.6,
     "require_aadhaar_redeem": False,  # ask DigiLocker before physical redemption
     "require_bank_redeem": False,     # ask bank verification before redemption
@@ -2143,12 +2144,11 @@ def _kyc_evaluate(customer):
     pan = auto.get("pan") or {}
     if not pan.get("verified"):
         return
-    names = [n for n in (_profile_name(customer), (auto.get("aadhaar") or {}).get("name"), (auto.get("bank") or {}).get("name")) if n]
-    # SECURITY: with no independent name to corroborate the PAN, do NOT auto-approve (was `or [1.0]`,
-    # which let a blank-name account verify under any third-party PAN). Fall back to 0.0 → stays pending
-    # for manual review; the PAN name still becomes the account name below.
-    score = max([ks.name_match(pan.get("name", ""), n) for n in names] or [0.0])
-    auto["name_score"] = round(score, 2)
+    # SECURITY: only the Aadhaar name (from DigiLocker, opened with the Aadhaar holder's own OTP) can confirm the PAN.
+    # The name typed in the app can only hold an approval back: anyone can type the name of someone else's PAN.
+    pan_name, ad_name, typed = pan.get("name") or "", (auto.get("aadhaar") or {}).get("name") or "", _profile_name(customer)
+    score = ks.name_match(pan_name, ad_name) if ad_name else None
+    auto["name_score"] = score
     data = dict(customer.kyc_data or {})
     data["auto"] = auto
     data["full_name"] = pan.get("name") or data.get("full_name")
@@ -2156,19 +2156,28 @@ def _kyc_evaluate(customer):
     if customer.kyc_status == "approved":
         customer.kyc_data = data
         return
-    if KYC_CFG["auto_approve"] and score >= float(KYC_CFG["min_name_match"]):
-        customer.kyc_status = "approved"
-        data["reviewed_by"] = "Auto (Cashfree PAN verification)"
-        data["reviewed_at"] = now_iso()
-        data["note"] = ""
-        if not _profile_name(customer) and pan.get("name"):
-            parts = pan["name"].title().split()
-            customer.first_name, customer.last_name = parts[0], " ".join(parts[1:])
-    else:
-        customer.kyc_status = "pending"
-        data["submitted_at"] = data.get("submitted_at") or now_iso()
-        data["note"] = (f"Name on PAN ({pan.get('name')}) does not match the profile name — please review" if names
-                        else f"PAN verified ({pan.get('name')}). No other name to compare with — please check the customer's ID")
+    matched = score is not None and score >= float(KYC_CFG["min_name_match"])
+    if KYC_CFG["auto_approve"] and matched and ks.name_fits(pan_name, typed):
+        _kyc_decided(customer, data, True, "Auto (PAN and Aadhaar names match)")
+        return
+    customer.kyc_status = "pending"
+    data["submitted_at"] = data.get("submitted_at") or now_iso()
+    data["note"] = (f"PAN verified ({pan_name}). Please also verify Aadhaar with DigiLocker to complete KYC" if score is None
+                    else f"Name on PAN ({pan_name}) and name on Aadhaar ({ad_name}) do not match. The store will review it" if not matched
+                    else f"PAN ({pan_name}) and Aadhaar match, but the name in the app is {typed}. The store will review it" if not ks.name_fits(pan_name, typed)
+                    else f"PAN ({pan_name}) and Aadhaar match. The store will review it")
+    customer.kyc_data = data
+
+
+def _kyc_decided(customer, data, approve, by, note=""):
+    """Approve or reject a KYC and keep who did it and when. `data` must be a copy of kyc_data: SQLAlchemy does not
+    save a JSON value that was changed in place, which is how the reviewer's name used to get lost."""
+    customer.kyc_status = "approved" if approve else "rejected"
+    data.update({"reviewed_by": by, "reviewed_at": now_iso(), "note": note})
+    pan_name = ((data.get("auto") or {}).get("pan") or {}).get("name") or ""
+    if approve and pan_name and not _profile_name(customer):
+        first, *rest = pan_name.title().split()
+        customer.first_name, customer.last_name = first, " ".join(rest)
     customer.kyc_data = data
 
 
@@ -4402,12 +4411,9 @@ async def jeweller_kyc_decide(customer_id: str, approve: bool = True, note: str 
     c = result.scalar_one_or_none()
     if not c:
         raise HTTPException(404, "No pending KYC for this customer")
-    c.kyc_status = "approved" if approve else "rejected"
-    kyc = c.kyc_data or {}
-    kyc["reviewed_by"] = jeweller.owner_name
-    kyc["reviewed_at"] = now_iso()
-    kyc["note"] = note
-    c.kyc_data = kyc
+    by = "Master (opened the shop panel)" if getattr(jeweller, "opened_by_master", False) else f"{jeweller.owner_name or jeweller.business_name} (shop)"
+    _kyc_decided(c, dict(c.kyc_data or {}), approve, by, note)
+    await audit(db, "jeweller", jeweller, "kyc." + c.kyc_status, _cname(c), {"by": by}, jeweller_id=c.jeweller_id)
     await db.commit()
     return customer_dict(c)
 
@@ -6642,7 +6648,7 @@ async def mp_kyc_decide(cid: str, approve: bool, admin: MasterAdmin = Depends(ge
         raise HTTPException(404, "Customer not found")
     if c.kyc_status != "pending":
         raise HTTPException(400, "KYC has not been submitted or is already decided")
-    c.kyc_status = "approved" if approve else "rejected"
+    _kyc_decided(c, dict(c.kyc_data or {}), approve, f"{admin.name or admin.username} (Master)")
     await audit(db, "master", admin, "kyc." + c.kyc_status, _cname(c), jeweller_id=c.jeweller_id)
     await db.commit()
     return customer_dict(c)

@@ -129,7 +129,7 @@ function vMKyc() {
   const head = ph('KYC', 'Identity checks across all shops.', `<div class="seg">${[['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['all', 'All']].map(([k, l]) => `<button class="${S.mk === k ? 'on' : ''}" onclick="S.mk='${k}';loadMKyc()">${l}</button>`).join('')}</div>`);
   const k = S.mkyc; if (!k) return head + loading;
   return head + kycSettingsCard() + kycBillingCard() + `<div class="card"><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Shop</th><th>PAN</th><th>Instant checks</th><th>Photo</th><th>Status</th><th></th></tr></thead><tbody>
-    ${k.length ? k.map((c) => `<tr><td><b>${esc(c.name)}</b><div class="sub">${phoneFmt(c.phone)}</div></td><td>${esc(c.shop)}</td><td><code>${esc((c.kyc || {}).pan || '—')}</code></td><td>${kycAutoBadges(c.kyc || {})}</td><td>${(c.kyc || {}).photo_id ? '<span class="badge green plain">Added</span>' : '<span class="badge plain">None</span>'}</td><td>${statusBadge(c.kyc_status)}</td>
+    ${k.length ? k.map((c) => `<tr><td><b>${esc(c.name)}</b><div class="sub">${phoneFmt(c.phone)}</div></td><td>${esc(c.shop)}</td><td><code>${esc((c.kyc || {}).pan || '—')}</code></td><td>${kycAutoBadges(c.kyc || {})}${kycNames(c.kyc || {}, c)}</td><td>${(c.kyc || {}).photo_id ? '<span class="badge green plain">Added</span>' : '<span class="badge plain">None</span>'}</td><td>${statusBadge(c.kyc_status)}</td>
       <td class="r" style="white-space:nowrap"><button class="btn sm" onclick="mKycView('${c.id}')">${icon('eye')} Full details</button> ${c.kyc_status === 'pending' ? `<button class="btn sm danger" onclick="mKyc('${c.id}',false)">Reject</button> <button class="btn sm primary" onclick="mKyc('${c.id}',true)">Approve</button>` : ''}</td></tr>`).join('') : emptyRow(7, 'Nothing here')}</tbody></table></div></div>`;
 }
 function kycSettingsCard() {
@@ -149,7 +149,7 @@ function kycSettingsCard() {
       <textarea class="input" id="ks_pub" rows="3" style="height:auto;font-family:monospace;font-size:12px" placeholder="-----BEGIN PUBLIC KEY-----"></textarea>
       <div class="sub">Cashfree blocks every call until this server is trusted. Either whitelist this server's IP in Cashfree → Developers → Two-Factor Authentication, or generate a Public Key there and paste the file here. "Test connection" shows the IP Cashfree sees.</div></div>
     <div class="ctl-row"><div><b>Instant KYC on</b><div class="sub">Customers see PAN / DigiLocker / Bank buttons in the app</div></div>${sw2('ks_on', c.enabled)}</div>
-    <div class="ctl-row"><div><b>Auto-approve when PAN name matches</b><div class="sub">Mismatches go to the shop's KYC queue</div></div>${sw2('ks_auto', c.auto_approve)}</div>
+    <div class="ctl-row"><div><b>Auto-approve when PAN and Aadhaar names match</b><div class="sub">Everything else waits in the shop's KYC queue</div></div>${sw2('ks_auto', c.auto_approve)}</div>
     <div class="ctl-row"><div><b>Require Aadhaar (DigiLocker) before redemption</b><div class="sub">Turn on once DigiLocker is live</div></div>${sw2('ks_req_ad', c.require_aadhaar_redeem)}</div>
     <div class="ctl-row"><div><b>Require verified bank account before redemption</b><div class="sub">Turn on once Reverse Penny Drop is live</div></div>${sw2('ks_req_bank', c.require_bank_redeem)}</div>
     <div class="sub" style="margin-top:8px">Webhook URL for Cashfree → Developers → Webhooks: <code>${location.origin}/api/kyc/cashfree/webhook</code></div>

@@ -254,6 +254,15 @@ function kycAutoBadges(k) {
   if (!a.pan && !a.aadhaar && !a.bank) return '<span class="sub">Manual</span>';
   return b(a.pan && a.pan.verified, 'PAN') + b(a.aadhaar && a.aadhaar.verified, 'Aadhaar') + b(a.bank && a.bank.verified, 'Bank');
 }
+/* The names KYC compares, one under the other, so a spelling difference is seen at a glance */
+function kycNames(k, c, withNote) {
+  const a = (k && k.auto) || {}, p = a.pan || {}, ad = a.aadhaar || {};
+  if (!p.verified) return '';
+  const line = (l, v) => `<div style="display:flex;gap:8px;line-height:1.5"><span class="sub" style="min-width:58px">${l}</span><b>${esc(v)}</b></div>`;
+  const res = !ad.verified ? '<span class="badge amber">Waiting for Aadhaar</span>'
+    : a.name_score >= 0.6 ? `<span class="badge green">PAN and Aadhaar match ${Math.round(a.name_score * 100)}%</span>` : '<span class="badge red">PAN and Aadhaar do not match</span>';
+  return `<div data-testid="kyc-names" style="margin:4px 0">${line('PAN', p.name || '—')}${line('Aadhaar', ad.verified ? ad.name || '—' : 'not verified yet')}${line('In app', c.name || '—')}<div style="margin-top:4px">${res}</div>${withNote && ad.verified && a.name_score >= 0.6 && k.note ? `<div class="sub" style="color:#B54708">${esc(k.note)}</div>` : ''}</div>`;
+}
 function kycAutoRows(k) {
   const a = (k && k.auto) || {};
   if (!a.pan && !a.aadhaar && !a.bank) return '';
@@ -263,7 +272,6 @@ function kycAutoRows(k) {
     ${row('PAN', p.verified ? `✅ ${esc(p.name || '')} · <code>${esc(p.pan_masked || '')}</code>` : '—')}
     ${row('Aadhaar (DigiLocker)', ad.verified ? `✅ ${esc(ad.name || '')} · XXXX ${esc(ad.aadhaar_last4 || '')}${ad.city ? ' · ' + esc(ad.city) : ''}` : '—')}
     ${row('Bank account', bk.verified ? `✅ ${esc(bk.name || '')} · ${esc(bk.bank || bk.ifsc || '')} ${esc(bk.account_masked || '')}` : '—')}
-    ${a.name_score != null ? row('Name match', `${Math.round(a.name_score * 100)}%`) : ''}
     ${k.note ? `<div class="note" style="margin-top:8px">${esc(k.note)}</div>` : ''}</div>`;
 }
 function kycDetails(c, photoPath, tokenKey, actions = '') {
@@ -281,7 +289,8 @@ function kycDetails(c, photoPath, tokenKey, actions = '') {
         <div class="kv"><span>Email</span><b>${esc(c.email || '—')}</b></div>
         <div class="kv"><span>Wallet ID</span><b><code>${esc(c.wallet_id)}</code></b></div>
         <div class="kv"><span>Submitted</span><b>${k.submitted_at ? dt(k.submitted_at) : '—'}</b></div>
-        ${k.reviewed_by ? `<div class="kv"><span>Approved by</span><b>${esc(k.reviewed_by)}</b></div>` : ''}
+        ${k.reviewed_by ? `<div class="kv"><span>${c.kyc_status === 'rejected' ? 'Rejected by' : 'Approved by'}</span><b>${esc(k.reviewed_by)}${k.reviewed_at ? `<div class="sub">${dt(k.reviewed_at)}</div>` : ''}</b></div>` : ''}
+        ${kycNames(k, c)}
         ${kycAutoRows(k)}
         <div class="kv"><span>Customer since</span><b>${dOnly(c.created_at)}</b></div>
       </div></div></div>${actions ? `<div class="modal-f">${actions}</div>` : ''}`, true);
