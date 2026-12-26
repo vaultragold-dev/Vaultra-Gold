@@ -1905,13 +1905,26 @@ async function saveMarginsAndNext(nextStep) {
   const n = (id) => Number(document.getElementById(id)?.value || 0);
   const body = { gold_per_g: n('st_m_gold_markup'), silver_per_g: n('st_m_silver'), gold22_per_g: n('st_m_gold22'), gold18_per_g: n('st_m_gold18') };
   if (Object.values(body).some((v) => !(v >= 0))) return toast('Margins cannot be negative', true);
+  // Only a margin that was changed here is saved: "Next" alone must never write this page's old values over the shop's.
+  const seen = (id) => Number(document.getElementById(id)?.defaultValue || 0);
+  const was = { gold_per_g: seen('st_m_gold_markup'), silver_per_g: seen('st_m_silver'), gold22_per_g: seen('st_m_gold22'), gold18_per_g: seen('st_m_gold18') };
+  if (Object.keys(body).every((k) => body[k] === was[k])) return studioSaveAndNext(nextStep);
   const b = document.getElementById('studio-save'); if (b) b.disabled = true;
+  const a = (S.studio?.apps || []).find((x) => x.id === S.studioSel);
   try {
-    await api('/master/v3/pricing/' + S.studioSel, { method: 'PUT', body });
-    const a = (S.studio?.apps || []).find((x) => x.id === S.studioSel);
+    await api('/master/v3/pricing/' + S.studioSel, { method: 'PUT', body: { ...body, was } });
     if (a) Object.assign(a, { gold_commission_per_g: body.gold_per_g, silver_commission_per_g: body.silver_per_g, gold22_commission_per_g: body.gold22_per_g, gold18_commission_per_g: body.gold18_per_g });
     toast('Margins saved');
-  } catch (e) { toast(e.message, true); if (b) b.disabled = false; return; }
+  } catch (e) {
+    toast(e.message, true); if (b) b.disabled = false;
+    if (e.status === 409 && a) {  // the shop changed them meanwhile: show what is saved now
+      try {
+        const now = (await api('/master/v3/pricing')).shops.find((x) => x.id === a.id);
+        if (now) { for (const k of ['gold', 'silver', 'gold22', 'gold18']) a[k + '_commission_per_g'] = now[k + '_commission_per_g']; render(); }
+      } catch (_) { /* the message above already says to refresh */ }
+    }
+    return;
+  }
   studioSaveAndNext(nextStep);
 }
 

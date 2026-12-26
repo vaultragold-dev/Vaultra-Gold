@@ -342,7 +342,9 @@ def now_iso():
 
 
 def r4(x):
-    return math.floor(x * 10000) / 10000
+    """Cut to 4 decimals. The small addition is for numbers like 0.0384, which the computer holds as 383.99999 units: without
+    it, cutting an already cut weight again took away another 0.0001 g."""
+    return math.floor(x * 10000 + 1e-6) / 10000
 
 
 def r2(x):
@@ -2700,8 +2702,12 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
     cu = customer_dict(customer)
     ap = (await db.execute(select(RedeemPass).where(RedeemPass.customer_id == customer.id, RedeemPass.status == "active",
                                                     RedeemPass.expires_at > now_utc()).order_by(desc(RedeemPass.created_at)).limit(1))).scalar_one_or_none()
-    value = r2(cu["gold_grams"] * sell)
+    # Gold is taken out at the store, gram for gram: nothing is sold back, so what a customer holds is worth today's buy
+    # rate. (Valued at the sell rate, 3% lower, every new purchase showed a loss at once.)
+    value = r2(cu["gold_grams"] * buy)
     pnl = r2(value - cu["invested"])
+    if abs(pnl) <= buy / 10000:  # grams are cut to 4 decimals: less than 0.0001 g is rounding, not a gain or a loss
+        pnl = 0.0
     pnl_pct = r2(pnl / cu["invested"] * 100) if cu["invested"] > 0 else 0
     # Gold and silver side by side, and what has been taken out of the vault so far. "Redeemed" = collected at the
     # store (completed); a redemption still waiting at the counter is "pending"; reversed and failed ones do not count.
@@ -2725,7 +2731,7 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
 
     def _holding(metal, have, rate_buy, rate_sell):
         x = red[metal]
-        return {"grams": r4(have), "buy_rate": rate_buy, "sell_rate": rate_sell, "value": r2(have * rate_sell),
+        return {"grams": r4(have), "buy_rate": rate_buy, "sell_rate": rate_sell, "value": r2(have * rate_buy),
                 "redeemed_grams": r4(x["grams"]), "redeemed_count": x["count"], "pending_grams": r4(x["pending_grams"]),
                 "last_redeemed_at": x["last_at"].isoformat() if x["last_at"] else None}
 
@@ -5881,12 +5887,40 @@ async def jp_holding_detail(customer_id: str, jeweller: Jeweller = Depends(get_c
     }
 
 
+class CommissionSeen(BaseModel):
+    """The margins the page was showing when it was opened."""
+    gold_per_g: Optional[float] = None
+    silver_per_g: Optional[float] = None
+    gold22_per_g: Optional[float] = None
+    gold18_per_g: Optional[float] = None
+
+
 class CommissionUpdate(BaseModel):
     # Margins are added on top of the live rate and can never be negative (no selling below cost)
     gold_per_g: float = Field(ge=0, le=1000)
     silver_per_g: float = Field(ge=0, le=100)
     gold22_per_g: Optional[float] = Field(default=None, ge=0, le=1000)
     gold18_per_g: Optional[float] = Field(default=None, ge=0, le=1000)
+    was: Optional[CommissionSeen] = None
+
+
+COMMISSION_COLS = {"gold_per_g": "gold_commission_per_g", "silver_per_g": "silver_commission_per_g",
+                   "gold22_per_g": "gold22_commission_per_g", "gold18_per_g": "gold18_commission_per_g"}
+
+
+def check_commission_page(j, body: "CommissionUpdate", need_was: bool = False):
+    """A page left open must not write its old margins over newer ones (App Studio once set a shop's commission back to
+    0 this way). The page sends the margins it was showing; when they are no longer the saved ones, nothing is saved."""
+    now = {k: r2(max(0.0, getattr(j, col) or 0)) for k, col in COMMISSION_COLS.items()}
+    if all(getattr(body, k) is None or r2(getattr(body, k)) == now[k] for k in now):
+        return  # nothing changes
+    if body.was is None:
+        old = need_was
+    else:
+        old = any(getattr(body.was, k) is not None and r2(max(0.0, getattr(body.was, k))) != now[k] for k in now)
+    if old:
+        raise HTTPException(409, f"Commission not saved: this page is showing old values. Saved now: gold ₹{now['gold_per_g']:g}/g, "
+                                 f"silver ₹{now['silver_per_g']:g}/g. Refresh the page, check the values and save again.")
 
 
 def apply_commission(j, body: "CommissionUpdate"):
@@ -5900,6 +5934,7 @@ def apply_commission(j, body: "CommissionUpdate"):
 
 @api.put("/jeweller/v3/commission")
 async def jp_commission(body: CommissionUpdate, jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncSession = Depends(get_db)):
+    check_commission_page(jeweller, body)
     apply_commission(jeweller, body)
     jeweller.gold_buy_markup_pct = 0.0
     jeweller.silver_buy_markup_pct = 0.0
@@ -6735,6 +6770,7 @@ async def mp_pricing_set(jid: str, body: CommissionUpdate, admin: MasterAdmin = 
     j = (await db.execute(select(Jeweller).where(Jeweller.id == jid))).scalar_one_or_none()
     if not j:
         raise HTTPException(404, "Shop not found")
+    check_commission_page(j, body, need_was=True)
     apply_commission(j, body)
     j.gold_buy_markup_pct = j.silver_buy_markup_pct = 0.0
     await audit(db, "master", admin, "pricing.update", j.business_name, body.model_dump(), j.id)
