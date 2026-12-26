@@ -630,6 +630,39 @@ async def fetch_metaapi(client):
 RATE_PREMIUM = {"gold": 0.0, "silver": 0.0}  # Master's fixed ₹/g added to the MT5 rate for every shop (MT5 + box = shop base)
 
 
+def _market_rate(metal) -> float:
+    """The live bullion rate alone: no price box, no shop commission."""
+    return r2(((SILVER_PRICE if metal == "silver" else PRICE)["base"] or 0) - RATE_PREMIUM["silver" if metal == "silver" else "gold"])
+
+
+def _margin_now(metal, jid) -> float:
+    """What a customer pays per gram on top of the market right now (price box + shop commission)."""
+    return r2((silver_rate if metal == "silver" else gold_rate)(jid)[0] - _market_rate(metal))
+
+
+def _margin_paid(txns, metal, jid) -> float:
+    """Average ₹/g this customer paid on top of the market for the metal still in the vault. Their value is the market
+    rate plus this, so it moves with the market only, never because the commission or the price box was changed later.
+    Metal that leaves takes its share along, the same average-cost way as Customer.invested."""
+    now, grams, paid, bought = _margin_now(metal, jid), 0.0, 0.0, {}
+    for t in txns:  # oldest first
+        g, x = t.grams or 0, t.extra or {}
+        if ("silver" if t.metal == "silver" else "gold") != metal or g <= 0 or t.status == "failed":
+            continue
+        if t.type in ("buy", "buy_silver", "sip", "gift_received"):
+            m = x.get("margin_per_g")
+            if m is None:  # older entry: its commission is known, the price box is taken as it is now
+                m = x["commission"] / g + RATE_PREMIUM[metal] if x.get("commission") is not None else now
+            bought[t.id] = m
+            grams, paid = grams + g, paid + g * m
+        elif t.type in ("reversal", "redemption", "gift_sent", "sell"):
+            out = bought.get(x.get("reverses")) if t.type == "reversal" else None
+            grams, paid = grams - g, paid - g * (out if out is not None else paid / grams if grams > 0 else 0)
+        if grams < 0.00005:
+            grams = paid = 0.0
+    return paid / grams if grams else now
+
+
 def _set_live(state, px, prev):
     prem = RATE_PREMIUM["silver" if state is SILVER_PRICE else "gold"]
     state["real"] = True
@@ -1126,7 +1159,8 @@ def txn_dict(t: Transaction):
         "jeweller_id": t.jeweller_id, "tenant": t.jeweller_id, "type": t.type, "metal": t.metal,
         "grams": r4(t.grams), "rate": r2(t.rate), "amount": r2(t.amount),
         "gst": r2(t.gst), "total": r2(t.total), "method": t.method,
-        "status": t.status, "note": t.note, "extra": t.extra or {},
+        "status": t.status, "note": t.note,
+        "extra": {k: v for k, v in (t.extra or {}).items() if k != "margin_per_g"},  # holds the Master's price box: not for others
         "created_at": t.created_at.isoformat() if t.created_at else "",
         "invoice_url": _invoice_link(t),
     }
@@ -2702,9 +2736,13 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
     cu = customer_dict(customer)
     ap = (await db.execute(select(RedeemPass).where(RedeemPass.customer_id == customer.id, RedeemPass.status == "active",
                                                     RedeemPass.expires_at > now_utc()).order_by(desc(RedeemPass.created_at)).limit(1))).scalar_one_or_none()
-    # Gold is taken out at the store, gram for gram: nothing is sold back, so what a customer holds is worth today's buy
-    # rate. (Valued at the sell rate, 3% lower, every new purchase showed a loss at once.)
-    value = r2(cu["gold_grams"] * buy)
+    # Gold is taken out at the store, gram for gram: nothing is sold back, so there is no sell rate in its value. It is
+    # worth today's market rate plus the margin this customer paid when buying (see _margin_paid).
+    ledger = (await db.execute(select(Transaction).where(Transaction.customer_id == customer.id, Transaction.grams > 0)
+                               .order_by(Transaction.created_at))).scalars().all()
+    worth = {m: (_market_rate(m) + _margin_paid(ledger, m, customer.jeweller_id)) if st["base"] else 0.0
+             for m, st in (("gold", PRICE), ("silver", SILVER_PRICE))}
+    value = r2(cu["gold_grams"] * worth["gold"])
     pnl = r2(value - cu["invested"])
     if abs(pnl) <= buy / 10000:  # grams are cut to 4 decimals: less than 0.0001 g is rounding, not a gain or a loss
         pnl = 0.0
@@ -2731,7 +2769,7 @@ async def vault(customer: Customer = Depends(get_current_customer), db: AsyncSes
 
     def _holding(metal, have, rate_buy, rate_sell):
         x = red[metal]
-        return {"grams": r4(have), "buy_rate": rate_buy, "sell_rate": rate_sell, "value": r2(have * rate_buy),
+        return {"grams": r4(have), "buy_rate": rate_buy, "sell_rate": rate_sell, "value": r2(have * worth[metal]),
                 "redeemed_grams": r4(x["grams"]), "redeemed_count": x["count"], "pending_grams": r4(x["pending_grams"]),
                 "last_redeemed_at": x["last_at"].isoformat() if x["last_at"] else None}
 
@@ -2994,6 +3032,7 @@ async def _fulfil_order(db: AsyncSession, order_id: str, method: str, payment_id
         gst=order.gst, total=order.total, method=body.method,
         status="completed", extra={"order_id": order.id, "payment_id": order.payment_id,
                                    "commission": r2(order.grams * (MARGINS.get(customer.jeweller_id) or {}).get(f"{metal}_comm", 0.0)),
+                                   "margin_per_g": _margin_now(metal, customer.jeweller_id),
                                    "base_rate": r2((SILVER_PRICE if metal == "silver" else PRICE)["base"])},
         pool_contribution=True
     )
@@ -3718,7 +3757,8 @@ async def _sip_debit(db, sip, customer, advance=True, method: str = "upi_autopay
         amount=r2(sip.amount - gst), gst=gst, total=r2(sip.amount), method=method,
         status="completed", note=f"{sip.frequency.title()} SIP instalment",
         extra={"sip_id": sip.id, "mandate": sip.mandate_ref, "payment_id": payment_ref, "test_mode": method == "mock",
-               "commission": r2(grams * (MARGINS.get(customer.jeweller_id) or {}).get(f"{metal}_comm", 0.0))},
+               "commission": r2(grams * (MARGINS.get(customer.jeweller_id) or {}).get(f"{metal}_comm", 0.0)),
+               "margin_per_g": _margin_now(metal, customer.jeweller_id)},
         pool_contribution=metal == "gold"
     )
     db.add(txn)
@@ -3879,7 +3919,7 @@ async def send_gift(body: GiftCreate, customer: Customer = Depends(get_current_c
                      amount=amount, total=amount, method="vault_gold", note=f"Gift to {rec.first_name or phone}")
     t2 = Transaction(id=str(uuid.uuid4()), invoice_no=invoice_no(), customer_id=rec.id,
                      jeweller_id=customer.jeweller_id, type="gift_received", grams=g, rate=rate,
-                     amount=amount, total=amount, method="vault_gold",
+                     amount=amount, total=amount, method="vault_gold", extra={"margin_per_g": _margin_now("gold", customer.jeweller_id)},
                      note=f"Gift from {customer.first_name or customer.phone}")
     db.add(t1)
     db.add(t2)
