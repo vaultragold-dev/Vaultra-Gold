@@ -226,7 +226,7 @@ def _sound(t: str) -> str:
 
 def _key(t: str) -> str:
     t = _ALIAS.get(t, t)
-    for end, rest in (("bhai", 3), ("behn", 3), ("ben", 3), ("kumar", 4)):  # Miteshbhai = Mitesh, Nirajkumar = Niraj
+    for end, rest in (("bhai", 3), ("behn", 3), ("ben", 3), ("kumar", 4)):  # Dineshbhai = Dinesh, Deepakkumar = Deepak
         if t.endswith(end) and len(t) - len(end) >= rest:
             t = t[:-len(end)]
             break
@@ -283,7 +283,7 @@ def name_match(pan: str, other: str) -> float:
 
 
 def name_fits(pan: str, typed: str) -> bool:
-    """Every word the customer typed as their app name appears on the PAN ("Meet", "Meet Mehta", "Meetmehta")."""
+    """Every word the customer typed as their app name appears on the PAN ("Jay", "Jay Vora", "Jayvora")."""
     p, t = _words(pan), _words(typed)
     if not t or _sound("".join(t)) in (_sound("".join(p)), _sound(p[0] + p[-1]) if p else ""):
         return True

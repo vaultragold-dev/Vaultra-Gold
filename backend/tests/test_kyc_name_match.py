@@ -19,9 +19,9 @@ CUST = {"Authorization": "Bearer " + server.make_token("c1", "customer", days=1)
 @pytest.mark.parametrize("pan,other", [
     (PAN, "Choksi Rakesh"),                                 # one letter less, surname first, no middle name
     (PAN, "Chokshi Rakesh Laxmanbhai"), (PAN, "Rakesh L Chokshi"), (PAN, "RakeshChokshi"),
-    ("MITESHBHAI RAMESHBHAI CHAVADA", "Mitesh Chavada"),
-    ("NIRAV SONI", "Soni Nirav Bharatbhai"),
-    ("NIRAJKUMAR OMPRAKASH ASWANI", "Niraj Kumar Aswani"),
+    ("DINESHBHAI RAMESHBHAI VAGHELA", "Dinesh Vaghela"),
+    ("TARUN PARIKH", "Parikh Tarun Bharatbhai"),
+    ("DEEPAKKUMAR OMPRAKASH TEJWANI", "Deepak Kumar Tejwani"),
     ("MOHAMMED IRFAN SHAIKH", "Mohd Irfan Shaikh"),
     ("DEEPAK R PATEL", "Dipak Patel"), ("SANJAY AGARWAL", "Sanjay Agrawal"), ("PRITI J ZAVERI", "Preeti Jayesh Javeri"),
     ("S VENKATESH", "Venkatesh Subramanian"), ("RAJESH KUMAR", "Rajesh Kumar"),
@@ -36,7 +36,7 @@ def test_same_person_passes(pan, other):
     ("KIRAN MAHESH PATEL", "Rina Mahesh Patel"),            # wife
     ("RAMESH KANTILAL SHAH", "Kantilal Ramesh Shah"),       # father and son
     ("RAMESH KANTILAL SHAH", "Shah Kantilal Ramesh"),
-    ("BHARATBHAI SONI", "Soni Nirav Bharatbhai"), ("LAXMANBHAI CHOKSHI", "Rakesh Laxmanbhai Chokshi"),
+    ("BHARATBHAI PARIKH", "Parikh Tarun Bharatbhai"), ("LAXMANBHAI CHOKSHI", "Rakesh Laxmanbhai Chokshi"),
     ("PRIYA RAMESH SHAH", "Priya Amit Shah"),               # another father or husband
     ("RAMESH SHAH", "Rakesh Shah"), ("RITESH KUMAR SHAH", "Hitesh Kumar Shah"), ("AMIT PATEL", "Amit Patil"),
     ("RAJESH KUMAR", "Rajesh Kumar Gupta"), ("RAJESH KUMAR", "Kumar"), ("SUNIL", "Sunil"), ("R S", "Rina Shah"), (PAN, ""), ("", PAN),
@@ -156,4 +156,35 @@ def test_who_decided_is_saved(cashfree, who, path, by, approve):
             assert cu.first_name == ("Rakesh" if approve else "Gold")
             log = (await db.execute(select(AuditLog).where(AuditLog.action.like("kyc.%")))).scalars().all()
             assert [x.action for x in log] == ["kyc.approved" if approve else "kyc.rejected"]
+    run(sc)
+
+
+# ─── Names in the panels ("Gold" used to stand in for a missing name) ───
+def _names(rows):
+    return {r["id"]: r["name"] for r in rows}
+
+
+def test_missing_name_is_never_gold(cashfree):
+    async def sc(c, S):
+        await _app_name(S, "Gold")
+        assert _names((await c.get("/api/jeweller/customers", headers=SHOP)).json())["c1"] == "Name not added"
+        me = (await c.get("/api/me", headers=CUST)).json()
+        assert me["name"] == "" and me["first_name"] == ""  # the app asks for a name on an empty first_name
+        await _pan(c)
+        for path, who in (("/api/jeweller/customers", SHOP), ("/api/jeweller/kyc-queue", SHOP), ("/api/master/v3/kyc", OWNER), ("/api/master/customers", OWNER)):
+            r = await c.get(path, headers=who)
+            assert r.status_code == 200, r.text
+            row = next(x for x in r.json() if x["id"] == "c1")
+            assert row["name"] == PAN.title(), path
+            assert row["first_name"] == ""  # the review screen still shows that the app has no name
+        # whoever typed the PAN does not get its holder's name as their own
+        assert (await c.get("/api/me", headers=CUST)).json()["name"] == ""
+    run(sc)
+
+
+def test_own_name_wins_over_pan(cashfree):
+    async def sc(c, S):
+        await _app_name(S, "Rocky", "Choksi")
+        await _pan(c)
+        assert _names((await c.get("/api/jeweller/customers", headers=SHOP)).json())["c1"] == "Rocky Choksi"
     run(sc)

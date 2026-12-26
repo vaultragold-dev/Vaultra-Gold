@@ -261,7 +261,7 @@ function kycNames(k, c, withNote) {
   const line = (l, v) => `<div style="display:flex;gap:8px;line-height:1.5"><span class="sub" style="min-width:58px">${l}</span><b>${esc(v)}</b></div>`;
   const res = !ad.verified ? '<span class="badge amber">Waiting for Aadhaar</span>'
     : a.name_score >= 0.6 ? `<span class="badge green">PAN and Aadhaar match ${Math.round(a.name_score * 100)}%</span>` : '<span class="badge red">PAN and Aadhaar do not match</span>';
-  return `<div data-testid="kyc-names" style="margin:4px 0">${line('PAN', p.name || '—')}${line('Aadhaar', ad.verified ? ad.name || '—' : 'not verified yet')}${line('In app', c.name || '—')}<div style="margin-top:4px">${res}</div>${withNote && ad.verified && a.name_score >= 0.6 && k.note ? `<div class="sub" style="color:#B54708">${esc(k.note)}</div>` : ''}</div>`;
+  return `<div data-testid="kyc-names" style="margin:4px 0">${line('PAN', p.name || '—')}${line('Aadhaar', ad.verified ? ad.name || '—' : 'not verified yet')}${line('In app', [c.first_name, c.last_name].filter(Boolean).join(' ') || 'not added')}<div style="margin-top:4px">${res}</div>${withNote && ad.verified && a.name_score >= 0.6 && k.note ? `<div class="sub" style="color:#B54708">${esc(k.note)}</div>` : ''}</div>`;
 }
 function kycAutoRows(k) {
   const a = (k && k.auto) || {};

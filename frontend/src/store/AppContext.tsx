@@ -111,7 +111,8 @@ type Ctx = {
   setTenant: (t: string) => void;
   signIn: (token: string, user: User) => Promise<void>;
   signOut: () => Promise<void>;
-  refresh: () => Promise<void>;
+  /** Load the vault and profile again. Gives the fresh profile, or null when it could not be loaded. */
+  refresh: () => Promise<User | null>;
   /** Apply fields the server just returned without waiting for the next refresh. */
   patchUser: (p: Partial<User>) => void;
 };
@@ -205,6 +206,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const v = await api<Vault>("/vault");
       setVault(v);
       setUser(v.user);
+      return v.user;
     } catch (e: any) {
       if (e.status === 401 || e.status === 403) {
         setToken("user", null);
@@ -213,8 +215,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setVault(null);
         await storage.secureRemove(TOKEN_KEY);
       }
+      return null;
     }
   }, []);
+
+  // Back in the app: the store may have approved the KYC (or changed the balance) while it was in the background
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (st) => { if (st === "active" && hasToken.current) refresh(); });
+    return () => sub.remove();
+  }, [refresh]);
 
   useEffect(() => {
     (async () => {

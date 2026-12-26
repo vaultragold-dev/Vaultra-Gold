@@ -53,7 +53,8 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
 
   const proceedToBuy = async () => {
     if (!token) { router.push("/login"); return; }
-    if (user?.kyc_status !== "approved" && price?.kyc_required_to_buy !== false) {
+    // Ask the server before saying no: the store may have approved the KYC while the app was open
+    if (user?.kyc_status !== "approved" && price?.kyc_required_to_buy !== false && (await refresh())?.kyc_status !== "approved") {
       toast("info", "KYC Required", "Please complete and submit your KYC in Profile before buying Gold or Silver");
       router.push("/profile");
       return;
