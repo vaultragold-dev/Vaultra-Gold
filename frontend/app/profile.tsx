@@ -524,7 +524,7 @@ export default function Profile() {
           ) : kyc === "pending" ? (
             <Text style={styles.meta} testID="kyc-pending-text">{steps?.note || "Under review by store staff."}</Text>
           ) : (
-            <Text style={styles.meta}>{kyc === "rejected" ? "Rejected. Please verify again." : instant ? "Verify your PAN in seconds to start buying." : "Required to buy and redeem gold and silver."}</Text>
+            <Text style={styles.meta}>{kyc === "rejected" ? "Rejected. Please verify again." : instant ? "Verify your PAN and Aadhaar to start buying." : "Required to buy and redeem gold and silver."}</Text>
           )}
           {instant && steps ? <InstantKyc steps={steps} setSteps={setSteps} /> : null}
           {instant && kyc !== "approved" && kyc !== "pending" ? (

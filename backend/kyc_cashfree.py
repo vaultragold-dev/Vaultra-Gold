@@ -10,6 +10,7 @@ import base64
 import re
 import time
 import uuid
+from difflib import SequenceMatcher
 from typing import Optional
 
 import httpx
@@ -206,20 +207,84 @@ async def bank_rpd_status(cfg: dict, vid: str) -> dict:
 _TITLES = {"mr", "mrs", "ms", "miss", "dr", "shri", "smt", "kumari", "km"}
 
 
-def _tokens(s: str) -> set:
-    return {t for t in re.sub(r"[^a-z ]", " ", (s or "").lower()).split() if t not in _TITLES}
+_ALIAS = {"mohd": "mohammed", "md": "mohammed", "mohammad": "mohammed", "mohamed": "mohammed", "muhammad": "mohammed"}
+_FILLER = {"kumar", "kumari", "bhai", "ben", "lal", "devi"}  # as a middle word these say nothing about who the person is
+# spellings of the same sound: Chokshi/Choksi, Deepak/Dipak, Sourabh/Saurabh, Zaveri/Javeri, Laxmi/Lakshmi ...
+_SOUNDS = (("x", "ks"), ("ksh", "ks"), ("sh", "s"), ("th", "t"), ("dh", "d"), ("bh", "b"), ("ph", "f"), ("ee", "i"), ("oo", "u"),
+           ("ou", "au"), ("ck", "k"), ("w", "v"), ("z", "j"), ("y", "i"))
 
 
-def name_match(a: str, b: str) -> float:
-    """0..1 similarity based on shared name words (handles initials and word order)."""
-    ta, tb = _tokens(a), _tokens(b)
-    if not ta or not tb:
+def _words(s: str) -> list:
+    return [t for t in re.sub(r"[^a-z ]", " ", (s or "").lower()).split() if t not in _TITLES]
+
+
+def _sound(t: str) -> str:
+    for a, b in _SOUNDS:
+        t = t.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", t)
+
+
+def _key(t: str) -> str:
+    t = _ALIAS.get(t, t)
+    for end, rest in (("bhai", 3), ("behn", 3), ("ben", 3), ("kumar", 4)):  # Miteshbhai = Mitesh, Nirajkumar = Niraj
+        if t.endswith(end) and len(t) - len(end) >= rest:
+            t = t[:-len(end)]
+            break
+    return _sound(t)
+
+
+def _same(a: str, b: str, surname: bool = False) -> bool:
+    if len(a) == 1 or len(b) == 1:
+        return a[0] == b[0]
+    x, y = _key(a), _key(b)
+    if x == y:
+        return True
+    # A small typo in a long word. Given names must also end alike: Bharat / Bharati are brother and sister.
+    return min(len(x), len(y)) >= 5 and x[0] == y[0] and (surname or x[-1] == y[-1]) and SequenceMatcher(None, x, y).ratio() >= 0.85
+
+
+def name_match(pan: str, other: str) -> float:
+    """0..1: is `other` (Aadhaar name) the person named on the PAN? 0.6 and above = same person, 0.5 and below = a person must look.
+    The PAN is written "given [middle] surname". Given name AND surname must both match, in spelling or in sound; a missing
+    middle name, an initial, a small typo or "surname first" is fine. Relatives share the father's name and the surname, so
+    those two alone are never enough, and the given name must stand where a given name stands (father/son swap the first two)."""
+    p, o = _words(pan), _words(other)
+    if not p or not o:
         return 0.0
-    common = len(ta & tb)
-    # initials: "N Aswani" vs "Niraj Aswani"
-    for x in ta - tb:
-        if len(x) == 1 and any(y.startswith(x) for y in tb - ta):
-            common += 0.5
-    # SECURITY: divide by the LONGER name, so a one-word profile name ("Kumar") can't fully match
-    # someone else's PAN ("Rajesh Kumar" -> 0.5, below the 0.6 needed for auto-approval).
-    return min(1.0, common / max(len(ta), len(tb)))
+    if p == o and len(p) > 1:
+        return 1.0
+    low = min(0.5, len(set(p) & set(o)) / max(len(p), len(o)))
+    if len(p) < 2:
+        return low
+    if _sound("".join(p)) == _sound("".join(o)) or (len(o) == 1 and _sound(p[0] + p[-1]) == _sound(o[0])):
+        return 0.9  # same letters, spaces in other places
+    if len(o) < 2 or (len(p[0]) == 1 and len(p[-1]) == 1) or (p[-1] in _FILLER and len(o) > len(p)):
+        return low  # the last one: "Rajesh Kumar" on the PAN, "Rajesh Kumar Gupta" on the Aadhaar
+    given, last, mid = p[0], p[-1], p[1:-1]
+    if _same(given, o[0]):
+        gi, si = 0, next((i for i in range(len(o) - 1, 0, -1) if _same(last, o[i], True)), None)
+    elif _same(last, o[0], True) and _same(given, o[1]):
+        gi, si = 1, 0
+    else:
+        return low
+    if si is None or (len(o[gi]) == 1 and len(o[si]) == 1):
+        return low
+    mid = [w for w in mid if w not in _FILLER]
+    omid = [w for i, w in enumerate(o) if i not in (gi, si) and w not in _FILLER]
+    left = list(omid)
+    for w in mid:
+        hit = next((x for x in left if _same(w, x)), None)
+        if hit:
+            left.remove(hit)
+    if mid and omid and len(omid) - len(left) < min(len(mid), len(omid)):
+        return low  # both have a middle name and they differ: another father or husband
+    exact = given == o[gi] and last == o[si]
+    return round(1.0 - (0 if exact else 0.1) - (0 if len(mid) == len(omid) else 0.1) - (0.1 if 1 in (len(given), len(last), len(o[gi]), len(o[si])) else 0), 2)
+
+
+def name_fits(pan: str, typed: str) -> bool:
+    """Every word the customer typed as their app name appears on the PAN ("Meet", "Meet Mehta", "Meetmehta")."""
+    p, t = _words(pan), _words(typed)
+    if not t or _sound("".join(t)) in (_sound("".join(p)), _sound(p[0] + p[-1]) if p else ""):
+        return True
+    return all(any(_same(w, x, True) for x in p) for w in t)

@@ -101,7 +101,7 @@ export function InstantKyc({ steps, setSteps }: { steps: Steps; setSteps: (s: St
     try {
       const s = await api<Steps>("/kyc/pan", { method: "POST", body: { pan: p } });
       await done(s, s.kyc_status === "approved" ? "KYC approved ✓" : "PAN verified");
-      if (s.kyc_status === "pending") toast("info", "Sent for review", s.note || "Your store will confirm shortly");
+      if (s.kyc_status === "pending") toast("info", s.aadhaar.verified ? "Sent for review" : "One more step", s.note || "Your store will confirm shortly");
     } catch (e: any) {
       toast("error", "PAN verification failed", e.message);
     } finally {
@@ -171,7 +171,7 @@ export function InstantKyc({ steps, setSteps }: { steps: Steps; setSteps: (s: St
         ) : null}
       </Row>
       <Row icon={<Fingerprint size={18} color={colors.brandDeep} />} title={`2. Aadhaar via DigiLocker${steps.require_aadhaar_redeem ? "" : " (optional)"}`} ok={steps.aadhaar.verified}
-        sub={steps.aadhaar.verified ? `${steps.aadhaar.name} · XXXX ${steps.aadhaar.aadhaar_last4 || ""}` : "Govt-signed Aadhaar in ~1 minute · needed for redemption"}>
+        sub={steps.aadhaar.verified ? `${steps.aadhaar.name} · XXXX ${steps.aadhaar.aadhaar_last4 || ""}` : "Govt-signed Aadhaar in ~1 minute · needed to buy and redeem"}>
         {!steps.aadhaar.verified ? (
           <Button title="Verify with DigiLocker" size="sm" variant="outline" loading={busy === "aadhaar"} disabled={!!busy || !steps.pan.verified}
             onPress={verifyAadhaar} style={{ marginTop: 10 }} testID="kyc-digilocker" icon={<BadgeCheck size={16} color={colors.onSurface} />} />
