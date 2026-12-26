@@ -308,11 +308,14 @@ function commInput(metal, v) {
 async function saveComm() {
   const b = $('#save-commission'); b.disabled = true;
   try {
-    const r = await api('/jeweller/v3/commission', { method: 'PUT', body: { gold_per_g: Number(S.comm.gold || 0), silver_per_g: Number(S.comm.silver || 0), gold22_per_g: Number(S.comm.g22 || 0), gold18_per_g: Number(S.comm.g18 || 0) } });
+    const r = await api('/jeweller/v3/commission', { method: 'PUT', body: { gold_per_g: Number(S.comm.gold || 0), silver_per_g: Number(S.comm.silver || 0), gold22_per_g: Number(S.comm.g22 || 0), gold18_per_g: Number(S.comm.g18 || 0),
+      was: { gold_per_g: S.me.gold_commission_per_g || 0, silver_per_g: S.me.silver_commission_per_g || 0, gold22_per_g: S.me.gold22_commission_per_g || 0, gold18_per_g: S.me.gold18_commission_per_g || 0 } } });
     S.price = r.price; delete r.price; S.me = { ...S.me, ...r, commission_updated_at: new Date().toISOString() }; S.comm.dirty = false;
     toast(`Saved · customers now pay ${inr(S.price.buy)}/g for gold`); render();
-  } catch (e) { toast(e.message, true); b.disabled = false; }
+  } catch (e) { toast(e.message, true); b.disabled = false; if (e.status === 409) { S.comm.dirty = false; reloadComm(); } }
 }
+// The master can change these too: always show what is saved now, not what was there when this panel was opened.
+async function reloadComm() { try { const me = await api('/jeweller/me'); S.me = { ...S.me, ...me }; if (S.tab === 'commission' && !S.comm.dirty) render(); } catch (e) { /* the page keeps what it has */ } }
 function syncComm() { if (!S.comm.dirty && S.me) { S.comm.gold = S.me.gold_commission_per_g || 0; S.comm.silver = S.me.silver_commission_per_g || 0; S.comm.g22 = S.me.gold22_commission_per_g || 0; S.comm.g18 = S.me.gold18_commission_per_g || 0; } }
 function refreshLiveRates() {
   if (S.tab !== 'commission' || !S.price) return;
@@ -831,7 +834,7 @@ function vShopAudit() {
 }
 
 const VIEWS = { dues: () => `<div class="page-head"><div><h2>Payments to Master</h2><p>You pay Master the metal value + GST of every customer purchase (you keep your commission), plus KYC charges. Master enters each payment when received; money paid in advance shows as your advance balance.</p></div></div>` + (S.mydues ? duesDetail(S.mydues, false) : loading), dashboard: vDashboard, commission: () => { syncComm(); return vCommission(); }, orders: vOrders, holdings: vHoldings, customers: vCustomers, kyc: vKyc, redemptions: vRedemptions, catalogue: vCatalogue2, content: vContent, sips: vSips, goals: vGoals, gifts: vGifts, referral: vReferral, store: vStore, settings: vSettings };
-const LOAD = { dues: async () => { try { S.mydues = await api('/jeweller/v3/dues'); } catch (e) { toast(e.message, true); } if (S.tab === 'dues') render(); }, dashboard: () => { loadDash(); api('/jeweller/v3/dues').then((d) => { S.mydues = d; if (S.tab === 'dashboard') render(); }).catch(() => {}); }, commission: loadDash, orders: loadOrders, holdings: loadHold, customers: loadCustomers, kyc: loadKyc, redemptions: loadPickups, catalogue: loadCat, content: loadContent, sips: loadSips, goals: loadGoals, gifts: loadGifts, referral: loadRefs, store: loadSettings, settings: loadSettings };
+const LOAD = { dues: async () => { try { S.mydues = await api('/jeweller/v3/dues'); } catch (e) { toast(e.message, true); } if (S.tab === 'dues') render(); }, dashboard: () => { loadDash(); api('/jeweller/v3/dues').then((d) => { S.mydues = d; if (S.tab === 'dashboard') render(); }).catch(() => {}); }, commission: () => { loadDash(); reloadComm(); }, orders: loadOrders, holdings: loadHold, customers: loadCustomers, kyc: loadKyc, redemptions: loadPickups, catalogue: loadCat, content: loadContent, sips: loadSips, goals: loadGoals, gifts: loadGifts, referral: loadRefs, store: loadSettings, settings: loadSettings };
 VIEWS.payments = vPayments; LOAD.payments = loadPayments; VIEWS.otp = vOtp; LOAD.otp = loadOtp;
 VIEWS.schemes = vSchemes; LOAD.schemes = loadSchemes; VIEWS.coins = vCoins; LOAD.coins = loadCat; VIEWS.links = vLinks; LOAD.links = loadLinks; VIEWS.faq = vFaq; LOAD.faq = loadFaq; VIEWS.policies = vPolicies; LOAD.policies = loadPolicies;
 VIEWS.messages = vMsgs; LOAD.messages = loadMsgs; VIEWS.invoicing = vInvoicing; LOAD.invoicing = loadInvoicing; VIEWS.push = vPush; LOAD.push = loadPush;

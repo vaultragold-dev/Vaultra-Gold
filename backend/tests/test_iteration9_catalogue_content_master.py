@@ -157,7 +157,7 @@ class TestMaster:
         assert r.status_code == 200, f"{ep}: {r.text[:200]}"
 
     def test_pricing_reflects_price_and_audit(self, master):
-        r = requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": 55, "silver_per_g": 3})
+        r = requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": 55, "silver_per_g": 3, "was": {}})
         assert r.status_code == 200, r.text
         try:
             pr = requests.get(f"{API}/master/v3/pricing", headers=master).json()
@@ -170,7 +170,7 @@ class TestMaster:
             au = requests.get(f"{API}/master/v3/audit", headers=master).json()
             assert any(a["action"] == "pricing.update" for a in au[:20])
         finally:
-            requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": 0, "silver_per_g": 0})
+            requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": 0, "silver_per_g": 0, "was": {}})
 
     def test_master_bill(self, master):
         o = requests.get(f"{API}/master/v3/orders", headers=master).json()

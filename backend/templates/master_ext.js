@@ -67,7 +67,7 @@ async function savePremium(b) {
   try { S.premium = await api('/master/v3/rate-premium', { method: 'PUT', body: { gold: g, silver: sv } }); toast('Price box saved — all shops updated'); loadPricing(); }
   catch (e) { toast(e.message, true); } finally { b.disabled = false; }
 }
-async function savePricing(id) { const n = (k) => Number($(`#${k}_${id}`).value || 0); if (['pg', 'ps', 'p22', 'p18'].some((k) => n(k) < 0)) return toast('Margins cannot be negative', true); try { await api('/master/v3/pricing/' + id, { method: 'PUT', body: { gold_per_g: n('pg'), silver_per_g: n('ps'), gold22_per_g: n('p22'), gold18_per_g: n('p18') } }); toast('Pricing updated'); loadPricing(); } catch (e) { toast(e.message, true); } }
+async function savePricing(id) { const n = (k) => Number($(`#${k}_${id}`).value || 0), w = (k) => Number($(`#${k}_${id}`).defaultValue || 0); if (['pg', 'ps', 'p22', 'p18'].some((k) => n(k) < 0)) return toast('Margins cannot be negative', true); try { await api('/master/v3/pricing/' + id, { method: 'PUT', body: { gold_per_g: n('pg'), silver_per_g: n('ps'), gold22_per_g: n('p22'), gold18_per_g: n('p18'), was: { gold_per_g: w('pg'), silver_per_g: w('ps'), gold22_per_g: w('p22'), gold18_per_g: w('p18') } } }); toast('Pricing updated'); loadPricing(); } catch (e) { toast(e.message, true); if (e.status === 409) loadPricing(); } }
 
 /* catalogue */
 S.catJ = '';

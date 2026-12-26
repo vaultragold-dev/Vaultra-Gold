@@ -168,10 +168,10 @@ class TestRegression:
         s = next(x for x in pr["shops"] if x["id"] == JID)
         og, osv = s["gold_commission_per_g"], s["silver_commission_per_g"]
         try:
-            r = requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": 40, "silver_per_g": 1.5})
+            r = requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": 40, "silver_per_g": 1.5, "was": {}})
             assert r.status_code == 200
             s2 = next(x for x in requests.get(f"{API}/master/v3/pricing", headers=master).json()["shops"] if x["id"] == JID)
             assert s2["gold_commission_per_g"] == 40 and s2["silver_commission_per_g"] == 1.5
             assert requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": 1500, "silver_per_g": 0}).status_code == 422
         finally:
-            requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": og, "silver_per_g": osv})
+            requests.put(f"{API}/master/v3/pricing/{JID}", headers=master, json={"gold_per_g": og, "silver_per_g": osv, "was": {}})
