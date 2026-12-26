@@ -1073,8 +1073,8 @@ def customer_dict(c: Customer):
         kyc["aadhaar"] = {**kyc["aadhaar"], "dob": dob_display(kyc["aadhaar"]["dob"])}
     return {
         "id": c.id, "phone": c.phone, "wallet_id": c.wallet_id, "tenant": c.jeweller_id,
-        "first_name": c.first_name, "last_name": c.last_name,
-        "name": f"{c.first_name} {c.last_name}".strip() or "Gold Saver",
+        "first_name": c.first_name if _profile_name(c) else "", "last_name": c.last_name,
+        "name": _profile_name(c),  # empty until the customer gives a name: the app then asks for it. Panels use customer_row
         "email": c.email, "dob": dob_display(c.dob), "gender": c.gender,
         "jeweller_id": c.jeweller_id,
         "gold_grams": r4(grams), "silver_grams": r4(c.silver_grams or 0),
@@ -1325,10 +1325,9 @@ async def add_to_pool(db: AsyncSession, txn: Transaction, customer: Customer):
             j_result = await db.execute(select(Jeweller.business_name).where(Jeweller.id == c.jeweller_id))
             j_name = j_result.scalar_one_or_none() or "Unknown"
             cust_result = await db.execute(
-                select(Customer.first_name, Customer.last_name).where(Customer.id == c.customer_id)
+                select(Customer).where(Customer.id == c.customer_id)
             )
-            cust_row = cust_result.one_or_none()
-            cust_name = f"{cust_row[0]} {cust_row[1]}".strip() if cust_row else "Customer"
+            cust_name = _cname(cust_result.scalar_one_or_none())
             t_row = (await db.execute(select(Transaction).where(Transaction.id == c.transaction_id))).scalar_one_or_none()
             t_metal = _txn_metal(t_row) if t_row else _txn_metal(txn)
             t_amt = r2(t_row.total) if t_row else 0.0
@@ -1839,7 +1838,7 @@ async def otp_verify(body: OtpVerify, request: Request, db: AsyncSession = Depen
         lname = (body.last_name or "").strip()
         customer = Customer(
             id=str(uuid.uuid4()), jeweller_id=jeweller_id, phone=c.phone,
-            first_name=fname or "Gold", last_name=lname,
+            first_name=fname, last_name=lname,
             email=clean_email(body.email), dob=clean_dob(body.dob),
             gender=(body.gender or "").strip(),
             wallet_id=gen_wallet_id(), referral_code=gen_referral_code(),
@@ -1860,7 +1859,7 @@ async def otp_verify(body: OtpVerify, request: Request, db: AsyncSession = Depen
                 db.add(Notification(
                     id=str(uuid.uuid4()), customer_id=referrer.id,
                     title="Referral Bonus!", type="referral",
-                    message=f"Your friend {fname} joined! ₹50 added to your rewards."
+                    message=f"Your friend{' ' + fname if fname else ''} joined! ₹50 added to your rewards."
                 ))
                 db.add(Notification(
                     id=str(uuid.uuid4()), customer_id=customer.id,
@@ -1869,7 +1868,7 @@ async def otp_verify(body: OtpVerify, request: Request, db: AsyncSession = Depen
                 ))
         db.add(customer)
     else:
-        if not customer.first_name or customer.first_name == "Gold":
+        if not _profile_name(customer):
             is_new = True
         if body.first_name:
             customer.first_name = body.first_name.strip()
@@ -2084,6 +2083,7 @@ def _kyc_auto(customer) -> dict:
 
 
 def _profile_name(c) -> str:
+    """The name the customer gave, or "" when there is none ("Gold" was saved for customers who skipped the name step)."""
     n = f"{c.first_name or ''} {c.last_name or ''}".strip()
     return "" if n.lower().startswith("gold ") or n.lower() in ("gold", "gold user", "customer") else n
 
@@ -3479,7 +3479,7 @@ async def _payment_reversed_event(db, jid: str, name: str, payload: dict):
         extra={"reverses": t.id, "payment_id": payment_id, "event": ev_id, "reason": why, "shortfall_grams": short}, pool_contribution=False))
     db.add(Notification(id=str(uuid.uuid4()), customer_id=c.id, type="vault", title=f"{label}: {take:g} g {metal} removed",
                         message=f"₹{paise / 100:,.2f} for invoice {t.invoice_no} went back to your bank account, so {take:g} g {metal} was removed from your vault."))
-    name_c = f"{c.first_name or ''} {c.last_name or ''}".strip() or (c.phone or "customer")
+    name_c = _profile_name(c) or (c.phone or "customer")
     await _shop_alert(db, jid, f"{label} of ₹{paise / 100:,.2f}: {take:g} g {metal} removed from {name_c}'s vault",
                       f"Invoice {t.invoice_no}. " + (f"⚠ {short:g} g could NOT be recovered because the customer had already used it - please settle this with the customer."
                                                     if short > 0 else "The full quantity was recovered."))
@@ -3852,7 +3852,7 @@ async def send_gift(body: GiftCreate, customer: Customer = Depends(get_current_c
     if not rec:
         rec = Customer(
             id=str(uuid.uuid4()), jeweller_id=customer.jeweller_id, phone=phone,
-            first_name=(body.recipient_name or "Gold").strip(), last_name="",
+            first_name=(body.recipient_name or "").strip(), last_name="",
             wallet_id=gen_wallet_id(), referral_code=gen_referral_code(),
         )
         db.add(rec)
@@ -3870,11 +3870,11 @@ async def send_gift(body: GiftCreate, customer: Customer = Depends(get_current_c
     # Create transactions
     t1 = Transaction(id=str(uuid.uuid4()), invoice_no=invoice_no(), customer_id=customer.id,
                      jeweller_id=customer.jeweller_id, type="gift_sent", grams=g, rate=rate,
-                     amount=amount, total=amount, method="vault_gold", note=f"Gift to {rec.first_name}")
+                     amount=amount, total=amount, method="vault_gold", note=f"Gift to {rec.first_name or phone}")
     t2 = Transaction(id=str(uuid.uuid4()), invoice_no=invoice_no(), customer_id=rec.id,
                      jeweller_id=customer.jeweller_id, type="gift_received", grams=g, rate=rate,
                      amount=amount, total=amount, method="vault_gold",
-                     note=f"Gift from {customer.first_name}")
+                     note=f"Gift from {customer.first_name or customer.phone}")
     db.add(t1)
     db.add(t2)
     await db.commit()
@@ -4063,7 +4063,7 @@ async def referral_info(customer: Customer = Depends(get_current_customer), db: 
         select(Customer.first_name, Customer.last_name, Customer.created_at)
         .where(Customer.referred_by == customer.id).order_by(desc(Customer.created_at)).limit(50)
     )
-    referrals = [{"name": f"{r[0]} {r[1]}".strip(), "joined": r[2].isoformat() if r[2] else ""} for r in refs.all()]
+    referrals = [{"name": _profile_name(r) or "New member", "joined": r[2].isoformat() if r[2] else ""} for r in refs.all()]
     return {
         "referral_code": customer.referral_code,
         "referred": bool(customer.referred_by),
@@ -4275,7 +4275,7 @@ async def jeweller_customers(search: str = "", jeweller: Jeweller = Depends(get_
     if search:
         q = q.where(cust_search(search))
     result = await db.execute(q.order_by(desc(Customer.created_at)).limit(500))
-    return [customer_dict(c) for c in result.scalars().all()]
+    return [customer_row(c) for c in result.scalars().all()]
 
 
 @api.get("/jeweller/customers/lookup")
@@ -4291,7 +4291,7 @@ async def jeweller_lookup(wallet_id: str = "", phone: str = "",
         raise HTTPException(400, "Provide wallet_id or phone")
     result = await db.execute(q)
     c = result.scalar_one_or_none()
-    return {"found": bool(c), "customer": customer_dict(c) if c else None}
+    return {"found": bool(c), "customer": customer_row(c) if c else None}
 
 
 @api.post("/jeweller/redemption/approve")
@@ -4337,7 +4337,7 @@ async def jeweller_approve_redemption(body: RedemptionApprove, jeweller: Jewelle
     await audit(db, "jeweller", jeweller, "redeem.counter", customer.wallet_id,
                 {"item": body.item, "grams": body.grams, "metal": mname, "invoice": txn.invoice_no}, jeweller.id)
     await db.commit()
-    return {"ok": True, "transaction": txn_dict(txn), "customer": customer_dict(customer)}
+    return {"ok": True, "transaction": txn_dict(txn), "customer": customer_row(customer)}
 
 
 @api.get("/jeweller/transactions")
@@ -4362,7 +4362,7 @@ async def jeweller_pickups(status: str = "pending", jeweller: Jeweller = Depends
         out.append({
             "id": p.id, "item": p.item, "grams": r4(p.grams),
             "making_charges": r2(p.making_charges), "status": p.status,
-            "customer_name": f"{c.first_name} {c.last_name}".strip() if c else "Customer",
+            "customer_name": _cname(c),
             "wallet_id": c.wallet_id if c else "",
             "created_at": p.created_at.isoformat() if p.created_at else "",
         })
@@ -4399,7 +4399,7 @@ async def jeweller_kyc_queue(jeweller: Jeweller = Depends(get_current_jeweller),
     result = await db.execute(
         select(Customer).where(Customer.jeweller_id == jeweller.id, Customer.kyc_status == "pending").order_by(Customer.created_at)
     )
-    return [customer_dict(c) for c in result.scalars().all()]
+    return [customer_row(c) for c in result.scalars().all()]
 
 
 @api.post("/jeweller/kyc/{customer_id}/decide")
@@ -4415,7 +4415,7 @@ async def jeweller_kyc_decide(customer_id: str, approve: bool = True, note: str 
     _kyc_decided(c, dict(c.kyc_data or {}), approve, by, note)
     await audit(db, "jeweller", jeweller, "kyc." + c.kyc_status, _cname(c), {"by": by}, jeweller_id=c.jeweller_id)
     await db.commit()
-    return customer_dict(c)
+    return customer_row(c)
 
 
 @api.post("/jeweller/settings/logo")
@@ -5240,7 +5240,7 @@ async def master_transactions(jeweller_id: str = "", type: str = "", metal: str 
                               search: str = "", start: str = "", end: str = "", limit: int = 500,
                               admin: MasterAdmin = Depends(get_master_admin), db: AsyncSession = Depends(get_db)):
     lim = max(1, min(int(limit or 500), 1000))
-    q = select(Transaction, Customer.first_name, Customer.last_name, Customer.phone).outerjoin(Customer, Customer.id == Transaction.customer_id)
+    q = select(Transaction, Customer).outerjoin(Customer, Customer.id == Transaction.customer_id)
     if jeweller_id:
         q = q.where(Transaction.jeweller_id == jeweller_id)
     if type and type != "all":
@@ -5276,10 +5276,10 @@ async def master_transactions(jeweller_id: str = "", type: str = "", metal: str 
         ))
     result = await db.execute(q.order_by(desc(Transaction.created_at)).limit(lim))
     out = []
-    for t, fn, ln, ph in result.all():
+    for t, c in result.all():
         d = txn_dict(t)
-        d["customer_name"] = f"{fn or ''} {ln or ''}".strip() or "Customer"
-        d["customer_phone"] = ph or ""
+        d["customer_name"] = _cname(c)
+        d["customer_phone"] = (c.phone or "") if c else ""
         out.append(d)
     return _shield(admin, out)
 
@@ -5293,7 +5293,7 @@ async def master_customers(jeweller_id: str = "", search: str = "",
     if search:
         q = q.where(cust_search(search))
     result = await db.execute(q.order_by(desc(Customer.created_at)).limit(500))
-    return [customer_dict(c) for c in result.scalars().all()]
+    return [customer_row(c) for c in result.scalars().all()]
 
 
 @api.put("/master/pool/threshold")
@@ -5686,7 +5686,16 @@ def _range_bounds(range: str, start: str, end: str):
 
 
 def _cname(c):
-    return (f"{c.first_name or ''} {c.last_name or ''}".strip() or "Customer") if c else "Customer"
+    """The customer's name for the shop and master panels: what they gave, else the name on their verified PAN."""
+    if not c:
+        return "Customer"
+    pan = (((c.kyc_data or {}).get("auto") or {}).get("pan") or {}) if isinstance(c.kyc_data, dict) else {}
+    return _profile_name(c) or (str(pan.get("name") or "").title() if pan.get("verified") else "") or "Name not added"
+
+
+def customer_row(c):
+    """customer_dict for a panel. Never send it to the app: the PAN name must not reach whoever typed the PAN."""
+    return customer_dict(c) | {"name": _cname(c)}
 
 
 def _txn_metal(t):
@@ -5853,7 +5862,7 @@ async def jp_holding_detail(customer_id: str, jeweller: Jeweller = Depends(get_c
     sbuys = [t for t in buys if _txn_metal(t) == "silver"]
     sg = sum(t.grams or 0 for t in sbuys)
     return {
-        "customer": customer_dict(c), "shop": jeweller.business_name,
+        "customer": customer_row(c), "shop": jeweller.business_name,
         "value": r2((c.gold_grams or 0) * gb + (c.silver_grams or 0) * sb),
         "gold_value": r2((c.gold_grams or 0) * gb), "silver_value": r2((c.silver_grams or 0) * sb),
         "avg_silver": r2(sum((t.total or t.amount or 0) for t in sbuys) / sg) if sg else 0,
@@ -6638,7 +6647,7 @@ async def mp_kyc(status: str = "pending", admin: MasterAdmin = Depends(get_maste
     q = select(Customer, Jeweller.business_name).join(Jeweller, Jeweller.id == Customer.jeweller_id)
     if status != "all":
         q = q.where(Customer.kyc_status == status)
-    return [customer_dict(c) | {"shop": shop} for c, shop in (await db.execute(q.order_by(desc(Customer.created_at)).limit(300))).all()]
+    return [customer_row(c) | {"shop": shop} for c, shop in (await db.execute(q.order_by(desc(Customer.created_at)).limit(300))).all()]
 
 
 @api.post("/master/v3/kyc/{cid}/decide")
@@ -6651,7 +6660,7 @@ async def mp_kyc_decide(cid: str, approve: bool, admin: MasterAdmin = Depends(ge
     _kyc_decided(c, dict(c.kyc_data or {}), approve, f"{admin.name or admin.username} (Master)")
     await audit(db, "master", admin, "kyc." + c.kyc_status, _cname(c), jeweller_id=c.jeweller_id)
     await db.commit()
-    return customer_dict(c)
+    return customer_row(c)
 
 
 @api.get("/master/v3/gifts")
@@ -6857,7 +6866,7 @@ async def rr_list(jeweller: Jeweller = Depends(get_current_jeweller), db: AsyncS
     rows = (await db.execute(select(Pickup, Customer).join(Customer, Customer.id == Pickup.customer_id)
             .where(Pickup.jeweller_id == jeweller.id, Pickup.status == "requested").order_by(Pickup.created_at))).all()
     return [{"id": p.id, "grams": p.grams, "item": p.item, "created_at": p.created_at.isoformat() if p.created_at else None,
-             "wallet_id": c.wallet_id, "name": f"{c.first_name or ''} {c.last_name or ''}".strip(), "phone": c.phone, "balance": r4(c.gold_grams or 0)} for p, c in rows]
+             "wallet_id": c.wallet_id, "name": _cname(c), "phone": c.phone, "balance": r4(c.gold_grams or 0)} for p, c in rows]
 
 
 @api.post("/jeweller/v3/redeem-requests/{rid}/{action}")
@@ -7254,7 +7263,7 @@ def _pass_shop_out(p, c, invoice: str = "") -> dict:
     left = int((_aware(p.code_expires_at) - now_utc()).total_seconds()) if p.code_expires_at else 0
     return {**_pass_out(p), "code_seconds_left": max(0, left), "used_by": p.used_by or "", "invoice_no": invoice,
             "balance": r4(have), "balance_after": r4(max(0.0, have - (p.grams or 0))), "enough": have + 1e-9 >= (p.grams or 0),
-            "customer": {"name": (f"{c.first_name or ''} {c.last_name or ''}".strip() or "Customer") if c else "Customer",
+            "customer": {"name": _cname(c),
                          "phone": c.phone if c else "", "wallet_id": c.wallet_id if c else "", "kyc_status": c.kyc_status if c else "",
                          "photo_url": ((c.profile or {}) if c and isinstance(c.profile, dict) else {}).get("photo_url", "")}}
 
@@ -7354,7 +7363,7 @@ async def pass_shop_list(jeweller: Jeweller = Depends(get_current_jeweller), db:
         if p.status == "active" and _aware(p.expires_at) <= now_utc():
             continue
         row = {"id": p.id, "ref": p.ref, "item": p.item, "grams": r4(p.grams or 0), "metal": p.metal, "status": p.status,
-               "name": f"{c.first_name or ''} {c.last_name or ''}".strip() or "Customer", "wallet_id": c.wallet_id,
+               "name": _cname(c), "wallet_id": c.wallet_id,
                "created_at": p.created_at.isoformat() if p.created_at else None, "used_at": p.used_at.isoformat() if p.used_at else None,
                "used_by": p.used_by or ""}
         out["open" if p.status == "active" else "done"].append(row)
@@ -8157,7 +8166,7 @@ async def _invoice_doc(t, c, j, raw: Optional[dict] = None) -> dict:
         "place_of_supply": buyer_state or det["state"],
         "seller": {"name": det["legal_name"], "address": det["address"], "gstin": det["gstin"], "pan": det["pan"],
                    "phone": phone_display(det["phone"]) if det["phone"] else "", "email": det["email"]},
-        "buyer": {"name": _cname(c), "phone": c.phone, "email": c.email or "", "customer_id": c.wallet_id,
+        "buyer": {"name": _profile_name(c) or "Customer", "phone": c.phone, "email": c.email or "", "customer_id": c.wallet_id,
                   "address": ", ".join(str(x) for x in (ad.get("city"), ad.get("state"), ad.get("pincode")) if x),
                   "pan": (auto.get("pan") or {}).get("pan_masked", "")},
         "items": [{"desc": item + (" - SIP instalment" if t.type == "sip" else ""), "hsn": det["hsn_silver" if metal == "silver" else "hsn_gold"],
@@ -10781,7 +10790,7 @@ async def scheme_checkout_page(pid: str, request: Request, sig: str = "", db: As
     e = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.id == sp.enrollment_id))).scalar_one()
     desc_ = f"{(e.snapshot or {}).get('name', 'Gold Scheme')} - instalment {sp.installment_no}/{e.months}"
     opts = {"key": cfg["key_id"], "amount": int(round(sp.amount * 100)), "currency": "INR", "order_id": rzp_order,
-            "name": j.app_name or j.business_name, "description": desc_, "prefill": {"contact": c.phone or "", "name": _cname(c)},
+            "name": j.app_name or j.business_name, "description": desc_, "prefill": {"contact": c.phone or "", "name": _profile_name(c)},
             "callback_url": f"{base}/api/payments/scheme/{sp.id}/callback?sig={sig}", "redirect": True, "theme": {"color": "#B8860B"}}
     cancel = f"{base}/api/payments/result?status=cancelled"
     return _pay_page("Secure Payment", f"""<h2>{html_escape(j.app_name or j.business_name)}</h2><p>{html_escape(desc_)}</p>
@@ -10967,7 +10976,7 @@ async def _rzp_customer(cfg: dict, c: Customer) -> str:
     cid = await _setting(key)
     if cid:
         return cid
-    r = await _rzp_call(cfg, "POST", "/customers", {"name": (_cname(c) or "Customer")[:50], "contact": "+91" + re.sub(r"\D", "", c.phone or "")[-10:],
+    r = await _rzp_call(cfg, "POST", "/customers", {"name": (_profile_name(c) or "Customer")[:50], "contact": "+91" + re.sub(r"\D", "", c.phone or "")[-10:],
                                                     "email": c.email or f"{(c.wallet_id or c.id[:8]).lower()}@customers.vaultragold.com", "fail_existing": "0"})
     await _setting(key, r["id"])
     return r["id"]

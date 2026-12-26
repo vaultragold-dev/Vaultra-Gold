@@ -130,7 +130,7 @@ export default function SipScreen() {
       toast("info", "Booking paused", "Live rates or booking are currently turned off for this store.");
       return;
     }
-    if (user?.kyc_status !== "approved" && price?.kyc_required_to_buy !== false) {
+    if (user?.kyc_status !== "approved" && price?.kyc_required_to_buy !== false && (await refresh())?.kyc_status !== "approved") {
       toast("info", "KYC Required", "Please complete and submit your KYC in Profile before starting a SIP.");
       router.push("/profile");
       return;

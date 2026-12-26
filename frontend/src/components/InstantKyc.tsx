@@ -29,13 +29,16 @@ type Steps = {
 };
 
 export function useKycSteps() {
-  const { token } = useApp();
+  const { token, user, refresh } = useApp();
   const [steps, setSteps] = useState<Steps | null>(null);
   const load = useCallback(async () => {
     if (!token) return;
     try { setSteps(await api<Steps>("/kyc/status")); } catch { setSteps(null); }
   }, [token]);
   useEffect(() => { load(); }, [load]);
+  // The store decided the KYC while the app was open: show it on this page and unlock buying
+  const stale = !!steps && !!user && steps.kyc_status !== user.kyc_status;
+  useEffect(() => { if (stale) refresh(); }, [stale, refresh]);
   return { steps, setSteps, reload: load };
 }
 
