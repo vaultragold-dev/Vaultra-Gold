@@ -351,6 +351,12 @@ def r2(x):
     return round(x + 1e-9, 2)
 
 
+def split_gst(total):
+    """(metal value, GST) inside an amount that already includes GST: GST is 3% of the metal value, not of the total."""
+    value = r2(total / (1 + GST_RATE))
+    return value, r2(total - value)
+
+
 def _apply_margin(base, metal, jid):
     m = MARGINS.get(jid) or DEFAULT_MARGIN
     buy = base * (1 + m[f"{metal}_buy"] / 100) + m.get(f"{metal}_comm", 0.0)
@@ -2922,8 +2928,7 @@ async def buy(body: BuyRequest, request: Request, customer: Customer = Depends(g
     else:
         # Buying in rupees: GST-inclusive - the customer pays exactly the amount; 3% GST comes out of the grams
         total = r2(body.value)
-        gst = r2(total * GST_RATE)
-        amount = r2(total - gst)
+        amount, gst = split_gst(total)
         grams = r4(amount / rate)
     require_booking(customer.jeweller_id, total)
     await require_daily_limit(db, customer, total)
@@ -3744,17 +3749,17 @@ async def _sip_debit(db, sip, customer, advance=True, method: str = "upi_autopay
     advance=False for an extra manual payment: the next scheduled auto-debit date stays the same."""
     metal = sip.metal or "gold"
     rate, _ = (silver_rate if metal == "silver" else gold_rate)(customer.jeweller_id)
-    gst = r2(sip.amount * GST_RATE)  # GST-inclusive: comes out of the grams, customer pays only the SIP amount
-    grams = r4((sip.amount - gst) / rate)
+    amount, gst = split_gst(sip.amount)  # GST-inclusive: comes out of the grams, customer pays only the SIP amount
+    grams = r4(amount / rate)
     if metal == "silver":
         customer.silver_grams = r4((customer.silver_grams or 0) + grams)
     else:
         customer.gold_grams = r4((customer.gold_grams or 0) + grams)
-        customer.invested = r2((customer.invested or 0) + sip.amount - gst)  # same basis as one-time buys (ex-GST)
+        customer.invested = r2((customer.invested or 0) + amount)  # same basis as one-time buys (ex-GST)
     txn = Transaction(
         id=str(uuid.uuid4()), invoice_no=await shop_invoice_no(db, customer.jeweller_id), customer_id=customer.id,
         jeweller_id=customer.jeweller_id, type="sip", metal=metal, grams=grams, rate=rate,
-        amount=r2(sip.amount - gst), gst=gst, total=r2(sip.amount), method=method,
+        amount=amount, gst=gst, total=r2(sip.amount), method=method,
         status="completed", note=f"{sip.frequency.title()} SIP instalment",
         extra={"sip_id": sip.id, "mandate": sip.mandate_ref, "payment_id": payment_ref, "test_mode": method == "mock",
                "commission": r2(grams * (MARGINS.get(customer.jeweller_id) or {}).get(f"{metal}_comm", 0.0)),
