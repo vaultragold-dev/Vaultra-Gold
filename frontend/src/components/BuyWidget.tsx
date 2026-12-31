@@ -41,10 +41,11 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
   // Screen always shows the live rate; the price is locked on the server only when the customer taps Proceed
   const rate = showPay && quote ? quote.buy : liveRate;
   const n = parseFloat(val) || 0;
-  // Rupees: GST-inclusive - pays exactly the amount, 3% GST comes out of the grams.
+  // The rate never includes GST. Same sums as POST /orders/buy:
+  // Rupees: pays exactly the amount; the metal value is amount / 1.03 and the rest is the 3% GST on it.
   // Grams: gets exactly those grams and pays their value + 3% GST on top.
-  const metalValue = mode === "rupees" ? n * 0.97 : n * rate;
-  const gstAmt = mode === "rupees" ? n * 0.03 : n * rate * 0.03;
+  const metalValue = mode === "rupees" ? Math.round((n / 1.03) * 100) / 100 : n * rate;
+  const gstAmt = mode === "rupees" ? n - metalValue : n * rate * 0.03;
   const total = mode === "rupees" ? n : metalValue + gstAmt;
   const g = mode === "grams" ? Math.floor(n * 10000) / 10000 : rate ? Math.floor((metalValue / rate) * 10000) / 10000 : 0;
   const minInv = price?.min_investment ?? 500;
@@ -108,7 +109,7 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
         <View>
           <Text style={styles.headLabel}>{price?.offline ? (liveRate > 0 ? "LAST" : "") : paused ? "" : "LIVE"} {metal === "gold" ? "24K" : "SILVER"} BUY RATE</Text>
           <Text style={styles.headRate} testID="buy-rate">{rate > 0 ? inr(rate) : "—"}<Text style={styles.perG}>/g</Text></Text>
-          <Text style={styles.gstNote}>{price?.offline ? (rate > 0 ? "Showing last live rate" : "Waiting for live rates") : paused ? "Booking is paused by the store" : mode === "grams" ? "+ 3% GST on the gram value" : "GST included"}</Text>
+          <Text style={styles.gstNote}>{price?.offline ? (rate > 0 ? "Showing last live rate" : "Waiting for live rates") : paused ? "Booking is paused by the store" : "+ 3% GST"}</Text>
         </View>
       </View>
 
@@ -146,6 +147,12 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
         </View>
       </View>
 
+      {liveRate > 0 && n > 0 ? (
+        <Text style={styles.payHint} testID="buy-pay-hint">
+          {mode === "rupees" ? `You pay exactly ${Number.isInteger(n) ? `₹${n.toLocaleString("en-IN")}` : inr(n)}, GST included` : `You pay ${inr(total)}, GST included`}
+        </Text>
+      ) : null}
+
       {/* Quick amounts */}
       <View style={styles.quickRow}>
         {QUICK.map((q) => {
@@ -162,7 +169,7 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
       {liveRate > 0 ? (
       <View style={styles.breakdown}>
         <View style={styles.row}><Text style={styles.bk}>{metal === "gold" ? "Gold" : "Silver"} value</Text><Text style={styles.bkr}>{inr(metalValue)}</Text></View>
-        <View style={styles.row}><Text style={styles.bk}>GST 3%{mode === "rupees" ? " (included)" : ""}</Text><Text style={styles.bkr}>{inr(gstAmt)}</Text></View>
+        <View style={styles.row}><Text style={styles.bk}>GST 3%</Text><Text style={styles.bkr}>{inr(gstAmt)}</Text></View>
         <View style={styles.row}><Text style={styles.bk}>You pay</Text><Text style={styles.bkr}>{inr(total)}</Text></View>
         <View style={styles.divider} />
         <View style={styles.row}><Text style={styles.total}>You get</Text><Text style={styles.totalR} testID="buy-net-grams">{grams(g)}</Text></View>
@@ -195,7 +202,7 @@ export function BuyWidget({ select }: { select?: { metal: "gold" | "silver"; n: 
             </View>
             <Row label="You pay" value={inr(total)} />
             <Row label={`${metalLabel} credited`} value={grams(g)} bold />
-            <Text style={styles.payNote}>Price includes GST · Paid via UPI · {metalLabel} is credited to your vault instantly</Text>
+            <Text style={styles.payNote}>Total includes 3% GST · Paid via UPI · {metalLabel} is credited to your vault instantly</Text>
             <Button testID="confirm-buy-button" title={`Pay ${inr(total)} & Buy ${metalLabel}`} size="lg" onPress={confirmPurchase} style={{ marginTop: 16 }} />
           </View>
         ) : payStage === "processing" ? (
@@ -254,6 +261,7 @@ const styles = themed(() => ({
   equiv: { alignItems: "flex-end" },
   eqLabel: { fontFamily: fonts.medium, fontSize: 10.5, color: colors.muted, letterSpacing: 0.3 },
   eqVal: { fontFamily: fonts.displayBold, fontSize: 17, color: colors.goldBright },
+  payHint: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 7, marginHorizontal: 16 },
   quickRow: { flexDirection: "row", gap: 8, paddingHorizontal: 14, marginTop: 10 },
   chip: { flex: 1, height: 34, borderRadius: 12, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill, alignItems: "center", justifyContent: "center" },
   chipActive: { borderColor: colors.layer3ActiveBorder, backgroundColor: colors.layer3ActiveFill },

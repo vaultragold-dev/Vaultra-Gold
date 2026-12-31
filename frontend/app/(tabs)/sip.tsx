@@ -14,7 +14,7 @@ import { Button, Card, Sheet, StatusBadge } from "@/src/components/ui";
 import { grams, inr, shortDate } from "@/src/format";
 import { MySchemeCard, SchemeBanner, confirmCancelScheme, payInstalment, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
 import { payInApp } from "@/src/payFlow";
-import { SIP_DEFAULT_RETURN, SIP_GST, SIP_YEAR_CHOICES, shortInr, sipProjection } from "@/src/sipMath";
+import { SIP_DEFAULT_RETURN, SIP_NET, SIP_YEAR_CHOICES, shortInr, sipProjection } from "@/src/sipMath";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
@@ -121,7 +121,7 @@ export default function SipScreen() {
   const rate = sipPaused ? 0 : (metal === "silver" ? price?.silver?.buy : price?.buy);
   // Illustration only: what the instalments could be worth if the metal grows SIP_DEFAULT_RETURN % a year
   const proj = sipProjection(amount, freq, horizon, SIP_DEFAULT_RETURN);
-  const projGrams = rate ? (proj.invested * (1 - SIP_GST)) / rate : 0; // metal the same money buys at today's rate
+  const projGrams = rate ? (proj.invested * SIP_NET) / rate : 0; // metal the same money buys at today's rate
   const investedShare = proj.value > 0 ? Math.max(0.04, Math.min(1, proj.invested / Math.max(proj.value, proj.invested))) : 1;
 
   const start = async () => {

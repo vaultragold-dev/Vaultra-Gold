@@ -242,7 +242,7 @@ def test_silver_and_sip_keep_their_own_margin(monkeypatch):
             await db.commit()
         await margins(w)
         v = await wallet(w)
-        assert (v["holdings"]["gold"]["grams"], v["current_value"], v["unrealized_pct"]) == (0.1535, 1939.99, 0)
+        assert (v["holdings"]["gold"]["grams"], v["current_value"], v["unrealized_pct"]) == (0.1536, 1941.26, 0)
 
     run(scenario)
 

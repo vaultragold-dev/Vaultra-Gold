@@ -4,7 +4,8 @@
  * These are ILLUSTRATIONS, not promises: the metal's price can go up or down. The UI must always show the assumed
  * yearly growth next to the numbers, together with the "not guaranteed" note (store policy for finance apps).
  */
-export const SIP_GST = 0.03; // GST is part of every instalment: 3% of it does not buy metal
+/** The part of an instalment that buys metal: GST (3% of the metal value) is inside every instalment */
+export const SIP_NET = 1 / 1.03;
 export const SIP_PER_YEAR = { daily: 365, weekly: 52, monthly: 12 } as const;
 export type SipFreq = keyof typeof SIP_PER_YEAR;
 
@@ -43,12 +44,12 @@ export function sipProjection(amount: number, freq: SipFreq, years: number, annu
   let inst = a;
   for (let yr = 0; yr < y; yr++) {
     for (let k = 0; k < n; k++) {
-      value = (value + inst * (1 - SIP_GST)) * (1 + i);
+      value = (value + inst * SIP_NET) * (1 + i);
       invested += inst;
     }
     inst *= 1 + Math.max(0, stepUpPct || 0) / 100;
   }
-  return { invested: r0(invested), gst: r0(invested * SIP_GST), value: r0(value), gain: r0(value - invested), instalments: y * n };
+  return { invested: r0(invested), gst: r0(invested * (1 - SIP_NET)), value: r0(value), gain: r0(value - invested), instalments: y * n };
 }
 
 /** Value at the end of every year, for the year-by-year table. */
