@@ -83,5 +83,6 @@ async def init_db():
             "ALTER TABLE customers ADD COLUMN IF NOT EXISTS mpin_locked_until TIMESTAMP WITH TIME ZONE",
             "ALTER TABLE customers ADD COLUMN IF NOT EXISTS redeem_hold_until TIMESTAMP WITH TIME ZONE",
             "ALTER TABLE master_admins ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'owner'",
+            "ALTER TABLE sips ADD COLUMN IF NOT EXISTS debit_day INTEGER",
         ):
             await conn.execute(text(stmt))

@@ -369,6 +369,7 @@ class SIP(Base):
     status = Column(String(20), default="active")  # active, paused, cancelled
     installments = Column(Integer, default=0)
     grams_accumulated = Column(Float, default=0.0)
+    debit_day = Column(Integer, nullable=True)  # the date the customer chose: 1-25 (monthly) or 0-6 from Monday (weekly)
     next_run = Column(DateTime(timezone=True), nullable=True)
     mandate_ref = Column(String(40), default="")  # UPI AutoPay mandate (demo)
     last_status = Column(String(20), default="")  # debited, waiting, failed

@@ -7,7 +7,7 @@
  * stays on top. The customer unlocks first and then finds the pop-up waiting.
  */
 import { useRouter } from "expo-router";
-import { Megaphone, TrendingDown, TrendingUp, X } from "lucide-react-native";
+import { Megaphone, Target, TrendingDown, TrendingUp, X } from "lucide-react-native";
 import React, { useCallback, useEffect, useState } from "react";
 import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut } from "react-native-reanimated";
@@ -19,7 +19,7 @@ import { colors, fonts, themed } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 
 const KEY = "popup_seen_at";
-const isRate = (n: PopupNotif) => n.type === "price_dip" || n.type === "price_rise";
+const isRate = (n: PopupNotif) => n.type === "price_target" || n.type === "price_dip" || n.type === "price_rise";
 const at = (n: PopupNotif) => Date.parse(n.created_at) || 0;
 
 function timeAgo(iso: string) {
@@ -74,8 +74,9 @@ export function AppOpenPopup() {
   const first = open[0];
   const many = open.length > 1;
   const rate = isRate(first);
-  const Icon = first.type === "price_dip" ? TrendingDown : first.type === "price_rise" ? TrendingUp : Megaphone;
-  const tint = first.type === "price_dip" ? colors.success : colors.brandSecondary;
+  const Icon = first.type === "price_target" ? Target : first.type === "price_dip" ? TrendingDown : first.type === "price_rise" ? TrendingUp : Megaphone;
+  const good = first.type === "price_dip" || first.type === "price_target";
+  const tint = good ? colors.success : colors.brandSecondary;
   const go = () => {
     close();
     try {
@@ -90,7 +91,7 @@ export function AppOpenPopup() {
         <Pressable onPress={close} hitSlop={12} style={styles.x} testID="app-open-popup-x" accessibilityLabel={t("popup_close")}>
           <X size={20} color={colors.muted} />
         </Pressable>
-        <View style={[styles.icon, { backgroundColor: first.type === "price_dip" ? colors.successTint : colors.brandTertiary }]}>
+        <View style={[styles.icon, { backgroundColor: good ? colors.successTint : colors.brandTertiary }]}>
           <Icon size={26} color={tint} />
         </View>
         <Text style={[styles.eyebrow, { color: tint }]}>{(rate ? t("popup_rate_alert") : t("popup_message")).toUpperCase()}</Text>

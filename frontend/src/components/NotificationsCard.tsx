@@ -104,7 +104,7 @@ export function NotificationsCard() {
             </View>
           ))
         : null}
-      {on && prefs ? <Text style={[styles.sub, { marginTop: 10 }]}>Payment, SIP and KYC notifications are always sent.</Text> : null}
+      {on && prefs ? <Text style={[styles.sub, { marginTop: 10 }]}>Payment, SIP and KYC notifications, and the price alerts you set yourself, are always sent.</Text> : null}
     </Card>
   );
 }

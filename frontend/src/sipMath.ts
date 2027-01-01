@@ -28,6 +28,29 @@ export type SipProjection = {
 
 const r0 = (n: number) => Math.round(n);
 
+/** Dates a customer can choose for a monthly SIP: 1 to 25 (server: SIP_LAST_DAY explains why not later). */
+export const SIP_LAST_DAY = 25;
+export const SIP_COMMON_DAYS = [1, 5, 7, 10, 15, 20, 25];
+export const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]; // 0 = Monday, as on the server
+
+export const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"}`;
+
+/** "on the 5th of every month" / "every Monday"; "" when no date was chosen */
+export function sipDayText(freq: string, day?: number | null): string {
+  if (day === null || day === undefined) return "";
+  if (freq === "monthly") return `on the ${ordinal(day)} of every month`;
+  return freq === "weekly" && WEEKDAYS[day] ? `every ${WEEKDAYS[day]}` : "";
+}
+
+/** First automatic debit after today's joining payment: the chosen date in the NEXT month (or week), 10 am Indian time.
+ *  Same rule as _sip_first_debit on the server. */
+export function firstSipDebit(freq: "weekly" | "monthly", day: number, now = new Date()): Date {
+  const ist = new Date(now.getTime() + 330 * 60000); // its UTC fields read as Indian time
+  const [y, m, d] = [ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()];
+  const utc = freq === "monthly" ? Date.UTC(y, m + 1, day, 4, 30) : Date.UTC(y, m, d + 7 - ((ist.getUTCDay() + 6) % 7) + day, 4, 30);
+  return new Date(utc);
+}
+
 /**
  * amount: one instalment (₹, GST included) · years: whole years · annualPct: assumed yearly growth of the metal price
  * stepUpPct: how much the instalment is raised every year (0 = same amount throughout).

@@ -1226,6 +1226,7 @@ class SipCreate(BaseModel):
     amount: float = Field(ge=100, le=100000)
     frequency: str = Field("monthly", pattern="^(daily|weekly|monthly)$")
     metal: str = Field("gold", pattern="^(gold|silver)$")
+    debit_day: Optional[int] = None  # monthly: day of the month (1-25); weekly: 0 = Monday ... 6 = Sunday
 
 
 class GiftCreate(BaseModel):
@@ -1613,18 +1614,62 @@ async def _hanu_get(url: str, params: dict):
     return ok, str(msg or "")
 
 
-async def _otp_send(prov: dict, phone: str, code: str):
-    """Returns (ok, error_message). phone = 10-digit Indian number."""
-    ch = prov["channel"]
+async def _otp_deliver(prov: dict, phone: str, code: str, wa_first: bool = False):
+    """Returns (ok, error_message, channel it went out on). phone = 10-digit Indian number.
+    wa_first: try WhatsApp before SMS (only for shops that have both)."""
+    routes = {"sms": ["sms"], "whatsapp": ["whatsapp"]}.get(prov["channel"]) or (["whatsapp", "sms"] if wa_first else ["sms", "whatsapp"])
     err = ""
-    if ch in ("sms", "sms_whatsapp"):
-        ok, err = await _hanu_get(HANU_SMS_URL, {"apikey": prov["api_key"], "number": phone, "OTP": code, "templatesid": prov["template_id"]})
+    for via in routes:
+        if via == "sms":
+            ok, e = await _hanu_get(HANU_SMS_URL, {"apikey": prov["api_key"], "number": phone, "OTP": code, "templatesid": prov["template_id"]})
+        else:
+            ok, e = await _hanu_get(HANU_WA_URL, {"apikey": prov["api_key"], "number": "91" + phone, "OTP": code})
         if ok:
-            return True, ""
-        if ch == "sms":
-            return False, err
-    ok, err2 = await _hanu_get(HANU_WA_URL, {"apikey": prov["api_key"], "number": "91" + phone, "OTP": code})
-    return (True, "") if ok else (False, err2 or err)
+            return True, "", via
+        err = e or err
+    return False, err, ""
+
+
+async def _otp_send(prov: dict, phone: str, code: str):
+    """Returns (ok, error_message)."""
+    return (await _otp_deliver(prov, phone, code))[:2]
+
+
+# ── How often one number may ask for a login OTP ──
+# Hanu answers "accepted" even when the SMS never reaches the phone, so a repeat must not simply try the same way again:
+# every second OTP goes by WhatsApp first (shops with both). While a code is still valid the SAME code is sent again, so
+# an SMS that arrives late still works. Kept in memory (one server process); a restart only means a fresh code.
+OTP_RESEND_GAP = 30                # seconds between two OTPs to one number
+OTP_BURST = (6, 900)               # at most 6 in 15 minutes
+OTP_CODES: dict = {}               # (shop, number) -> {"code", "until", "sent": how many times it was sent}
+
+
+def _otp_number_wait(phone: str) -> int:
+    """0 when this number may get an OTP now (and counts it), else the seconds to wait."""
+    now = time.time()
+    last = [x for x in _RL_HITS.get(f"otp-num:{phone}", []) if x > now - OTP_BURST[1]]
+    if last and now - last[-1] < OTP_RESEND_GAP:
+        return max(1, int(round(OTP_RESEND_GAP - (now - last[-1]))))
+    if not _rate_ok("otp-num", phone, *OTP_BURST):
+        return max(1, int(round(OTP_BURST[1] - (now - last[0]))))
+    return 0
+
+
+def _otp_code(jid: str, phone: str):
+    """(code, how many times it was sent before) for the next OTP to this number."""
+    now = time.time()
+    if len(OTP_CODES) > 5000:
+        for k in [k for k, v in OTP_CODES.items() if v["until"] < now]:
+            OTP_CODES.pop(k, None)
+    rec = OTP_CODES.get((jid, phone))
+    if not rec or rec["until"] < now:
+        rec = OTP_CODES[(jid, phone)] = {"code": f"{secrets.randbelow(1_000_000):06d}", "until": now + 300, "sent": 0}
+    rec["sent"] += 1
+    return rec["code"], rec["sent"] - 1
+
+
+def _wait_words(sec: int) -> str:
+    return f"{sec} seconds" if sec < 90 else f"{-(-sec // 60)} minutes"
 
 
 async def _review_login() -> Optional[dict]:
@@ -1795,31 +1840,26 @@ async def otp_request(body: OtpRequest, request: Request, db: AsyncSession = Dep
         else:
             raise HTTPException(400, "No active jeweller found")
 
-    # Rate limiting
-    cutoff = now_utc() - timedelta(minutes=1)
-    count_result = await db.execute(
-        select(func.count()).select_from(OtpChallenge).where(
-            OtpChallenge.phone == phone, OtpChallenge.created_at > cutoff
-        )
-    )
-    if count_result.scalar() >= 5:
-        raise HTTPException(429, "Too many requests. Try again in a minute")
+    # Limits are per mobile number, so one customer tapping "Resend" never blocks the others on the same Wi-Fi
+    review = await _review_login()
+    is_review = bool(review and phone == review["phone"])
     day_ago = now_utc() - timedelta(hours=24)
     per_phone_day = (await db.execute(select(func.count()).select_from(OtpChallenge).where(
         OtpChallenge.phone == phone, OtpChallenge.created_at > day_ago))).scalar() or 0
     if per_phone_day >= 15:
         raise HTTPException(429, "Too many OTP requests for this number today. Please try again tomorrow or contact the store.")
-    # One internet address asking for OTPs on many numbers (SMS-cost attack / guessing): 8 in 10 minutes, 40 a day
-    ip = _client_ip(request)
-    if ip and not _otp_ip_ok(ip):
-        raise HTTPException(429, "Too many OTP requests from this device. Please try again later.")
-
-    review = await _review_login()
-    is_review = bool(review and phone == review["phone"])
-    code = review["otp"] if is_review else f"{secrets.randbelow(1_000_000):06d}"
     prov = None if is_review else await _otp_provider_for(jeweller_id)
     if not is_review and not prov and not ALLOW_DEMO_OTP:
         raise HTTPException(503, "Login is temporarily unavailable for this store. Please contact the store.")
+    wait = 0 if is_review else _otp_number_wait(phone)  # no SMS is sent for the store review login
+    if wait:
+        raise HTTPException(429, f"OTP already sent. You can ask for a new one in {_wait_words(wait)}." if wait <= OTP_RESEND_GAP
+                            else f"You have asked for many OTPs. Please try again in {_wait_words(wait)}.")
+    # One internet address asking for OTPs on many DIFFERENT numbers (SMS-cost attack)
+    ip = _client_ip(request)
+    if ip and not _otp_ip_ok(ip, phone):
+        raise HTTPException(429, "Too many different numbers from this internet connection. Please try again later or use mobile data.")
+    code, resends = (review["otp"], 0) if is_review else _otp_code(jeweller_id, phone)
     cid = str(uuid.uuid4())
     challenge = OtpChallenge(
         id=cid, phone=phone, jeweller_id=jeweller_id,
@@ -1836,11 +1876,15 @@ async def otp_request(body: OtpRequest, request: Request, db: AsyncSession = Dep
 
     resp = {"challenge_id": cid, "expires_in": 300, "is_new_user": is_new, "jeweller_id": jeweller_id}
     if prov:
-        ok, err = await _otp_send(prov, phone, code)
+        ok, err, via = await _otp_deliver(prov, phone, code, wa_first=resends % 2 == 1)
         if not ok:
+            _RL_HITS[f"otp-num:{phone}"].pop()  # nothing went out: the customer may try again at once
             logging.warning("OTP send failed for store %s via %s: %s", jeweller_id, prov.get("scope"), err)
             raise HTTPException(502, "Could not send the OTP right now. Please try again in a minute")
-        resp["sent_via"] = "whatsapp" if prov["channel"] == "whatsapp" else "sms"
+        logger.info("OTP accepted by Hanu: store %s, number ending %s, by %s, time %d", jeweller_id, phone[-2:], via, resends + 1)
+        both = prov["channel"] == "sms_whatsapp"
+        resp |= {"sent_via": via, "resend_in": OTP_RESEND_GAP,
+                 "next_via": ("whatsapp" if resends % 2 == 0 else "sms") if both else prov["channel"]}
     elif not is_review:
         resp["demo_otp"] = code  # testing only: no OTP service configured and ALLOW_DEMO_OTP is on
     return resp
@@ -1853,15 +1897,21 @@ async def otp_verify(body: OtpVerify, request: Request, db: AsyncSession = Depen
     # SECURITY: lock the challenge row, so guesses sent in parallel are counted one by one (max 5 per code).
     result = await db.execute(select(OtpChallenge).where(OtpChallenge.id == body.challenge_id).with_for_update().execution_options(populate_existing=True))
     c = result.scalar_one_or_none()
-    if not c or c.used or c.expires_at <= now_utc() or c.attempts >= 5:
+    if not c or c.used or _aware(c.expires_at) <= now_utc() or c.attempts >= 5:
         raise HTTPException(401, "Invalid or expired code")
 
     if not hmac.compare_digest(c.digest, otp_digest(body.otp)):
         c.attempts += 1
+        if c.attempts >= 5:
+            OTP_CODES.pop((c.jeweller_id, c.phone), None)  # guessed at too often: the next OTP is a new code
         await db.commit()
         raise HTTPException(401, f"Incorrect OTP. {4 - c.attempts + 1} attempts left")
 
     c.used = True
+    OTP_CODES.pop((c.jeweller_id, c.phone), None)
+    # The same code may have been sent more than once: it works one time only
+    await db.execute(update(OtpChallenge).where(OtpChallenge.phone == c.phone, OtpChallenge.jeweller_id == c.jeweller_id,
+                                                OtpChallenge.used == False).values(used=True))  # noqa: E712
     await db.flush()
 
     # The store is fixed when the OTP was requested; it cannot be swapped at verify time
@@ -2001,14 +2051,26 @@ async def delete_me(
             400,
             f"Cannot delete account with active balance ({round(gold, 4)}g gold, {round(silver, 4)}g silver, ₹{round(wallet, 2)} cash). Please sell, gift, or redeem your holdings first."
         )
+    # The customer's money can also sit outside the vault: a paid-up scheme, or redeemed metal still at the store.
+    enrols = (await db.execute(select(SchemeEnrollment).where(SchemeEnrollment.customer_id == customer.id,
+                                                              SchemeEnrollment.status.in_(["active", "matured"])))).scalars().all()
+    paid = sum(e.paid_total or 0 for e in enrols)
+    if paid > 0:
+        raise HTTPException(400, f"You have ₹{paid:,.0f} paid in a Gold Scheme. Please use or settle it at the store before deleting your account.")
+    if (await db.execute(select(Pickup.id).where(Pickup.customer_id == customer.id, Pickup.status == "pending").limit(1))).first():
+        raise HTTPException(400, "You have redeemed gold or silver waiting at the store. Please collect it before deleting your account.")
 
     await db.execute(delete(PushDevice).where(PushDevice.customer_id == customer.id))
     await db.execute(text("DELETE FROM app_settings WHERE key = :k"), {"k": f"notifpref:{customer.id}"})
     await db.execute(update(RedeemPass).where(RedeemPass.customer_id == customer.id, RedeemPass.status == "active").values(status="cancelled"))
     customer.mpin_hash = None
-    sips_result = await db.execute(select(SIP).where(SIP.customer_id == customer.id, SIP.status == "active"))
+    # "cancelling" stops every debit at once; the SIP follow-up then revokes the UPI AutoPay mandate at the bank
+    # (_retry_cancelling_sips, within a minute) and closes the SIP.
+    sips_result = await db.execute(select(SIP).where(SIP.customer_id == customer.id, SIP.status.in_(["active", "paused", "pending"])))
     for s in sips_result.scalars().all():
-        s.status = "cancelled"
+        s.status = "cancelling"
+    for e in enrols:  # joined, nothing paid
+        e.status = "cancelled"
 
     # What the privacy policy promises is deleted (backend/policies.py "What is deleted"): profile, KYC details and
     # documents, preferences, alerts, goals. Tax invoices and transaction records stay, as the law requires.
@@ -2020,6 +2082,7 @@ async def delete_me(
     await db.execute(delete(Alert).where(Alert.customer_id == cid))
     await db.execute(delete(Goal).where(Goal.customer_id == cid))
     await db.execute(delete(Notification).where(Notification.customer_id == cid))
+    await db.execute(delete(OtpChallenge).where(OtpChallenge.phone == customer.phone, OtpChallenge.jeweller_id == customer.jeweller_id))
     customer.kyc_data = {}
     customer.profile = {}
     customer.kyc_status = "not_submitted"
@@ -2028,11 +2091,16 @@ async def delete_me(
     customer.mpin_set_at = customer.mpin_reset_at = customer.redeem_hold_until = None
 
     customer.status = "deleted"
-    customer.phone = f"del_{customer.id[:8]}_{customer.phone[-4:]}"
+    # Frees the number for a new account. The column holds 15 characters: a longer value made every deletion fail.
+    customer.phone = "del_" + customer.id.replace("-", "")[:11]
     customer.email = ""
     customer.first_name = "Deleted"
     customer.last_name = "User"
     await db.commit()
+    for e in enrols:
+        m = await _mandate_get("se", e.id)
+        if m and m.get("status") != "cancelled":
+            await _mandate_put("se", e.id, m | {"status": "cancelling", "jid": e.jeweller_id})  # revoked by the same follow-up
     for path in paths:
         await run_in_threadpool(_storage_del, path)
     return {"success": True, "message": "Account successfully deleted"}
@@ -3623,8 +3691,11 @@ async def create_sip(body: SipCreate, request: Request, customer: Customer = Dep
     cfg = await _pay_cfg(customer.jeweller_id)
     if not cfg and not ALLOW_MOCK_PAYMENTS:
         raise HTTPException(503, "Online payments are not set up for this store yet. Please contact the store.")
+    day = body.debit_day if body.frequency != "daily" else None
+    if day is not None and day not in SIP_DEBIT_DAYS[body.frequency]:
+        raise HTTPException(400, f"Choose a date from 1 to {SIP_LAST_DAY}" if body.frequency == "monthly" else "Choose a day of the week")
     sip = SIP(
-        id=str(uuid.uuid4()), customer_id=customer.id, jeweller_id=customer.jeweller_id,
+        id=str(uuid.uuid4()), customer_id=customer.id, jeweller_id=customer.jeweller_id, debit_day=day,
         amount=r2(body.amount), frequency=body.frequency, metal=body.metal, status="pending" if cfg else "active",
         installments=0, grams_accumulated=0.0,
         mandate_ref="" if cfg else "TEST" + uuid.uuid4().hex[:12].upper(),
@@ -3653,6 +3724,8 @@ async def toggle_sip(sip_id: str, customer: Customer = Depends(get_current_custo
         raise HTTPException(400, "This SIP is not active yet. Complete the UPI AutoPay setup first." if sip.status == "pending"
                             else "This SIP is being cancelled" if sip.status == "cancelling" else "This SIP is closed")
     sip.status = "paused" if sip.status == "active" else "active"
+    if sip.status == "active" and sip.next_run and _aware(sip.next_run) <= now_utc():
+        sip.next_run = _sip_next(_aware(sip.next_run), sip.frequency)  # dates missed while paused are skipped, never debited on resume
     await db.commit()
     return {"id": sip.id, "status": sip.status}
 
@@ -3686,6 +3759,34 @@ async def cancel_sip(sip_id: str, customer: Customer = Depends(get_current_custo
 
 
 SIP_DAYS = {"daily": 1, "weekly": 7, "monthly": 30}
+# The date a customer picks for the later instalments. A UPI AutoPay mandate allows ONE debit per month (or week), and a
+# debit asked for on the last day of that period fails (Razorpay docs); the bank takes about a day, and a failed debit is
+# tried again on the next 3 days. So the last date offered is the 25th, and the first debit after the joining payment
+# falls in the NEXT month (or week).
+SIP_LAST_DAY = 25
+SIP_DEBIT_DAYS = {"monthly": range(1, SIP_LAST_DAY + 1), "weekly": range(0, 7)}
+SIP_DEBIT_AT = (10, 0)  # Indian time
+
+
+def _sip_first_debit(freq: str, day: int, now=None):
+    """Date of the first automatic debit after the joining payment, for a SIP with a chosen date."""
+    n = (now or now_utc()).astimezone(MARKET_TZ)
+    if freq == "monthly":
+        y, m = (n.year + 1, 1) if n.month == 12 else (n.year, n.month + 1)
+        d = n.replace(year=y, month=m, day=day)
+    else:
+        d = n + timedelta(days=7 - n.weekday() + day)
+    return d.replace(hour=SIP_DEBIT_AT[0], minute=SIP_DEBIT_AT[1], second=0, microsecond=0).astimezone(timezone.utc)
+
+
+def _sip_after_debit(sip):
+    """Next date after a debit made now. With a chosen date it always goes back to that date in the next month (or week),
+    even when this debit was late (bank or rates not ready); without one it is counted from the previous date."""
+    if sip.debit_day is not None:
+        return _sip_first_debit(sip.frequency, sip.debit_day)
+    return _sip_next(sip.next_run, sip.frequency)
+
+
 SIP_RETRIES = 3  # a failed auto-debit is tried again once a day, this many times, then the SIP is paused
 
 
@@ -3740,7 +3841,7 @@ def _sip_out(s_):
     return {"id": s_.id, "amount": r2(s_.amount), "frequency": s_.frequency, "status": s_.status, "metal": s_.metal or "gold",
             "installments": s_.installments or 0, "grams_accumulated": r4(s_.grams_accumulated or 0),
             "mandate_ref": s_.mandate_ref or "", "last_status": s_.last_status or "", "last_error": s_.last_error or "",
-            "last_run": s_.last_run.isoformat() if s_.last_run else "",
+            "last_run": s_.last_run.isoformat() if s_.last_run else "", "debit_day": s_.debit_day,
             "next_run": s_.next_run.isoformat() if s_.next_run else "", "created_at": s_.created_at.isoformat() if s_.created_at else ""}
 
 
@@ -3771,7 +3872,7 @@ async def _sip_debit(db, sip, customer, advance=True, method: str = "upi_autopay
     sip.grams_accumulated = r4((sip.grams_accumulated or 0) + grams)
     sip.last_run, sip.last_status, sip.last_error = now_utc(), "debited", ""
     if advance or not sip.next_run:
-        sip.next_run = _sip_next(sip.next_run, sip.frequency)
+        sip.next_run = _sip_after_debit(sip)
     db.add(Notification(id=str(uuid.uuid4()), customer_id=customer.id, type="sip", title="SIP instalment successful",
                         message=f"₹{sip.amount:,.0f} auto-debited via UPI AutoPay. {grams:g}g {metal} added to your vault."))
     await db.flush()
@@ -3837,7 +3938,7 @@ async def sip_scheduler():
                             # One charge per run. A retry of a failed debit goes back to the regular date afterwards.
                             st = await _json_setting(f"sipretry:{sip.id}")
                             regular = datetime.fromisoformat(st["regular"]) if st.get("fails") and st.get("regular") else None
-                            sip.next_run = regular if regular and regular > now_utc() else _sip_next(sip.next_run, sip.frequency)
+                            sip.next_run = regular if regular and regular > now_utc() else _sip_after_debit(sip)
                             sip.last_status, sip.last_error = "processing", ""
                             await db.commit()
                             try:
@@ -3994,10 +4095,77 @@ async def trigger_alert(alert_id: str, customer: Customer = Depends(get_current_
     if not a:
         raise HTTPException(404, "Alert not found")
     buy_now = (silver_rate if a.metal == "silver" else gold_rate)(a.jeweller_id)[0]
-    if a.status == "active" and buy_now <= a.target:
-        a.status, a.triggered_at, a.triggered_price = "triggered", now_utc(), buy_now
+    if a.status == "active" and RATE_FEED["source"] != "offline" and 0 < buy_now <= a.target and await _fire_alert(db, a, buy_now):
         await db.commit()
+        await db.refresh(a)
     return alert_dict(a)
+
+
+async def _fire_alert(db, a: Alert, rate: float) -> bool:
+    """Marks a price alert as reached and notifies the customer. False when another pass has already done it. Caller commits."""
+    r = await db.execute(update(Alert).where(Alert.id == a.id, Alert.status == "active")
+                         .values(status="triggered", triggered_at=now_utc(), triggered_price=rate)
+                         .execution_options(synchronize_session=False))
+    if not r.rowcount:
+        return False
+    metal = "silver" if a.metal == "silver" else "gold"
+    what = (f"Open the app to buy {metal} for ₹{a.buy_amount:,.0f} at this rate." if a.alert_type == "book" and (a.buy_amount or 0) > 0
+            else "Open the app to buy at this rate.")
+    db.add(Notification(id=str(uuid.uuid4()), customer_id=a.customer_id, type="price_target",
+                        title=f"{metal.title()} is now ₹{rate:,.2f}/g", message=f"Your target of ₹{a.target:,.2f}/g is reached. {what}"))
+    return True
+
+
+async def _check_price_alerts() -> int:
+    """Price alerts are checked here, so they also reach customers whose app is closed."""
+    if RATE_FEED["source"] != "mt5":
+        return 0  # only real, moving prices: never the last rate of a feed that is down
+    n, rates = 0, {}
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(select(Alert).join(Customer, Customer.id == Alert.customer_id)
+                                 .where(Alert.status == "active", Customer.status == "active"))).scalars().all()
+        for a in rows:
+            key = (a.jeweller_id, a.metal)
+            if key not in rates:
+                shown = controls_for(a.jeweller_id)["rates"]
+                rates[key] = (silver_rate if a.metal == "silver" else gold_rate)(a.jeweller_id)[0] if shown else 0
+            if 0 < rates[key] <= (a.target or 0) and await _fire_alert(db, a, rates[key]):
+                n += 1
+        if n:
+            await db.commit()
+    return n
+
+
+async def _check_goals() -> int:
+    """Tells a customer once when a savings goal is reached (the app measures it against all metal in the vault)."""
+    n = 0
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(select(Goal, Customer.gold_grams, Customer.silver_grams).join(Customer, Customer.id == Goal.customer_id)
+                                 .where(Customer.status == "active", Goal.target_grams > 0,
+                                        or_(Customer.gold_grams >= Goal.target_grams, Customer.silver_grams >= Goal.target_grams)))).all()
+        for g, gold, silver in rows:
+            metal = "silver" if g.metal == "silver" else "gold"
+            held = (silver if metal == "silver" else gold) or 0
+            if held >= g.target_grams and await _claim_once(db, f"goaldone:{g.id}"):
+                db.add(Notification(id=str(uuid.uuid4()), customer_id=g.customer_id, type="goal", title="Goal reached",
+                                    message=f"Your goal \"{g.name}\" is complete: you now hold {r4(held):g}g of {metal}. Well done!"))
+                n += 1
+        if n:
+            await db.commit()
+    return n
+
+
+async def alert_worker():
+    turn = 0
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await _check_price_alerts()
+            if turn % 4 == 0:
+                await _check_goals()
+        except Exception as e:
+            logger.warning(f"Price alert pass failed: {type(e).__name__}: {str(e)[:200]}")
+        turn += 1
 
 
 @api.post("/alerts")
@@ -4127,7 +4295,7 @@ async def referral_info(customer: Customer = Depends(get_current_customer), db: 
 # ─── Notifications ────────────────────────────────────────────────────────────
 # What the app shows as a pop-up when the customer opens it: unread, recent, and of a kind worth interrupting for.
 # The app remembers the newest one it has shown, so each is shown once. Hours a notification stays pop-up-worthy:
-POPUP_MAX_AGE_H = {"price_dip": 12, "price_rise": 12, "offer": 168, "message": 168}
+POPUP_MAX_AGE_H = {"price_target": 12, "price_dip": 12, "price_rise": 12, "offer": 168, "message": 168}
 
 
 def _popup_pick(rows, cfg: dict) -> list:
@@ -4148,7 +4316,7 @@ def _popup_pick(rows, cfg: dict) -> list:
                 continue
             rate_seen = True
         out.append({"id": n.id, "title": n.title, "message": n.message, "type": n.type, "created_at": at.isoformat()})
-    out.sort(key=lambda x: x["type"] not in ("price_dip", "price_rise"))  # stable: keeps newest-first within each group
+    out.sort(key=lambda x: x["type"] not in ("price_target", "price_dip", "price_rise"))  # stable: keeps newest-first within each group
     return out[:3]
 
 
@@ -4192,20 +4360,22 @@ LOGIN_FAILS: dict = {}  # key -> [failure timestamps]; blocks password guessing 
 LOGIN_MAX_FAILS, LOGIN_WINDOW = 5, 15 * 60
 
 
-OTP_IP_HITS: dict = {}  # ip -> [timestamps of OTP requests in the last 24 h]
+OTP_IP_HITS: dict = {}  # ip -> [(time, number) of every OTP request in the last 24 h]
 
 
-def _otp_ip_ok(ip: str) -> bool:
+def _otp_ip_ok(ip: str, phone: str) -> bool:
+    """Counts DIFFERENT numbers, not requests: a shop's Wi-Fi and mobile networks put many customers behind one address.
+    20 numbers in 10 minutes, 100 a day; 300 requests a day in all."""
     now = time.time()
     if len(OTP_IP_HITS) > 20000:  # forget addresses that went quiet
-        for k in [k for k, v in OTP_IP_HITS.items() if not v or v[-1] < now - 86400]:
+        for k in [k for k, v in OTP_IP_HITS.items() if not v or v[-1][0] < now - 86400]:
             OTP_IP_HITS.pop(k, None)
-    hits = [x for x in OTP_IP_HITS.get(ip, []) if x > now - 86400]
-    if len(hits) >= 40 or len([x for x in hits if x > now - 600]) >= 8:
-        OTP_IP_HITS[ip] = hits
+    hits = OTP_IP_HITS[ip] = [x for x in OTP_IP_HITS.get(ip, []) if x[0] > now - 86400]
+    day = {p for _, p in hits} | {phone}
+    recent = {p for t, p in hits if t > now - 600} | {phone}
+    if len(hits) >= 300 or len(day) > 100 or len(recent) > 20:
         return False
-    hits.append(now)
-    OTP_IP_HITS[ip] = hits
+    hits.append((now, phone))
     return True
 
 
@@ -4730,7 +4900,7 @@ async def _find_jeweller_for_reset(db: AsyncSession, identifier: str, jeweller_i
 async def jeweller_forgot_password(body: JewellerForgotBody, request: Request, db: AsyncSession = Depends(get_db)):
     """Send a 6-digit Shop Panel password reset OTP via Platform/Shop Email or Mobile OTP."""
     ip = _client_ip(request)
-    if ip and not _otp_ip_ok(ip):
+    if ip and not (_rate_ok("jreset", ip, 8, 600) and _rate_ok("jreset-day", ip, 40, 86400)):
         raise HTTPException(429, "Too many reset attempts from this device. Please try again later.")
 
     j = await _find_jeweller_for_reset(db, body.identifier, body.jeweller_id)
@@ -6304,7 +6474,7 @@ STANDARD_FAQS = (
     ("How is the price calculated?", "We stream a live 24K rate. When you buy, the rate is locked for 5 minutes. 3% GST is added on top of the gold value as per Indian tax law."),
     ("Can I take my gold as jewellery or coins?", "Yes. Once your KYC is approved you can redeem your balance for coins or jewellery at your store. Making charges, if any, are shown before you confirm."),
     ("How do I redeem physical gold?", "Choose coins or jewellery and confirm with your MPIN. Show the one-time QR code from your vault at the store; your balance is reduced only when the store confirms the pickup."),
-    ("What is Auto SIP?", "A daily, weekly or monthly UPI AutoPay mandate that automatically buys gold for you. Pause, resume or cancel anytime."),
+    ("What is Auto SIP?", "A daily, weekly or monthly UPI AutoPay mandate that automatically buys gold for you, on the date you choose. Pause, resume or cancel anytime."),
     ("Why is KYC required?", "Regulations require Aadhaar & PAN verification before redeeming gold. Store officers review submissions, usually within a few hours."),
 )
 
@@ -8014,7 +8184,8 @@ async def tenant_push_ios(jid: str):
 
 
 # What a customer can switch off in the app (Profile → Notifications). Only the PUSH is held back: the notice still
-# appears in the in-app bell. Transactional pushes (payments, SIP debits, KYC, direct messages) are never muted.
+# appears in the in-app bell. Transactional pushes (payments, SIP debits, KYC, direct messages) are never muted, nor is
+# "price_target": the customer asked for that one alert at that price.
 # Apple requires this choice for promotional notifications (App Review guideline 4.5.4).
 NOTIF_PREFS = ("price_alerts", "offers")
 PUSH_PREF_FOR = {"price_dip": "price_alerts", "price": "price_alerts", "offer": "offers"}  # notification type -> preference
@@ -10372,6 +10543,7 @@ async def startup():
     asyncio.create_task(price_loop())
     asyncio.create_task(sip_scheduler())
     asyncio.create_task(push_worker())
+    asyncio.create_task(alert_worker())
     asyncio.create_task(contract_roller())
     asyncio.create_task(web_address_keeper())
     logger.info("Vaultra DigiGold v2.0 started with PostgreSQL")

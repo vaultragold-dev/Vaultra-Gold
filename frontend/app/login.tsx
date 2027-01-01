@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, KeyRound, ShieldCheck, Smartphone } from "lucide-react-native";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -28,6 +28,18 @@ export default function Login() {
   const [phone, setPhone] = useState("");
   const [otp, setOtp] = useState("");
   const [challenge, setChallenge] = useState<any>(null);
+  const [sentTo, setSentTo] = useState(""); // number the current OTP was sent to
+  const [resendAt, setResendAt] = useState(0); // a new OTP can be asked for from this time on
+  const [now, setNow] = useState(Date.now());
+  const wait = Math.max(0, Math.ceil((resendAt - now) / 1000));
+  useEffect(() => {
+    if (!resendAt) return;
+    const t = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= resendAt) clearInterval(t);
+    }, 500);
+    return () => clearInterval(t);
+  }, [resendAt]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   // Registration fields
@@ -40,12 +52,20 @@ export default function Login() {
   const [referralCode, setReferralCode] = useState(String(params.ref || webReferralCode() || "").toUpperCase());
 
   const requestOtp = async () => {
+    if (busy) return;
     setErr("");
+    // Back to the number and "Send OTP" again within the waiting time: the OTP is already on its way
+    if (step === "phone" && challenge && sentTo === phone && Date.now() < resendAt) return setStep("otp");
+    if (step === "otp" && Date.now() < resendAt) return;
     setBusy(true);
     try {
       const c = await api("/auth/otp/request", { method: "POST", body: { phone }, auth: "none" });
+      if (step === "otp") toast("success", "OTP sent again", c.sent_via === "whatsapp" ? "Check WhatsApp for the code" : "Check your SMS for the code");
+      else setOtp("");
       setChallenge(c);
-      setOtp("");
+      setSentTo(phone);
+      setNow(Date.now());
+      setResendAt(Date.now() + (c.resend_in ?? 30) * 1000);
       setStep("otp");
     } catch (e: any) {
       setErr(e.message);
@@ -127,7 +147,6 @@ export default function Login() {
       else router.replace("/");
     } else if (step === "otp") {
       setStep("phone");
-      setChallenge(null);
     } else if (router.canGoBack()) {
       router.back();
     } else {
@@ -171,7 +190,9 @@ export default function Login() {
         ) : step === "otp" ? (
           <>
             <Text style={styles.title}>Verify your number</Text>
-            <Text style={styles.sub}>Enter the 6-digit code sent to +91 {phone}{challenge?.sent_via === "whatsapp" ? " on WhatsApp" : ""}</Text>
+            <Text style={styles.sub} testID="login-otp-sent">
+              Enter the 6-digit code sent to +91 {phone}{challenge?.sent_via === "whatsapp" ? " on WhatsApp" : challenge?.sent_via === "sms" ? " by SMS" : ""}
+            </Text>
             {challenge?.demo_otp ? (
             <View style={styles.demo} testID="login-demo-otp-banner">
               <KeyRound size={18} color={colors.onBrandTertiary} />
@@ -199,11 +220,15 @@ export default function Login() {
               style={[styles.field, styles.otp]}
               autoFocus
               maxLength={6}
+              textContentType="oneTimeCode"
+              autoComplete="one-time-code"
             />
             {err ? <Text style={styles.err} testID="login-error">{err}</Text> : null}
             <Button title={challenge?.is_new_user ? "Continue" : "Verify & Sign In"} size="lg" loading={busy} disabled={otp.length !== 6} onPress={verifyOtp} style={{ marginTop: 16 }} testID="login-verify-button" />
-            <Pressable onPress={requestOtp} style={styles.resend} testID="login-resend-otp">
-              <Text style={styles.resendText}>Resend OTP</Text>
+            <Pressable onPress={requestOtp} disabled={wait > 0 || busy} style={styles.resend} testID="login-resend-otp" accessibilityRole="button" accessibilityState={{ disabled: wait > 0 || busy }}>
+              <Text style={[styles.resendText, wait > 0 && { color: colors.muted }]}>
+                {wait > 0 ? `Didn't get it? Ask again in 0:${String(wait).padStart(2, "0")}` : challenge?.next_via === "whatsapp" ? "Get the OTP on WhatsApp" : "Resend OTP"}
+              </Text>
             </Pressable>
           </>
         ) : (

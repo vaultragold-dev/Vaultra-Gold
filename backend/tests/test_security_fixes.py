@@ -92,15 +92,10 @@ def test_otp_tries_are_capped():
             db.add(OtpChallenge(id="ch1", phone="9876543210", jeweller_id="j1", digest=server.otp_digest("123456"),
                                 attempts=0, used=False, expires_at=server.now_utc() + timedelta(minutes=5)))
             await db.commit()
-        real_now = server.now_utc
-        server.now_utc = lambda: real_now().replace(tzinfo=None)  # SQLite hands back naive datetimes
-        try:
-            codes = [r.status_code for r in [await c.post("/api/auth/otp/verify", json={"challenge_id": "ch1", "otp": f"00000{i}"}) for i in range(5)]]
-            assert codes == [401] * 5
-            # the right code no longer works after 5 wrong tries
-            assert (await c.post("/api/auth/otp/verify", json={"challenge_id": "ch1", "otp": "123456"})).status_code == 401
-        finally:
-            server.now_utc = real_now
+        codes = [r.status_code for r in [await c.post("/api/auth/otp/verify", json={"challenge_id": "ch1", "otp": f"00000{i}"}) for i in range(5)]]
+        assert codes == [401] * 5
+        # the right code no longer works after 5 wrong tries
+        assert (await c.post("/api/auth/otp/verify", json={"challenge_id": "ch1", "otp": "123456"})).status_code == 401
         async with S() as db:
             assert (await db.get(OtpChallenge, "ch1")).attempts == 5
     run(sc)
