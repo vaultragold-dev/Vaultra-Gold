@@ -1,8 +1,9 @@
-import { Coins } from "lucide-react-native";
+import { CirclePause, Coins } from "lucide-react-native";
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { LiquidGlass } from "@/src/components/Glass";
+import { LiveDot } from "@/src/components/LiveDot";
 import { GoldFill } from "@/src/components/ui";
 import { t } from "@/src/i18n";
 import { useApp } from "@/src/store/AppContext";
@@ -30,6 +31,8 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
   const g22 = show ? price?.karats?.["22K"] : undefined;
   const s999 = show ? price?.silver?.buy : undefined;
   const btnPauseText = ratesOff || price?.offline ? t("rates_paused") : "Booking Paused";
+  // Why nothing can be bought right now. Not shown while the first price is still loading.
+  const why = !price || !paused ? null : bookingOff || price.rates_hidden ? "book" : "rate";
 
   return (
     <LiquidGlass layer={1} radius={26} style={styles.outerWrap} innerStyle={styles.outerInner} testID="price-cards">
@@ -41,10 +44,22 @@ export function PriceCards({ onSelect }: { onSelect?: (metal: "gold" | "silver")
           </Text>
         </View>
         <View style={styles.livePill}>
-          <View style={[styles.liveDot, { backgroundColor: paused ? colors.error : live ? colors.success : colors.mutedLight }]} />
-          <Text style={styles.liveText}>{paused ? "PAUSED" : "LIVE"}</Text>
+          <LiveDot on={live && !paused} color={!price ? colors.mutedLight : paused ? colors.error : live ? colors.success : colors.mutedLight} />
+          <Text style={[styles.liveText, !price ? null : paused ? { color: colors.error } : live ? { color: colors.success } : null]} testID="rate-status">
+            {!price ? "LOADING" : paused ? "PAUSED" : "LIVE"}
+          </Text>
         </View>
       </View>
+
+      {why ? (
+        <View style={styles.pauseBox} testID="home-paused-message" accessibilityRole="alert">
+          <CirclePause size={20} color={colors.error} strokeWidth={2} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.pauseTitle}>{t(why === "book" ? "pause_book_title" : "pause_rate_title")}</Text>
+            <Text style={styles.pauseSub}>{t(why === "book" ? "pause_book_sub" : "pause_rate_sub")}</Text>
+          </View>
+        </View>
+      ) : null}
 
       <View style={styles.row}>
         {/* Gold */}
@@ -132,7 +147,9 @@ const styles = themed(() => ({
   titleLeft: { flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1 },
   title: { flexShrink: 1, fontFamily: fonts.displayBold, fontSize: 16, color: colors.ink, letterSpacing: 0.1 },
   livePill: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill },
-  liveDot: { width: 6, height: 6, borderRadius: 3 },
+  pauseBox: { flexDirection: "row", alignItems: "flex-start", gap: 10, backgroundColor: colors.errorTint, borderRadius: 14, padding: 12, marginBottom: 12 },
+  pauseTitle: { fontFamily: fonts.bold, fontSize: 14, color: colors.error },
+  pauseSub: { fontFamily: fonts.regular, fontSize: 12.5, lineHeight: 18, color: colors.onSurface, marginTop: 2 },
   liveText: { fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1.2, color: colors.muted },
   row: { flexDirection: "row", alignItems: "stretch" },
   half: { flex: 1, minWidth: 0, gap: 6, paddingHorizontal: 4 },

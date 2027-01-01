@@ -16,7 +16,7 @@ const DEFAULT_FAQS = [
   ["How is the price calculated?", "We stream a live 24K rate. When you buy, the rate is locked for 5 minutes. 3% GST is added on top of the gold value as per Indian tax law."],
   ["Can I take my gold as jewellery or coins?", "Yes. Once your KYC is approved you can redeem your balance for coins or jewellery at your store. Making charges, if any, are shown before you confirm."],
   ["How do I redeem physical gold?", "Choose coins or jewellery and confirm with your MPIN. Show the one-time QR code from your vault at the store; your balance is reduced only when the store confirms the pickup."],
-  ["What is Auto SIP?", "A daily, weekly or monthly UPI AutoPay mandate that automatically buys gold for you. Pause, resume or cancel anytime."],
+  ["What is Auto SIP?", "A daily, weekly or monthly UPI AutoPay mandate that automatically buys gold for you, on the date you choose. Pause, resume or cancel anytime."],
   ["Why is KYC required?", "Regulations require Aadhaar & PAN verification before redeeming gold. Store officers review submissions, usually within a few hours."],
 ];
 

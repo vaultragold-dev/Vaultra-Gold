@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { Calculator, CalendarClock, CalendarRange, Crown, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
+import { Calculator, CalendarCheck, CalendarClock, CalendarRange, Crown, Pause, Play, Repeat, Trash2, Zap } from "lucide-react-native";
 import React, { useCallback, useEffect, useState } from "react";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -14,12 +14,13 @@ import { Button, Card, Sheet, StatusBadge } from "@/src/components/ui";
 import { grams, inr, shortDate } from "@/src/format";
 import { MySchemeCard, SchemeBanner, confirmCancelScheme, payInstalment, type Enrollment, type Scheme } from "@/src/components/SchemeCard";
 import { payInApp } from "@/src/payFlow";
-import { SIP_DEFAULT_RETURN, SIP_NET, SIP_YEAR_CHOICES, shortInr, sipProjection } from "@/src/sipMath";
+import { SIP_COMMON_DAYS, SIP_DEFAULT_RETURN, SIP_LAST_DAY, SIP_NET, SIP_YEAR_CHOICES, WEEKDAYS, firstSipDebit, shortInr, sipDayText, sipProjection } from "@/src/sipMath";
 import { useApp } from "@/src/store/AppContext";
 import { colors, fonts, radius, themed } from "@/src/theme";
 
 const AMOUNTS = [500, 1000, 2500, 5000, 10000];
 const FREQS = ["daily", "weekly", "monthly"] as const;
+const ALL_DAYS = Array.from({ length: SIP_LAST_DAY }, (_, i) => i + 1);
 
 export default function SipScreen() {
   const insets = useSafeAreaInsets();
@@ -29,6 +30,12 @@ export default function SipScreen() {
   const [amount, setAmount] = useState(1000);
   const [freq, setFreq] = useState<(typeof FREQS)[number]>("monthly");
   const [metal, setMetal] = useState<"gold" | "silver">("gold");
+  // Date of the later instalments, chosen by the customer (today's date to begin with)
+  const [monthDay, setMonthDay] = useState(() => { const d = new Date().getDate(); return d <= SIP_LAST_DAY ? d : 1; });
+  const [weekDay, setWeekDay] = useState(() => (new Date().getDay() + 6) % 7); // 0 = Monday
+  const [allDays, setAllDays] = useState(false);
+  const debitDay = freq === "monthly" ? monthDay : freq === "weekly" ? weekDay : undefined;
+  const dayChoices = allDays ? ALL_DAYS : [...new Set([...SIP_COMMON_DAYS, monthDay])].sort((a, b) => a - b);
   const [horizon, setHorizon] = useState(5); // years shown in the projection
   const params = useLocalSearchParams<{ metal?: string; amount?: string; frequency?: string }>();
   useEffect(() => {
@@ -145,7 +152,7 @@ export default function SipScreen() {
     }
     setBusy(true);
     try {
-      const r = await api("/sips", { method: "POST", body: { amount, frequency: freq, metal, tenant } });
+      const r = await api("/sips", { method: "POST", body: { amount, frequency: freq, metal, tenant, debit_day: debitDay } });
       if (r.checkout_url) {
         // Real UPI AutoPay: pay the first instalment and approve the mandate in the UPI app
         const res = await payInApp(r.checkout_url);
@@ -212,6 +219,45 @@ export default function SipScreen() {
                 <Text style={[styles.segText, freq === f && { color: colors.ink }]}>{f[0].toUpperCase() + f.slice(1)}</Text>
               </Pressable>
             ))}
+          </View>
+          {freq === "monthly" ? (
+            <>
+              <Text style={[styles.label, { marginTop: 16 }]}>Debit date (every month)</Text>
+              <View style={styles.dayRow} testID="sip-days">
+                {dayChoices.map((d) => (
+                  <Pressable key={d} onPress={() => setMonthDay(d)} style={[styles.day, monthDay === d && styles.amtOn]} testID={`sip-day-${d}`}
+                    accessibilityRole="button" accessibilityState={{ selected: monthDay === d }} accessibilityLabel={`Date ${d}`}>
+                    <Text style={[styles.amtText, monthDay === d && { color: colors.ink }]}>{d}</Text>
+                  </Pressable>
+                ))}
+                {allDays ? null : (
+                  <Pressable onPress={() => setAllDays(true)} style={[styles.day, { paddingHorizontal: 12 }]} testID="sip-day-more" accessibilityRole="button">
+                    <Text style={[styles.amtText, { color: colors.goldBright }]}>Other date</Text>
+                  </Pressable>
+                )}
+              </View>
+            </>
+          ) : freq === "weekly" ? (
+            <>
+              <Text style={[styles.label, { marginTop: 16 }]}>Debit day (every week)</Text>
+              <View style={styles.weekRow} testID="sip-weekdays">
+                {WEEKDAYS.map((w, i) => (
+                  <Pressable key={w} onPress={() => setWeekDay(i)} style={[styles.week, weekDay === i && styles.amtOn]} testID={`sip-weekday-${i}`}
+                    accessibilityRole="button" accessibilityState={{ selected: weekDay === i }} accessibilityLabel={w}>
+                    <Text style={[styles.amtText, { fontSize: 12 }, weekDay === i && { color: colors.ink }]}>{w.slice(0, 3)}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </>
+          ) : null}
+          <View style={styles.when} testID="sip-when">
+            <CalendarCheck size={16} color={colors.gold} strokeWidth={1.8} style={{ marginTop: 1 }} />
+            <Text style={styles.whenText}>
+              First instalment today.{" "}
+              {freq === "daily" || debitDay === undefined ? "Then one every day." : (
+                <>Next on <Text style={{ fontFamily: fonts.bold }} testID="sip-next-date">{shortDate(firstSipDebit(freq, debitDay).toISOString())}</Text>, then {sipDayText(freq, debitDay)}.</>
+              )}{" "}Your bank may take up to a day more to debit.
+            </Text>
           </View>
           <View style={styles.proj} testID="sip-projection">
             <View style={styles.projHead}>
@@ -282,6 +328,7 @@ export default function SipScreen() {
                   <Text style={styles.sipMeta}>
                     {s.installments} {s.installments === 1 ? "installment" : "installments"} · {grams(s.grams_accumulated)} saved
                   </Text>
+                  {sipDayText(s.frequency, s.debit_day) ? <Text style={styles.sipMeta} testID={`sip-day-of-${s.id}`}>Debit {sipDayText(s.frequency, s.debit_day)}</Text> : null}
                 </View>
                 <StatusBadge status={s.status} testID={`sip-status-${s.id}`} />
               </View>
@@ -396,6 +443,12 @@ const styles = themed(() => ({
   amt: { height: 36, paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill, justifyContent: "center" },
   amtOn: { backgroundColor: colors.layer3ActiveFill, borderColor: colors.layer3ActiveBorder },
   amtText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.ink },
+  dayRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
+  day: { minWidth: 40, height: 40, borderRadius: 12, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill, alignItems: "center", justifyContent: "center" },
+  weekRow: { flexDirection: "row", gap: 5, marginTop: 8 },
+  week: { flex: 1, height: 40, borderRadius: 12, borderWidth: 1, borderColor: colors.layer3Border, backgroundColor: colors.layer3Fill, alignItems: "center", justifyContent: "center" },
+  when: { flexDirection: "row", alignItems: "flex-start", gap: 8, marginTop: 12 },
+  whenText: { flex: 1, fontFamily: fonts.regular, fontSize: 12.5, lineHeight: 18, color: colors.ink },
   seg: { flexDirection: "row", backgroundColor: colors.layer2DeepFill, borderRadius: 16, padding: 4, marginTop: 8, borderWidth: 1, borderColor: colors.layer2DeepBorder },
   segBtn: { flex: 1, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   segOn: { backgroundColor: colors.layer3ActiveFill, borderWidth: 1, borderColor: colors.layer3ActiveBorder },

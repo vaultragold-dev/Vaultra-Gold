@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("aiosqlite")
 httpx = pytest.importorskip("httpx")
-from sqlalchemy import select, text  # noqa: E402
+from sqlalchemy import String, select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
@@ -21,7 +21,8 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:
 
 import server  # noqa: E402
 from database import Base, get_db  # noqa: E402
-from models import Alert, Customer, Goal, Jeweller, KycCheck, Notification, Transaction, Upload  # noqa: E402
+from models import (SIP, Alert, Customer, Goal, GoldScheme, Jeweller, KycCheck, Notification, OtpChallenge, Pickup, SchemeEnrollment,  # noqa: E402
+                    Transaction, Upload)
 
 
 def test_delete_account_erases_personal_data_and_files_but_keeps_tax_records(tmp_path, monkeypatch):
@@ -87,3 +88,99 @@ def test_delete_account_erases_personal_data_and_files_but_keeps_tax_records(tmp
             await engine.dispose()
 
     asyncio.run(go())
+
+
+CID = "3f2b8c1e-9a4d-4c77-b1e0-5d6f7a8b9c0d"  # a real customer id: 36 characters (short test ids hid a live bug)
+HDR = {"Authorization": "Bearer " + server.make_token(CID, "customer", days=1)}
+
+
+def _run(scenario):
+    async def go():
+        engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text("CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(100) PRIMARY KEY, value TEXT)"))
+        S = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+        async with S() as db:
+            db.add(Jeweller(id="j1", business_name="Shop", owner_name="O", phone="9000000010", email="j@example.com", password_hash="x", status="active"))
+            db.add(Customer(id=CID, jeweller_id="j1", phone="9000000001", first_name="Asha", wallet_id="W1", referral_code="R1", status="active"))
+            db.add(GoldScheme(id="g1", jeweller_id="j1", name="11+1"))
+            await db.commit()
+
+        async def test_db():
+            async with S() as db:
+                yield db
+
+        old = server.AsyncSessionLocal
+        server.app.dependency_overrides[get_db] = test_db
+        server.AsyncSessionLocal = S
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://testserver") as c:
+                await scenario(c, S)
+        finally:
+            server.app.dependency_overrides.pop(get_db, None)
+            server.AsyncSessionLocal = old
+            await engine.dispose()
+
+    asyncio.run(go())
+
+
+def test_every_value_written_fits_the_live_database_and_the_number_is_free_again():
+    """SQLite ignores VARCHAR lengths, PostgreSQL refuses: every deletion failed live because the new "phone" had 17 characters."""
+    async def s(c, S):
+        async with S() as db:
+            db.add(OtpChallenge(phone="9000000001", jeweller_id="j1", digest="x", expires_at=server.now_utc()))
+            await db.commit()
+        r = await c.delete("/api/me", headers=HDR)
+        assert r.status_code == 200, r.text
+        async with S() as db:
+            row = await db.get(Customer, CID)
+            for col in Customer.__table__.columns:
+                v = getattr(row, col.name)
+                if isinstance(col.type, String) and col.type.length and isinstance(v, str):
+                    assert len(v) <= col.type.length, f"{col.name}: {len(v)} > {col.type.length}"
+            assert row.phone.startswith("del_") and "0001" not in row.phone[4:]
+            assert (await db.execute(select(OtpChallenge))).first() is None
+            db.add(Customer(id="new", jeweller_id="j1", phone="9000000001", wallet_id="W2", referral_code="R2", status="active"))
+            await db.commit()  # the same number can open a new account
+        assert (await c.get("/api/me", headers=HDR)).status_code == 401
+    _run(s)
+
+
+def test_deleting_stops_every_sip_and_hands_the_mandate_to_the_bank_follow_up():
+    async def s(c, S):
+        async with S() as db:
+            for i, st in enumerate(("active", "paused", "pending", "cancelled")):
+                db.add(SIP(id=f"s{i}", customer_id=CID, jeweller_id="j1", amount=500, status=st))
+            await db.commit()
+        assert (await c.delete("/api/me", headers=HDR)).status_code == 200
+        async with S() as db:
+            assert {x.id: x.status for x in (await db.execute(select(SIP))).scalars()} == {
+                "s0": "cancelling", "s1": "cancelling", "s2": "cancelling", "s3": "cancelled"}
+        await server._retry_cancelling_sips()
+        async with S() as db:
+            assert {x.status for x in (await db.execute(select(SIP))).scalars()} == {"cancelled"}
+    _run(s)
+
+
+def test_money_outside_the_vault_blocks_the_deletion():
+    async def s(c, S):
+        async with S() as db:
+            db.add(SchemeEnrollment(id="e1", scheme_id="g1", jeweller_id="j1", customer_id=CID, installment=1000, months=11, paid_count=2, paid_total=2000))
+            await db.commit()
+        r = await c.delete("/api/me", headers=HDR)
+        assert r.status_code == 400 and "2,000" in r.json()["detail"] and "Gold Scheme" in r.json()["detail"]
+        async with S() as db:
+            e = await db.get(SchemeEnrollment, "e1")
+            e.paid_total, e.paid_count = 0, 0
+            db.add(Pickup(id="p1", customer_id=CID, jeweller_id="j1", item="1g coin", grams=1, otp="123456", status="pending"))
+            await db.commit()
+        r = await c.delete("/api/me", headers=HDR)
+        assert r.status_code == 400 and "waiting at the store" in r.json()["detail"]
+        async with S() as db:
+            (await db.get(Pickup, "p1")).status = "collected"
+            await db.commit()
+        assert (await c.delete("/api/me", headers=HDR)).status_code == 200
+        async with S() as db:
+            assert (await db.get(SchemeEnrollment, "e1")).status == "cancelled"
+    _run(s)

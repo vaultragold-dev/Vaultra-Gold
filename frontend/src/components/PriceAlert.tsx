@@ -8,13 +8,15 @@ import { useToast } from "@/src/components/Toast";
 import { Button, Sheet } from "@/src/components/ui";
 import { inr } from "@/src/format";
 import { useApp } from "@/src/store/AppContext";
+import { isWeb } from "@/src/webApp";
 import { colors, fonts, lightOr, radius, SLATE_BTN, slateOr, themed } from "@/src/theme";
 
 // ----- Banner on home when price drops -----
 export function PriceAlertBanner() {
   const { price, tenantName, token, alerts, tenant } = useApp();
   const [hidden, setHidden] = useState(false);
-  const hit = alerts.find((a) => a.status === "triggered" && a.tenant === tenant);
+  // Only for a day: afterwards the price has moved on and "dropped below" may no longer be true
+  const hit = alerts.find((a) => a.status === "triggered" && a.tenant === tenant && Date.now() - Date.parse((a as any).triggered_at || "") < 86400000);
   if (!token || !hit || !price || hidden) return null;
   const silver = (hit as any).metal === "silver";
   return (
@@ -57,10 +59,10 @@ export function PriceAlertCard() {
         const b = parseFloat(buyAmt);
         if (!b || b <= 0) { toast("error", "Enter buy amount"); setBusy(false); return; }
         await api("/alerts/book", { method: "POST", body: { target: t, metal, buy_amount: b, tenant } });
-        toast("success", "Book Alert created!", `Will auto-buy ₹${b} of ${metal} when rate ≤ ₹${t}/g`);
+        toast("success", "Reminder set", `We'll remind you to buy ${inr(b, 0)} of ${metal} when the rate is ${inr(t)}/g or lower`);
       } else {
         await api("/alerts", { method: "POST", body: { target: t, metal } });
-        toast("success", "Alert created!", `We'll notify you when ${metal === "silver" ? "Silver" : "24K Gold"} ≤ ₹${t}/g`);
+        toast("success", "Alert set", `We'll tell you when ${metal === "silver" ? "silver" : "24K gold"} is ${inr(t)}/g or lower`);
       }
       await reloadAlerts();
       setOpen(false);
@@ -106,18 +108,18 @@ export function PriceAlertCard() {
         <View style={styles.tabRow}>
           <Pressable style={[styles.tab, alertTab === "only" && styles.tabActive]} onPress={() => setAlertTab("only")} testID="alert-tab-only">
             <Bell size={14} color={alertTab === "only" ? colors.onBrandPrimary : colors.muted} />
-            <Text style={[styles.tabText, alertTab === "only" && styles.tabActiveText]}>Only Alert</Text>
+            <Text style={[styles.tabText, alertTab === "only" && styles.tabActiveText]}>Price alert</Text>
           </Pressable>
           <Pressable style={[styles.tab, alertTab === "book" && styles.tabActive]} onPress={() => setAlertTab("book")} testID="alert-tab-book">
             <BookOpen size={14} color={alertTab === "book" ? colors.onBrandPrimary : colors.muted} />
-            <Text style={[styles.tabText, alertTab === "book" && styles.tabActiveText]}>Book Alert</Text>
+            <Text style={[styles.tabText, alertTab === "book" && styles.tabActiveText]}>Buy reminder</Text>
           </Pressable>
         </View>
 
         {alertTab === "only" ? (
-          <Text style={styles.tabDesc}>Get notified when {metal === "silver" ? "silver" : "gold"} price reaches your target. No auto-purchase.</Text>
+          <Text style={styles.tabDesc}>{isWeb ? `When ${metal === "silver" ? "silver" : "gold"} reaches your price, you will see it here as soon as you open the app.` : `We send you a notification when ${metal === "silver" ? "silver" : "gold"} reaches your price, even if the app is closed.`}</Text>
         ) : (
-          <Text style={styles.tabDesc}>Automatically buy when {metal === "silver" ? "silver" : "gold"} price reaches your target. Uses wallet balance.</Text>
+          <Text style={styles.tabDesc}>We remind you to buy when {metal === "silver" ? "silver" : "gold"} reaches your price. You pay in the app yourself: nothing is bought on its own.</Text>
         )}
 
         {/* Metal selection for BOTH alerts */}
@@ -150,10 +152,10 @@ export function PriceAlertCard() {
           />
         </View>
 
-        {/* Buy amount for book alert */}
+        {/* Amount shown in the reminder */}
         {alertTab === "book" ? (
           <>
-            <Text style={styles.fieldLabel}>Auto-buy amount (₹)</Text>
+            <Text style={styles.fieldLabel}>Amount you want to buy (₹)</Text>
             <View style={styles.inpRow}>
               <Text style={{ fontFamily: fonts.bold, fontSize: 16, color: colors.brandSecondary }}>₹</Text>
               <TextInput testID="alert-buy-amount-input" value={buyAmt} onChangeText={(t) => setBuyAmt(t.replace(/[^0-9.]/g, ""))} keyboardType="decimal-pad" placeholder="1000" placeholderTextColor={colors.mutedLight} style={styles.inp} />
@@ -161,7 +163,7 @@ export function PriceAlertCard() {
           </>
         ) : null}
 
-        <Button title={alertTab === "book" ? "Create Book Alert" : "Create Alert"} size="lg" loading={busy} disabled={!target} onPress={createAlert} style={{ marginTop: 16 }} testID="create-alert-button" />
+        <Button title={alertTab === "book" ? "Set reminder" : "Set alert"} size="lg" loading={busy} disabled={!target} onPress={createAlert} style={{ marginTop: 16 }} testID="create-alert-button" />
 
         {activeAlerts.length > 0 && (
           <View style={{ marginTop: 20 }}>
@@ -175,7 +177,7 @@ export function PriceAlertCard() {
                       {((a as any).metal || "gold").toUpperCase()}
                     </Text>
                   </View>
-                  <Text style={styles.alertMeta}>{(a as any).alert_type === "book" ? "Book Alert · Auto-buy" : "Only Alert · Notify"}</Text>
+                  <Text style={styles.alertMeta}>{(a as any).alert_type === "book" ? `Buy reminder · ${inr((a as any).buy_amount || 0, 0)}` : "Price alert"}</Text>
                 </View>
                 <Pressable onPress={() => remove(a.id)} hitSlop={12} testID={`remove-alert-${a.id}`}>
                   <Text style={styles.removeText}>Remove</Text>
