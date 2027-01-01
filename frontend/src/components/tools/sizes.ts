@@ -2,23 +2,18 @@
  * Ring & bangle size reference data + conversions used by the Jewellery Tools.
  *
  * Ring sizes
- *  - Indian sizes 1–30 follow the standard chart used by Indian jewellers (CaratLane / Tanishq style):
- *    size 1 = 13.0 mm inner diameter, each size adds roughly 1/3 mm of diameter (~1 mm of circumference).
+ *  - Indian size N = inner circumference of (40 + N) mm, as in ISO 8653: size 12 = 52 mm = 16.6 mm across, and every size
+ *    adds 1 mm of circumference (0.32 mm of diameter). Checked on 1 Jan 2027 against the charts of nivara.diamonds and
+ *    sizechart.com. An older table of rounded diameters ran ahead of this and showed big fingers one size too small.
  *  - US / Canada: inner diameter (mm) = 11.63 + 0.8128 × size  (ISO-aligned US formula).
  *  - UK / Australia: inner circumference A = 37.8 mm, each letter adds ~1.276 mm (Z = 69.7 mm).
  *
  * Bangle sizes
- *  - Indian bangle size "2-N" means an inner diameter of 2 + N/16 inches (2-4 = 2¼" = 57.2 mm, 2-8 = 2½" = 63.5 mm …).
+ *  - Written the way a shop's bangle gauge prints it: "2.6" is 2 inches and 6/16 of an inch (NOT 2.6 inches), so the inner
+ *    diameter is 2.375 in = 60.3 mm; 2.10 is 2 10/16 in = 66.7 mm. Below 2.0 come 1.15, 1.14, 1.13 and 1.12.
  */
 
 export const MM_PER_INCH = 25.4;
-
-/** Indian ring size → inner diameter (mm). */
-const INDIAN_RING_DIAMETERS: number[] = [
-  13.0, 13.3, 13.7, 14.0, 14.3, 14.7, 15.0, 15.3, 15.7, 16.0,
-  16.3, 16.7, 17.0, 17.3, 17.7, 18.0, 18.3, 18.7, 19.0, 19.3,
-  19.7, 20.0, 20.3, 20.7, 21.0, 21.3, 21.7, 22.0, 22.3, 22.7,
-];
 
 export type RingRow = { indian: number; diameter: number; circumference: number; us: string; uk: string };
 
@@ -58,26 +53,23 @@ export function ukRingSize(d: number): string {
   return `${UK_LETTERS[whole]}${isHalf ? "½" : ""}`;
 }
 
-export const RING_TABLE: RingRow[] = INDIAN_RING_DIAMETERS.map((d, i) => ({
-  indian: i + 1,
-  diameter: d,
-  circumference: round1(circumferenceFromDiameter(d)),
-  us: usRingSize(d),
-  uk: ukRingSize(d),
-}));
+export const RING_SIZES = 30;
+
+export const RING_TABLE: RingRow[] = Array.from({ length: RING_SIZES }, (_, i) => {
+  const circumference = 41 + i;
+  const d = diameterFromCircumference(circumference);
+  return { indian: i + 1, diameter: round1(d), circumference, us: usRingSize(d), uk: ukRingSize(d) };
+});
 
 export const RING_MIN_MM = 11.5;
 export const RING_MAX_MM = 24.5;
 
-/** Nearest Indian ring size for a diameter. Returns null when far outside the 1–30 chart. */
+/** Nearest Indian ring size for a diameter. Size is null outside the 1-30 chart. */
 export function indianRingSize(d: number): { size: number | null; label: string } {
-  const first = RING_TABLE[0];
-  const last = RING_TABLE[RING_TABLE.length - 1];
-  if (d < first.diameter - 0.2) return { size: null, label: "Below 1" };
-  if (d > last.diameter + 0.2) return { size: null, label: "Above 30" };
-  let best = first;
-  for (const r of RING_TABLE) if (Math.abs(r.diameter - d) < Math.abs(best.diameter - d)) best = r;
-  return { size: best.indian, label: String(best.indian) };
+  const n = Math.round(circumferenceFromDiameter(d) - 40);
+  if (n < 1) return { size: null, label: "Below 1" };
+  if (n > RING_SIZES) return { size: null, label: `Above ${RING_SIZES}` };
+  return { size: n, label: String(n) };
 }
 
 // ---------------------------------------------------------------- Bangles
@@ -85,13 +77,15 @@ export function indianRingSize(d: number): { size: number | null; label: string 
 export type BangleRow = { size: string; sixteenths: number; diameter: number; inches: number; circumference: number; fit: string };
 
 const BANGLE_FIT = (n: number) =>
-  n <= 1 ? "Kids / very small" : n <= 3 ? "Small" : n <= 5 ? "Small–Medium" : n <= 7 ? "Medium" : n <= 9 ? "Medium–Large" : n <= 11 ? "Large" : "Extra large";
+  n < 0 ? "Kids" : n <= 1 ? "Kids / very small" : n <= 3 ? "Small" : n <= 5 ? "Small–Medium" : n <= 7 ? "Medium" : n <= 9 ? "Medium–Large" : n <= 11 ? "Large" : "Extra large";
 
-export const BANGLE_TABLE: BangleRow[] = Array.from({ length: 15 }, (_, n) => {
+/** 1.12 to 2.14, as on a shop's gauge. `sixteenths` counts from 2 inches, so 1.12 is -4. */
+export const BANGLE_TABLE: BangleRow[] = Array.from({ length: 19 }, (_, i) => {
+  const n = i - 4;
   const inches = 2 + n / 16;
   const diameter = inches * MM_PER_INCH;
   return {
-    size: `2-${n}`,
+    size: n < 0 ? `1.${16 + n}` : `2.${n}`,
     sixteenths: n,
     inches,
     diameter: round1(diameter),
@@ -100,18 +94,16 @@ export const BANGLE_TABLE: BangleRow[] = Array.from({ length: 15 }, (_, n) => {
   };
 });
 
-export const BANGLE_MIN_MM = 45;
-export const BANGLE_MAX_MM = 80;
+export const BANGLE_MIN_MM = 43;
+export const BANGLE_MAX_MM = 75;
 
 /** Nearest Indian bangle size for an inner diameter (mm). */
 export function nearestBangle(d: number): { row: BangleRow | null; label: string } {
-  const first = BANGLE_TABLE[0];
-  const last = BANGLE_TABLE[BANGLE_TABLE.length - 1];
-  if (d < first.diameter - 0.9) return { row: null, label: "Below 2-0" };
-  if (d > last.diameter + 0.9) return { row: null, label: "Above 2-14" };
-  let best = first;
-  for (const r of BANGLE_TABLE) if (Math.abs(r.diameter - d) < Math.abs(best.diameter - d)) best = r;
-  return { row: best, label: best.size };
+  const n = Math.round((d / MM_PER_INCH - 2) * 16);
+  if (n < -4) return { row: null, label: "Below 1.12" };
+  if (n > 14) return { row: null, label: "Above 2.14" };
+  const row = BANGLE_TABLE[n + 4];
+  return { row, label: row.size };
 }
 
 /**
@@ -122,7 +114,7 @@ export function nearestBangle(d: number): { row: BangleRow | null; label: string
 export function bangleForHand(handCircMm: number): { row: BangleRow | null; label: string; neededDiameter: number } {
   const neededDiameter = diameterFromCircumference(handCircMm);
   const row = BANGLE_TABLE.find((r) => r.circumference >= handCircMm - 0.5) || null;
-  if (!row) return { row: null, label: "Above 2-14 (custom size)", neededDiameter };
+  if (!row) return { row: null, label: "Above 2.14 (custom size)", neededDiameter };
   return { row, label: row.size, neededDiameter };
 }
 

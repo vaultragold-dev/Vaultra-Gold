@@ -8,6 +8,7 @@ import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { ScreenHeader } from "@/src/components/Header";
 import {
   CalibrationBanner,
+  CalibrationGate,
   CalibrationModal,
   FineControl,
   MeasureCircle,
@@ -40,7 +41,7 @@ export default function BangleSizer() {
   const [dia, setDia] = useState(57.2);
   const [hand, setHand] = useState("");
   const [calOpen, setCalOpen] = useState(false);
-  const { ppm, calibrated, save } = useCalibration();
+  const { ppm, calibrated, loaded, save } = useCalibration();
 
   const bangle = useMemo(() => {
     const n = nearestBangle(dia);
@@ -51,7 +52,7 @@ export default function BangleSizer() {
   const handRes = useMemo(() => (handCm > 0 ? bangleForHand(handCm * 10) : null), [handCm]);
   const handOut = handCm > 0 && (handCm < 12 || handCm > 28);
 
-  const matched = mode === "bangle" ? bangle.row?.size : handRes?.row?.size;
+  const matched = mode === "bangle" ? (calibrated ? bangle.row?.size : undefined) : handRes?.row?.size;
 
   return (
     <View style={{ flex: 1, backgroundColor: "transparent" }} testID="bangle-sizer-screen">
@@ -73,9 +74,11 @@ export default function BangleSizer() {
           testID="bangle-mode"
         />
 
-        {mode === "bangle" ? (
+        {mode === "bangle" && !calibrated ? (
+          loaded ? <CalibrationGate what="bangle" onStart={() => setCalOpen(true)} /> : null
+        ) : mode === "bangle" ? (
           <>
-            <CalibrationBanner calibrated={calibrated} onCalibrate={() => setCalOpen(true)} />
+            <CalibrationBanner onCalibrate={() => setCalOpen(true)} />
             <Section title="Match your bangle" subtitle="Lay a bangle that fits you flat on the screen" icon={<CircleDot size={18} color={colors.gold} />}>
               <Text style={ts.body}>
                 Resize until the gold arcs at the <Text style={{ color: colors.goldBright, fontFamily: fonts.semibold }}>top and bottom</Text> line up with the inside edge of your bangle. Big bangles are wider than the phone — that's fine, only the top and bottom edges matter.
@@ -97,6 +100,7 @@ export default function BangleSizer() {
                 <Stat label="Inner circumference" value={`${bangle.circ.toFixed(0)} mm`} />
                 <Stat label="Fit" value={bangle.row?.fit ?? "Custom"} />
               </View>
+              <Text style={ts.body}>On-screen matching can be one size off. Please confirm your size at the store before ordering.</Text>
             </Section>
           </>
         ) : (
@@ -130,7 +134,7 @@ export default function BangleSizer() {
           </>
         )}
 
-        <Section title="Indian bangle size chart" subtitle={'Size "2-N" = 2 + N/16 inch inner diameter'} icon={<Table2 size={18} color={colors.gold} />}>
+        <Section title="Indian bangle size chart" subtitle="Size 2.6 means 2 inches and 6/16 inch, not 2.6 inches" icon={<Table2 size={18} color={colors.gold} />}>
           <View style={ts.table}>
             <View style={[ts.tr, ts.trHead]}>
               <Text style={ts.th}>SIZE</Text>
@@ -150,7 +154,7 @@ export default function BangleSizer() {
               );
             })}
           </View>
-          <Text style={ts.body}>Most popular sizes: 2-4 (small), 2-6 (medium), 2-8 (large) and 2-10 (extra large).</Text>
+          <Text style={ts.body}>Most popular sizes: 2.4 (small), 2.6 (medium), 2.8 (large) and 2.10 (extra large).</Text>
         </Section>
 
         <Section title="Tips" icon={<Info size={18} color={colors.gold} />}>
@@ -159,7 +163,7 @@ export default function BangleSizer() {
               "Measure in the evening — hands are slightly larger later in the day.",
               "Use a round bangle that slips on comfortably; oval or openable kadas give a misleading size.",
               "Between two sizes? Choose the larger one for gold bangles; they cannot be resized easily.",
-              "Calibrate the screen once with a card for true-to-size measuring.",
+              "Keep the phone flat and look straight down at the bangle while matching, especially with a tall kada.",
             ]}
           />
         </Section>

@@ -6,8 +6,10 @@
 import { Minus, Plus, ScanLine, X } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Dimensions,
   Modal,
   PanResponder,
+  PixelRatio,
   Platform,
   Pressable,
   StyleProp,
@@ -265,6 +267,7 @@ export function StepButton({ kind, onStep, testID }: { kind: "minus" | "plus"; o
   const Icon = kind === "minus" ? Minus : Plus;
   return (
     <Pressable
+      {...({ delayPressIn: 0 } as object)} // web: without it a quick tap (under 50 ms) is lost
       onPressIn={() => {
         haptic.tap();
         fn.current();
@@ -310,9 +313,26 @@ export function FineControl({ value, min, max, step, sliderStep, onChange, testI
 
 // ---------------------------------------------------------------- calibration
 
-const PPM_KEY = "vaultra_tools_px_per_mm";
-/** Nominal density: Android dp = 1/160 in, iOS pt = 1/163 in → ≈ 6.3 points per mm. */
-export const DEFAULT_PPM = Platform.OS === "ios" ? 163 / 25.4 : 160 / 25.4;
+/**
+ * How many points make one real millimetre differs from phone to phone, and no phone reports it reliably: Android's
+ * "160 points per inch" was 18% off on a real 6.7" phone (a 2.6 bangle read as 2.0). So nothing is measured on screen until
+ * the customer has matched a card once. What is kept is the WIDTH OF THE SCREEN IN MM: it stays true when the phone's
+ * display-size or resolution setting changes, which changes the number of points.
+ */
+const SCREEN_KEY = "vaultra_tools_screen_mm"; // "width in mm|aspect"; the old key (points per mm) is not read: it could be the 18% one
+const screenPts = () => {
+  const { width, height } = Dimensions.get("screen");
+  return { short: Math.min(width, height), aspect: Math.max(width, height) / Math.max(1, Math.min(width, height)) };
+};
+
+/** Starting point of the card step only, never used to measure. */
+export function guessPpm(): number {
+  const { short } = screenPts();
+  const apple = Platform.OS === "ios" || (Platform.OS === "web" && typeof navigator !== "undefined" && /iPhone/.test(navigator.userAgent));
+  if (apple) return (PixelRatio.get() >= 3 ? 153.5 : 163) / 25.4;
+  if (short < 600) return short / 68.5; // the screen of nearly every Android phone is 66 to 71 mm wide
+  return (Platform.OS === "web" ? 96 : 160) / 25.4;
+}
 export const PPM_MIN = 3.5;
 export const PPM_MAX = 10;
 /** ISO/IEC 7810 ID-1 card (credit / debit / PVC Aadhaar): 85.60 × 53.98 mm, 3.18 mm corners. */
@@ -320,24 +340,30 @@ export const CARD_W_MM = 85.6;
 export const CARD_H_MM = 53.98;
 const CARD_R_MM = 3.18;
 
-let cachedPpm: number | null = null;
+type ScreenMm = { mm: number; aspect: number };
+let cached: ScreenMm | null = null;
 
+const validScreen = (v: ScreenMm | null): v is ScreenMm => {
+  if (!v || !(v.mm > 0) || !(v.aspect > 0)) return false;
+  const now = screenPts();
+  const ppm = now.short / v.mm;
+  return ppm >= PPM_MIN && ppm <= PPM_MAX && Math.abs(now.aspect / v.aspect - 1) < 0.03; // a foldable's other screen: match again
+};
+
+/** `ppm` is the real scale once `calibrated`; before that it is only the guess the card step starts from. */
 export function useCalibration() {
-  const [ppm, setPpm] = useState<number>(cachedPpm ?? DEFAULT_PPM);
-  const [calibrated, setCalibrated] = useState<boolean>(cachedPpm !== null);
-  const [loaded, setLoaded] = useState<boolean>(cachedPpm !== null);
+  const [screen, setScreen] = useState<ScreenMm | null>(validScreen(cached) ? cached : null);
+  const [loaded, setLoaded] = useState<boolean>(cached !== null);
 
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const v = await storage.getItem<number | null>(PPM_KEY, null);
-        if (!alive) return;
-        const n = Number(v);
-        if (v !== null && Number.isFinite(n) && n >= PPM_MIN && n <= PPM_MAX) {
-          cachedPpm = n;
-          setPpm(n);
-          setCalibrated(true);
+        const [mm, aspect] = String((await storage.getItem<string>(SCREEN_KEY, "")) || "").split("|").map(Number);
+        const v = { mm, aspect };
+        if (alive && validScreen(v)) {
+          cached = v;
+          setScreen(v);
         }
       } finally {
         if (alive) setLoaded(true);
@@ -348,27 +374,37 @@ export function useCalibration() {
     };
   }, []);
 
-  const save = useCallback(async (v: number) => {
-    cachedPpm = v;
-    setPpm(v);
-    setCalibrated(true);
-    await storage.setItem(PPM_KEY, v);
+  const save = useCallback(async (ppm: number) => {
+    const { short, aspect } = screenPts();
+    cached = { mm: short / ppm, aspect };
+    setScreen(cached);
+    await storage.setItem(SCREEN_KEY, `${cached.mm}|${cached.aspect}`);
   }, []);
 
-  return { ppm, calibrated, loaded, save };
+  return { ppm: screen ? screenPts().short / screen.mm : guessPpm(), calibrated: !!screen, loaded, save };
 }
 
-export function CalibrationBanner({ calibrated, onCalibrate }: { calibrated: boolean; onCalibrate: () => void }) {
+/** Shown in place of the measuring circle until the screen has been matched with a card. */
+export function CalibrationGate({ what, onStart }: { what: "ring" | "bangle"; onStart: () => void }) {
   return (
-    <Pressable onPress={onCalibrate} style={[styles.calBanner, !calibrated && { borderColor: colors.warning }]} testID="tool-calibrate">
-      <ScanLine size={20} color={calibrated ? colors.success : colors.warning} strokeWidth={1.8} />
+    <Section title="Step 1: match your screen" subtitle="Needed once on this phone" icon={<ScanLine size={18} color={colors.gold} />} testID="calibration-gate">
+      <Text style={styles.gateText}>
+        Every phone shows things at a slightly different size. Place any bank, PAN or Aadhaar card on the screen once, so that your {what} is measured at its true size.
+      </Text>
+      <Button title="Match with a card" onPress={onStart} testID="tool-calibrate" />
+    </Section>
+  );
+}
+
+export function CalibrationBanner({ onCalibrate }: { onCalibrate: () => void }) {
+  return (
+    <Pressable onPress={onCalibrate} style={styles.calBanner} testID="tool-calibrate" accessibilityRole="button">
+      <ScanLine size={20} color={colors.success} strokeWidth={1.8} />
       <View style={{ flex: 1 }}>
-        <Text style={styles.calTitle}>{calibrated ? "Screen calibrated" : "Calibrate your screen first"}</Text>
-        <Text style={styles.calSub}>
-          {calibrated ? "Tap to re-calibrate with a card" : "One-time step using any bank / Aadhaar card for true-to-size measuring"}
-        </Text>
+        <Text style={styles.calTitle}>Screen matched</Text>
+        <Text style={styles.calSub}>Size looks wrong? Match it with a card again</Text>
       </View>
-      <Text style={styles.calCta}>{calibrated ? "Redo" : "Start"}</Text>
+      <Text style={styles.calCta}>Redo</Text>
     </Pressable>
   );
 }
@@ -399,8 +435,8 @@ export function CalibrationModal({ visible, initial, onClose, onSave }: {
         <GlassBackdrop />
         <View style={{ paddingTop: insets.top + 8, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 10 }}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.calHead} numberOfLines={1} adjustsFontSizeToFit>Calibrate screen</Text>
-            <Text style={styles.calHeadSub} numberOfLines={2}>Place a credit / debit / Aadhaar card upright on the outline (top edge on the gold line) and resize until both side edges match exactly.</Text>
+            <Text style={styles.calHead} numberOfLines={1} adjustsFontSizeToFit>Match your screen</Text>
+            <Text style={styles.calHeadSub}>Place a bank, PAN or Aadhaar card upright on the gold shape. Use − and + until the left and right edges match the card exactly.</Text>
           </View>
           <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn} testID="calibration-close">
             <X size={18} color={colors.gold} strokeWidth={1.9} />
@@ -425,20 +461,17 @@ export function CalibrationModal({ visible, initial, onClose, onSave }: {
             <View style={{ position: "absolute", top: 9 * ppm, left: (CARD_H_MM / 2 - 5) * ppm, width: 10 * ppm, height: 12 * ppm, borderRadius: 1.5 * ppm, borderWidth: 1, borderColor: colors.goldHair }} />
             <View style={{ position: "absolute", top: 34 * ppm, left: 0, right: 0, alignItems: "center" }}>
               <Text style={styles.calCardText}>85.60 × 53.98 mm</Text>
-              <Text style={[styles.calCardText, { fontSize: 11, color: colors.muted }]}>Any ATM / credit / PVC Aadhaar card</Text>
+              <Text style={[styles.calCardText, { fontSize: 11, color: colors.muted }]}>Place your card here</Text>
             </View>
           </View>
         </View>
 
         <View style={[styles.calControls, { paddingBottom: insets.bottom + 14 }]}>
-          <Text style={styles.calReadout}>
-            Card width on screen: {(w / ppm).toFixed(2)} mm · scale {ppm.toFixed(2)} px/mm
-          </Text>
           <FineControl value={ppm} min={PPM_MIN} max={PPM_MAX} step={0.01} sliderStep={0.01} onChange={setPpm} testID="calibration" />
           <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
-            <Button title="Default" variant="outline" style={{ flex: 1 }} onPress={() => setPpm(DEFAULT_PPM)} testID="calibration-default" />
+            <Button title="Reset" variant="outline" style={{ flex: 1 }} onPress={() => setPpm(guessPpm())} testID="calibration-default" />
             <Button
-              title="Save calibration"
+              title="Card matches, save"
               style={{ flex: 1.6 }}
               onPress={() => {
                 haptic.success();
@@ -473,7 +506,7 @@ export function MeasureCircle({ diameterMm, ppm, minHeightMm, testID }: { diamet
           height: d,
           borderRadius: d / 2,
           backgroundColor: colors.goldFill,
-          borderWidth: 1.5,
+          borderWidth: 2.5,
           borderColor: colors.goldBright,
           alignItems: "center",
           justifyContent: "center",
@@ -531,6 +564,7 @@ const styles = themed(() => ({
   sliderThumb: { position: "absolute", width: 26, height: 26, borderRadius: 13, backgroundColor: colors.goldBright, borderWidth: 2, borderColor: colors.onGold, top: 7 },
   stepBtn: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: colors.layer3Fill, borderWidth: 1, borderColor: colors.goldHair },
   fine: { flexDirection: "row", alignItems: "center", gap: 12 },
+  gateText: { fontFamily: fonts.regular, fontSize: 13.5, lineHeight: 20, color: colors.ink },
   calBanner: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 18, borderWidth: 1, borderColor: colors.goldHair, backgroundColor: colors.layer2DeepFill },
   calTitle: { fontFamily: fonts.semibold, fontSize: 14, color: colors.ink },
   calSub: { fontFamily: fonts.regular, fontSize: 11.5, color: colors.muted, marginTop: 2 },

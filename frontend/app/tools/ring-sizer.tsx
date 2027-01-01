@@ -8,6 +8,7 @@ import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { ScreenHeader } from "@/src/components/Header";
 import {
   CalibrationBanner,
+  CalibrationGate,
   CalibrationModal,
   FineControl,
   MeasureCircle,
@@ -40,9 +41,9 @@ export default function RingSizer() {
   const [dia, setDia] = useState(17.0);
   const [circ, setCirc] = useState("");
   const [calOpen, setCalOpen] = useState(false);
-  const { ppm, calibrated, save } = useCalibration();
+  const { ppm, calibrated, loaded, save } = useCalibration();
 
-  const measuredDia = mode === "ring" ? dia : num(circ) > 0 ? diameterFromCircumference(num(circ)) : 0;
+  const measuredDia = mode === "ring" ? (calibrated ? dia : 0) : num(circ) > 0 ? diameterFromCircumference(num(circ)) : 0;
   const result = useMemo(() => {
     if (!measuredDia) return null;
     return {
@@ -75,9 +76,11 @@ export default function RingSizer() {
           testID="ring-mode"
         />
 
-        {mode === "ring" ? (
+        {mode === "ring" && !calibrated ? (
+          loaded ? <CalibrationGate what="ring" onStart={() => setCalOpen(true)} /> : null
+        ) : mode === "ring" ? (
           <>
-            <CalibrationBanner calibrated={calibrated} onCalibrate={() => setCalOpen(true)} />
+            <CalibrationBanner onCalibrate={() => setCalOpen(true)} />
             <Section title="Match your ring" subtitle="Place a ring that fits you well flat on the circle" icon={<CircleDot size={18} color={colors.gold} />}>
               <MeasureCircle diameterMm={dia} ppm={ppm} minHeightMm={RING_MAX_MM} testID="ring-circle" />
               <Text style={ts.body}>
@@ -113,11 +116,11 @@ export default function RingSizer() {
               <Stat label="Inner diameter" value={`${result.dia.toFixed(1)} mm`} testID="ring-result-dia" />
               <Stat label="Circumference" value={`${result.circ.toFixed(1)} mm`} testID="ring-result-circ" />
             </View>
-            <Text style={ts.body}>If you are between two sizes, choose the larger one — especially for wide bands.</Text>
+            <Text style={ts.body}>If you are between two sizes, choose the larger one — especially for wide bands. On-screen matching can be one size off. Please confirm your size at the store before ordering.</Text>
           </Section>
         ) : null}
 
-        <Section title="Indian ring size chart" subtitle="Inner diameter & circumference in mm" icon={<Table2 size={18} color={colors.gold} />}>
+        <Section title="Indian ring size chart" subtitle="Size = inner circumference in mm minus 40" icon={<Table2 size={18} color={colors.gold} />}>
           <View style={ts.table}>
             <View style={[ts.tr, ts.trHead]}>
               <Text style={ts.th}>INDIAN</Text>
@@ -132,7 +135,7 @@ export default function RingSizer() {
                 <View key={r.indian} style={[ts.tr, on && ts.trOn]}>
                   <Text style={[ts.td, on && ts.tdOn]}>{r.indian}</Text>
                   <Text style={[ts.td, on && ts.tdOn]}>{r.diameter.toFixed(1)}</Text>
-                  <Text style={[ts.td, on && ts.tdOn]}>{r.circumference.toFixed(1)}</Text>
+                  <Text style={[ts.td, on && ts.tdOn]}>{r.circumference}</Text>
                   <Text style={[ts.td, on && ts.tdOn]}>{r.us}</Text>
                   <Text style={[ts.td, on && ts.tdOn]}>{r.uk}</Text>
                 </View>
@@ -148,7 +151,7 @@ export default function RingSizer() {
               "The ring must slide over your knuckle. If your knuckle is much wider than the base of the finger, measure both and pick the size in between.",
               "Wide bands (6 mm+) fit tighter — go up half to one size.",
               "Your dominant hand is usually slightly larger.",
-              "Calibrate the screen once with a card and keep the phone flat; look straight down at the ring while matching.",
+              "Keep the phone flat and look straight down at the ring while matching.",
               "Not sure? Visit the store — we will measure your finger with a professional ring gauge for free.",
             ]}
           />
